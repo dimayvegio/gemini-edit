@@ -155,7 +155,7 @@ function renderState() {
   $('insertPrompt').disabled = !canSend;
   $('sendPrompt').disabled = !canSend;
   $('insertPrompt').textContent = reply?.canRestore ? 'Restore prompt ↗' : 'Insert prompt ↗';
-  $('refreshReply').disabled = busy || selectedTabId === null;
+  $('refreshReply').disabled = busy || (!activeJob() && selectedTabId === null);
   $('changeTarget').disabled = busy;
   $('useResponse').disabled = !canUseResponse();
 }
@@ -199,11 +199,11 @@ function renderReply() {
   };
   const source = sourceForReply();
   const alreadyImported = !chooseTarget && (state?.jobs || []).some((item) => ['review', 'applying', 'applied'].includes(item.status) && item.responseKey === blockIdentity() && item.delivery?.tabId === reply?.tabId && chatUrl(item.delivery.url) === chatUrl(reply?.url));
-  $('replyStatus').textContent = (pageNotice?.tabId === selectedTabId ? pageNotice.text : null) || (source?.status === 'review' ? 'Diff sent to VS Code. Accept or reject it there; new Gemini code will keep appearing here.' : alreadyImported ? 'This code was already imported. Ask Gemini a follow-up question to get another replacement.' : reply?.message) || job?.error || statuses[job?.status] || 'Ask Gemini for code in the connected chat.';
+  $('replyStatus').textContent = (pageNotice?.tabId === selectedTabId ? pageNotice.text : null) || (source?.status === 'review' ? 'Diff sent to VS Code. Accept or reject it there; new Gemini code will keep appearing here.' : alreadyImported ? 'This code was already imported. Ask Gemini a follow-up question to get another replacement.' : reply?.message) || job?.error || job?.progress?.text || statuses[job?.status] || 'Ask Gemini for code in the connected chat.';
   $('editTarget').textContent = source ? `Target: ${source.filename}${source.status === 'applied' ? ' · continues the last accepted edit' : ''}` : 'Choose a file or selection in VS Code when reviewing this code.';
   $('changeTarget').hidden = isDedicatedReply() || !reply?.blocks?.length || chooseTarget;
   if (isConversation(job)) {
-    $('replyStatus').textContent = job.error || (job.status === 'delivered' && conversationProgress?.id === job.id ? conversationProgress.text : null) || statuses[job.status] || 'Waiting for the exact Gemini response.';
+    $('replyStatus').textContent = job.error || job.progress?.text || statuses[job.status] || 'Waiting for the exact Gemini response.';
     $('editTarget').textContent = 'Use Gemini Edit Chat in VS Code to read answers or review the multi-file proposals.';
   }
   $('insertPrompt').textContent = reply?.canRestore ? 'Restore prompt ↗' : 'Insert prompt ↗';
@@ -255,64 +255,15 @@ async function targetTab(create = false) {
 async function page(tabId, type, data = {}) {
   return pages.request(tabId, type, data);
 }
-async function ensureModel(tabId) {
-  if (modelPreference !== 'neon-high') return;
-  $('modelStatus').textContent = 'Verifying Neon · High…';
-  try {
-    const result = await page(tabId, 'ensureModel');
-    if (!result.verified || result.model !== 'Neon' || result.thinking !== 'High') throw new Error('Cannot verify Neon High. Prompt was not sent.');
-    $('modelStatus').textContent = 'Neon · High verified in Gemini UI';
-  } catch(error) {
-    $('modelStatus').textContent = errorText(error);
-    throw error;
-  }
+async function backgroundAction(type, job = activeJob()) {
+  const result = await chrome.runtime.sendMessage({source:'gemini-edit-panel',type,...(job?{id:job.id}:{})});
+  if(!result?.ok)throw new Error(result?.error||'Background bridge is unavailable. Reload the Chrome extension.');
+  const fresh=await api('/v1/state');
+  if(!fresh.unchanged && Array.isArray(fresh.jobs))state=fresh;
+  return result;
 }
-async function insert(job) {
-  if (!job || !['pending', 'delivered'].includes(job.status)) throw new Error('Choose a waiting edit request.');
-  if (isConversation(job) && !state?.supportsConversation) throw new Error('Update both Gemini Edit extensions to v0.3.0.');
-  const tab = await targetTab(true);
-  const ready = await page(tab.id, 'ping', { requestId: job.id });
-  if (!ready.composerFound) throw Object.assign(new Error('Gemini’s message box is not ready. Wait for the chat to load or sign in, then try again.'), { code: 'PAGE_NOT_READY' });
-  if (ready.busy) throw Object.assign(new Error('Gemini is still generating. This request will send when it finishes.'), { code: 'GEMINI_BUSY' });
-  await ensureModel(tab.id);
-  // Reserve a delivery before touching the composer. Re-delivery invalidates old imports.
-  const result = await api(`/v1/jobs/${job.id}/delivery`, { tabId: tab.id, url: tab.url });
-  job.delivery = result.delivery;
-  job.status = 'delivered';
-  renderState();
-  await page(tab.id, 'prepare', { requestId: job.id, prompt: job.prompt });
-  pageNotice = null;
-  message('notice', 'Prompt inserted. Send it in Gemini, or click Send in Gemini here.');
-}
-async function sendJob(job) {
-  if (!job) throw new Error('Choose an edit request.');
-  if (job.status === 'pending') await insert(job);
-  await ensureModel(job.delivery.tabId);
-  const payload = { deliveryId: job.delivery.id, tabId: job.delivery.tabId };
-  // Claim before clicking. This survives panel closure / reload and prevents
-  // competing panels or reconnects from submitting the same request twice.
-  const claim = await api(`/v1/jobs/${job.id}/send`, { ...payload, action: 'claim' });
-  job.send = claim.send;
-  renderState();
-  try {
-    await page(job.delivery.tabId, 'submit', { requestId: job.id, prompt: job.prompt });
-  } catch (error) {
-    const notSent = ['DRAFT_CHANGED', 'SEND_NOT_READY', 'SEND_BLOCKED'].includes(error.code);
-    job.send = { state: notSent ? 'not-sent' : 'uncertain', error: errorText(error) };
-    try {
-      await api(`/v1/jobs/${job.id}/send`, { ...payload, action: 'failed', claimId: claim.claimId, notSent, error: errorText(error) });
-    } catch { /* Keep the original send error; an unresolved claim never retries. */ }
-    throw error;
-  }
-  try {
-    const result = await api(`/v1/jobs/${job.id}/send`, { ...payload, action: 'confirmed', claimId: claim.claimId });
-    job.send = result.send;
-  } catch {
-    job.send = { state: 'uncertain' };
-    throw new Error('Gemini received the Send click, but confirmation to VS Code failed. Check the chat; this request will not be sent again automatically.');
-  }
-  message('notice', isConversation(job) ? 'Sent to Gemini. The answer will appear in Gemini Edit Chat in VS Code.' : 'Sent to Gemini. Its code will appear here when it finishes.');
-}
+async function insert(job){ if(!job)throw new Error('Select a request first.');await backgroundAction('insert',job);message('notice','Prompt inserted in the original Gemini tab.'); }
+async function sendJob(job){ if(!job)throw new Error('Select a request first.');await backgroundAction('send',job);message('notice','Send requested. The background bridge will collect its response.'); }
 async function refreshReply() {
   const tabId = selectedTabId;
   if (tabId === null) return;
@@ -336,40 +287,6 @@ async function refreshReply() {
 }
 // Dedicated chat/agent responses are matched to the exact request marker and
 // original delivery tab. Two identical, non-generating observations are required.
-async function collectConversation(manual = false) {
-  const job = state?.jobs.find(item => isConversation(item) && item.status === 'delivered');
-  if (!job || !state.supportsConversation) { conversationObservation = null; conversationProgress = null; return false; }
-  const progress = text => { conversationProgress = {id:job.id,text}; renderReply(); };
-  const epoch = generation, delivery = job.delivery;
-  if (!delivery) return true;
-  let result;
-  try { result = await page(delivery.tabId, 'exactReply', { requestId: job.id }); }
-  catch (error) { conversationObservation = null; progress('Read response: ' + errorText(error)); return true; }
-  if (epoch !== generation || (busy && !manual) || !credentials) return true;
-  if (!result.found || result.busy || !result.exact || result.anchorId !== job.id || !result.responseKey || !isGeminiUrl(result.url)) {
-    conversationObservation = null;
-    progress(result.busy ? 'Gemini is still generating.' : result.message || 'Waiting for the exact request response.');
-    return true;
-  }
-  if (!result.textOversized && !result.text?.trim() && !result.blocks?.length) {
-    conversationObservation = null; progress('Request found. Waiting for readable response text.'); return true;
-  }
-  let format = 'invalid', text = '';
-  if (job.kind === 'chat' && !result.textOversized && typeof result.text === 'string' && result.text.trim()) { format = 'text'; text = result.text; }
-  if (job.kind === 'agent' && result.blocks?.length === 1 && !result.blocks[0].oversized) { format = 'json'; text = result.blocks[0].text; }
-  const observation = { requestId: job.id, deliveryId: delivery.id, tabId: delivery.tabId, url: result.url, responseKey: result.responseKey, format, text };
-  const stable = conversationObservation && JSON.stringify(conversationObservation) === JSON.stringify(observation);
-  conversationObservation = observation;
-  if (!stable) { progress('Matching answer found. Checking that it is stable.'); return true; }
-  try {
-    const completed = await api(`/v1/jobs/${job.id}/complete`, observation);
-    if (epoch !== generation || !credentials) return true;
-    job.status = completed.status; job.prompt = ''; conversationObservation = null; conversationProgress = null;
-    renderState(); renderReply();
-    message('notice', completed.status === 'completed' ? 'Response delivered to Gemini Edit Chat in VS Code.' : 'Response rejected; see details in VS Code.');
-  } catch (error) { progress('Delivery to VS Code: ' + errorText(error)); }
-  return true;
-}
 async function action(fn) {
   if (busy) return;
   busy = true;
@@ -397,26 +314,8 @@ async function poll() {
         catch (error) { $('tabStatus').textContent = `Gemini tab lookup failed. Retrying automatically. ${errorText(error)}`; }
       }
       if (epoch !== generation || busy) return;
-      // Do not auto-send another turn while an exact conversation response is outstanding.
-      if (await collectConversation()) return;
-      if (epoch !== generation || busy) return;
-      const queuedSend = state.jobs.find((item) => item.status === 'pending' && item.sendRequested);
-      if (queuedSend && queuedSend.id !== selectedId) {
-        selectedId = queuedSend.id;
-        selectedByUser = true;
-        renderState();
-      }
-      const job = activeJob();
-      if (job?.sendRequested && job.status === 'pending' && !autoAttempts.has(job.id)) {
-        autoAttempts.add(job.id);
-        await action(async () => {
-          try { await insert(job); await sendJob(job); }
-          catch (error) {
-            if (['PAGE_LOADING', 'PAGE_NOT_READY', 'PAGE_TIMEOUT', 'GEMINI_BUSY'].includes(error.code) && job.status === 'pending') autoAttempts.delete(job.id);
-            throw error;
-          }
-        });
-      } else if (selectedTabId !== null) {
+      // Read-only panel: the service worker owns all sends and collection.
+      if (selectedTabId !== null && !isConversation(activeJob())) {
         try { await refreshReply(); }
         catch (error) { $('replyStatus').textContent = errorText(error); }
       }
@@ -477,7 +376,8 @@ $('disconnectButton').addEventListener('click', () => void action(async () => {
 }));
 $('openGemini').addEventListener('click', () => void action(async () => {
   await refreshTabs();
-  const tab = tabs.find((item) => item.id === selectedTabId);
+  const managed = await chrome.storage.session?.get(['managedGeminiTabId']);
+  const tab = tabs.find(item => item.id === managed?.managedGeminiTabId) || tabs.find((item) => item.id === selectedTabId);
   if (tab) { await chrome.tabs.update(tab.id, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); }
   else if (tabs.length) { $('geminiTab').focus(); message('notice', 'Choose the Gemini chat tab you want to use.'); }
   else { const created = await chrome.tabs.create({ url: 'https://gemini.google.com/app' }); selectedTabId = created.id; await refreshTabs(); }
@@ -507,7 +407,7 @@ $('requestSelect').addEventListener('change', () => {
 });
 $('insertPrompt').addEventListener('click', () => void action(() => insert(activeJob())));
 $('sendPrompt').addEventListener('click', () => void action(() => sendJob(activeJob())));
-$('refreshReply').addEventListener('click', () => void action(async () => { if (!await collectConversation(true)) await refreshReply(); }));
+$('refreshReply').addEventListener('click', () => void action(async () => { await backgroundAction('refresh'); if (!isConversation(activeJob())) await refreshReply(); }));
 $('codeBlock').addEventListener('change', renderReply);
 $('changeTarget').addEventListener('click', () => { chooseTarget = true; renderState(); renderReply(); });
 $('useResponse').addEventListener('click', () => {

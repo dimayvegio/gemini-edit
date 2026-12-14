@@ -1,0 +1,14 @@
+'use strict';
+(function(){
+ const results=[];const assert=(v,m='Assertion failed')=>{if(!v)throw Error(m);};
+ const fixture=document.getElementById('fixture'),out=document.getElementById('rendered');
+ function test(name,fn){fixture.replaceChildren();out.replaceChildren();try{fn();results.push({name,ok:true});}catch(e){results.push({name,ok:false,error:e.message});}}
+ function render(html){fixture.innerHTML=html;const md=GeminiEditReplyFormat.toMarkdown(fixture);renderMarkdown(out,md,text=>globalThis.copied=text);return md;}
+ test('table survives the complete DOM-to-Markdown-to-chat path',()=>{const md=render('<p>Weather forecast</p><table><thead><tr><th>Date</th><th>Temperature</th><th>Rain</th></tr></thead><tbody><tr><td>14/12</td><td>26–35°C</td><td>20%</td></tr><tr><td>15/12</td><td>24–34°C</td><td>0–10%</td></tr></tbody></table>');assert(md.includes('| Date | Temperature | Rain |'));assert(out.querySelectorAll('th').length===3);assert(out.querySelectorAll('tbody tr').length===2);assert(out.querySelector('tbody tr td').textContent==='14/12');});
+ test('bold headings and lists retain structure',()=>{render('<h2>Summary</h2><p><strong>Important</strong> and <em>optional</em>.</p><ul><li>One</li><li>Two</li></ul>');assert(out.querySelector('h3').textContent==='Summary');assert(out.querySelector('strong').textContent==='Important');assert(out.querySelector('em').textContent==='optional');assert(out.querySelectorAll('li').length===2);});
+ test('code retains raw indentation and pipe operators; Copy returns original code',()=>{const code='  assign ready = a | b;\n  // ``` in a comment\n  endmodule';fixture.innerHTML='<pre><code class="language-systemverilog"></code></pre>';fixture.querySelector('code').textContent=code;const md=GeminiEditReplyFormat.toMarkdown(fixture);renderMarkdown(out,md,text=>globalThis.copied=text);assert(out.querySelector('pre code').textContent===code);out.querySelector('.code-head button').click();assert(copied===code);});
+ test('table pipe inside content is escaped without adding a column',()=>{render('<table><tr><th>Signal</th><th>Expression</th></tr><tr><td>Y</td><td>A | B</td></tr></table>');assert(out.querySelectorAll('td').length===2);assert(out.querySelectorAll('td')[1].textContent==='A | B');});
+ test('untrusted HTML is displayed as text; remote images and links are not loaded',()=>{renderMarkdown(out,'<img src=x onerror=alert(1)>\n<script>alert(1)</script>\n[open](javascript:alert(1))',()=>{});assert(!out.querySelector('img,script,a,iframe'));assert(out.textContent.includes('<img src=x'));});
+ test('visible answer ignores hidden toolbar and preserves paragraph breaks',()=>{render('<p>First <button>Copy</button></p><div hidden>secret hidden</div><p>Second</p>');assert(!out.textContent.includes('Copy'));assert(!out.textContent.includes('secret hidden'));assert(out.querySelectorAll('p').length===2);});
+ document.getElementById('test-results').textContent=JSON.stringify({results});
+})();

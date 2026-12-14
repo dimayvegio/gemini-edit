@@ -1,0 +1,20 @@
+'use strict';
+const {randomUUID}=require('node:crypto');
+const MAX_SESSIONS=30;
+const isId=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
+function route(value){try{const u=new URL(value);return u.origin==='https://gemini.google.com'&&!u.username&&!u.password&&/^\/(?:u\/\d+\/)?app\/[A-Za-z0-9_-]{1,128}\/?$/.test(u.pathname)?u.origin+u.pathname.replace(/\/$/,''):null;}catch{return null;}}
+function createSessions(){
+  const items=new Map();let active=null;
+  function create(){if(items.size>=MAX_SESSIONS)throw Error('Delete a chat first (maximum 30 local chats).');const id=randomUUID();items.set(id,{id,title:'New chat',url:null,uncertain:false});active=id;return items.get(id);}
+  function get(id=active){const item=items.get(id);if(!item)throw Error('Chat no longer exists.');return item;}
+  function select(id){get(id);active=id;}
+  function rename(id,title){const text=String(title||'').replace(/\s+/g,' ').trim().slice(0,100);if(!text)throw Error('Enter a chat name.');get(id).title=text;}
+  function sync(jobs){for(const job of jobs.values()){const item=items.get(job.sessionId);if(!item||!['chat','agent'].includes(job.kind))continue;const url=route(job.conversationUrl);if(url){if(!item.url||item.url===url){item.url=url;item.uncertain=false;}else item.uncertain=true;}else if(['cancelled','failed','stale'].includes(job.status)&&job.delivery&&!['not-sent'].includes(job.send?.state)){// The website may have accepted a manual or uncertain send.
+      if(!item.url)item.uncertain=true;
+    }}}
+  function titleFrom(id,instruction){const item=get(id);if(item.title==='New chat')rename(id,String(instruction).replace(/\s+/g,' ').trim().slice(0,54)||'Chat');}
+  function remove(id){get(id);items.delete(id);if(active===id){active=[...items.keys()].at(-1)||null;if(!active)create();}}
+  function list(jobs){return [...items.values()].reverse().map(item=>({id:item.id,title:item.title,uncertain:item.uncertain,active:[...jobs.values()].some(j=>j.sessionId===item.id&&['pending','delivered'].includes(j.status))}));}
+  create();return {create,get,select,rename,sync,titleFrom,remove,list,get active(){return active;}};
+}
+module.exports={createSessions,route,isId};

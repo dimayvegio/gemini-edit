@@ -1,5 +1,53 @@
 'use strict';
 
-// Network polling belongs to the visible side panel, not a transient MV3 worker.
-chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(console.error);
-chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(console.error);
+importScripts('protocol.js','auth.js','page-client.js','background-bridge.js');
+const bridge = GeminiEditBackground.createBackgroundBridge(chrome);
+const ALARM = 'gemini-edit-background-poll';
+let timer = null, running = false, requested = false;
+
+async function ensureAlarm(paired) {
+  if (!paired) { await chrome.alarms.clear(ALARM); return; }
+  if (!await chrome.alarms.get(ALARM)) await chrome.alarms.create(ALARM,{periodInMinutes:1});
+}
+function wake() {
+  if (timer !== null) clearTimeout(timer);
+  timer = null;
+  if (running) { requested = true; return; }
+  running = true;
+  void (async()=>{
+    let result = {paired:false};
+    try {result=await bridge.tick();await ensureAlarm(result.paired);}
+    catch(error){console.warn('Gemini Edit background poll:',error.message);result={paired:true,connected:false};}
+    finally {
+      running=false;
+      if(requested){requested=false;wake();}
+      else if(result.paired)timer=setTimeout(wake,result.connected?(result.active?1800:3000):10000);
+    }
+  })();
+}
+function setup(){
+  void chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:true}).catch(console.error);
+  void chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).then(wake,console.error);
+}
+chrome.runtime.onInstalled.addListener(setup);
+chrome.runtime.onStartup.addListener(setup);
+chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name===ALARM)wake();});
+chrome.storage.onChanged.addListener((changes,area)=>{
+  if(area==='local'&&['connection','geminiTabId','modelPreference'].some(key=>key in changes)){bridge.settingsChanged();wake();}
+});
+chrome.tabs.onUpdated.addListener((id,change)=>{
+  if(change.status==='loading'||change.url)bridge.invalidate(id);
+  if(change.status==='complete'||change.url)wake();
+});
+chrome.tabs.onRemoved.addListener(id=>{bridge.invalidate(id);wake();});
+chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  // Only this extension's side panel may invoke manual actions. A website or
+  // even our content script cannot supply credentials, commands or arbitrary URLs.
+  if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('sidepanel.html')||message?.source!=='gemini-edit-panel')return;
+  if(message.type==='wake'){wake();respond({ok:true});return;}
+  if(!['insert','send','refresh'].includes(message.type)||message.type!=='refresh'&&!/^[0-9a-f-]{36}$/.test(message.id||'')){respond({ok:false,error:'Invalid background action.'});return;}
+  void bridge.execute(message.type,message.id).then(result=>respond(result),error=>respond({ok:false,error:error.message})).finally(wake);
+  return true;
+});
+// Re-establish scheduling whenever Chrome starts or revives the worker.
+setup();

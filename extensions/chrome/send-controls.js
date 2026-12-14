@@ -84,11 +84,11 @@
       result.button.click();
       return {submitted: true};
     }
-    async function submitWhenReady(id, prompt, externalDeadline) {
+    async function submitWhenReady(id, prompt, externalDeadline, verifyPage = () => {}) {
       const deadline = Math.min(now() + 8000, Number.isFinite(externalDeadline) ? externalDeadline : Infinity);
       let refreshed = false;
       for (;;) {
-        try { return submitPrompt(id, prompt, deadline); }
+        try { verifyPage(); return submitPrompt(id, prompt, deadline); }
         catch (error) {
           if (error.code !== 'SEND_NOT_READY' || now() >= deadline) throw error;
           // Some controlled composers need an input notification after programmatic insertion.

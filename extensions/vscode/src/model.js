@@ -64,13 +64,13 @@ function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
     language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
-    kind: job.kind || 'edit',
+    kind: job.kind || 'edit', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null,
     operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
     sendRequested: job.sendRequested === true,
     send: job.send ? { state: job.send.state, error: job.send.error || null } : null,
-    error: job.error || null
+    progress: TERMINAL.has(job.status) ? null : job.progress || null, error: job.error || null
   };
 }
 

@@ -40,7 +40,7 @@
           const missingReceiver = /receiving end does not exist|could not establish connection/i.test(error.message);
           if (type === 'submit' || !missingReceiver) throw error;
           if (!injections.has(tabId)) {
-            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'gemini-adapter.js'] }));
+            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'reply-format.js', 'gemini-adapter.js'] }));
             injections.set(tabId, injection);
             void injection.finally(() => { if (injections.get(tabId) === injection) injections.delete(tabId); }).catch(() => {});
           }

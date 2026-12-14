@@ -36,7 +36,7 @@ async function activate(context) {
     const jobs = bridge ? [...bridge.jobs.values()].filter((job) => !TERMINAL.has(job.status)) : [];
     const connected = bridge && Date.now() - bridge.lastSeen < 8000;
     status.text = `$(sparkle) Gemini${jobs.length ? ` · ${jobs.length}` : ''}${connected ? ' $(plug)' : ''}`;
-    status.tooltip = bridge?.port ? `Gemini Edit · ${connected ? 'Chrome connected' : 'Open the Chrome side panel to connect'}\n${attachments.size} context attachment(s) · local port ${bridge.port}` : 'Gemini Edit: bridge unavailable';
+    status.tooltip = bridge?.port ? `Gemini Edit · ${connected ? 'Chrome connected' : 'Pair Chrome once to connect'}\n${attachments.size} context attachment(s) · local port ${bridge.port}` : 'Gemini Edit: bridge unavailable';
     status.command = 'geminiEdit.requests';
     status.show();
     chat.render();

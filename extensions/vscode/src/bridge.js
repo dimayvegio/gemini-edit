@@ -6,6 +6,7 @@ const { RequestAuth, responseProof } = require('./auth');
 const { EventEmitter } = require('node:events');
 const { boundedText, publicJob, TERMINAL } = require('./model');
 const { isConversation } = require('./conversation');
+const {route:sessionRoute}=require('./sessions');
 
 const MAX_BODY = 1024 * 1024;
 const ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
@@ -133,7 +134,7 @@ class Bridge extends EventEmitter {
         return reply(200, { revoked: true });
       }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
-        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation) };
+        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });
       }
@@ -176,12 +177,19 @@ class Bridge extends EventEmitter {
         } catch (error) { return reply(409, { error: error.message }); }
         finally { this.importing = false; }
       }
-      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete)$/.exec(req.url);
+      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress)$/.exec(req.url);
       if (req.method !== 'POST' || !match) return reply(404, { error: 'Unknown route.' });
       const job = this.jobs.get(match[1]);
       if (!job) return reply(404, { error: 'Request no longer exists.' });
       const body = decoded;
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Expected a JSON object.' });
+      if (match[2] === 'progress') {
+        if (!['pending','delivered'].includes(job.status) || (job.delivery?.id || null) !== body.deliveryId) return reply(409,{error:'Request or delivery changed.'});
+        if (!['waiting','blocked','prepared','manual-review'].includes(body.phase)) return reply(400,{error:'Invalid progress phase.'});
+        try { boundedText(body.text,'Progress',2048); } catch(error) { return reply(400,{error:error.message}); }
+        if (job.progress?.phase !== body.phase || job.progress?.text !== body.text) { job.progress={phase:body.phase,text:body.text};this.changed(job); }
+        return reply(200,{ok:true});
+      }
       if (match[2] === 'complete') {
         if (!this.onConversation || !isConversation(job)) return reply(409, { error: 'Not a conversation request.' });
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId || body.requestId !== job.id) return reply(409, { error: 'Response does not match the exact conversation delivery.' });
@@ -190,6 +198,8 @@ class Bridge extends EventEmitter {
         if (!['text', 'json', 'invalid'].includes(body.format) || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Invalid conversation response.' });
         try { boundedText(body.text, 'Conversation reply'); boundedText(body.responseKey, 'Response identity', 512); if (!body.responseKey) throw new Error('Missing response identity.'); }
         catch (error) { return reply(400, { error: error.message }); }
+        const conversationUrl = job.sessionId ? sessionRoute(body.url) : null;
+        if(job.sessionId && (!conversationUrl || job.sessionUrl && conversationUrl!==job.sessionUrl))return reply(409,{error:'Response does not match the selected chat session URL.'});
         const delivery = job.delivery;
         const valid = () => this.auth.token === signing.token && this.jobs.get(job.id) === job && job.status === 'delivered' && job.delivery === delivery;
         job.completing = true;
@@ -200,7 +210,7 @@ class Bridge extends EventEmitter {
           if (!Array.isArray(children) || children.length > 5 || children.some(child => child.status !== 'review' || child.agentParentId !== job.id || this.jobs.has(child.id)) || new Set(children.map(child => child.id)).size !== children.length) throw new Error('Invalid conversation proposals.');
           if ([...this.jobs.values()].filter(item => !TERMINAL.has(item.status)).length - 1 + children.length > 10) throw new Error('Too many pending edits. Finish or cancel existing proposals before retrying.');
           // Commit the result and all children together, only after validation.
-          job.status = 'completed'; job.reply = result.reply; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
+          job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
           for (const [id, item] of this.jobs) {
             if (this.jobs.size + children.length <= 20) break;
             if (id !== job.id && TERMINAL.has(item.status)) this.jobs.delete(id);
@@ -210,7 +220,7 @@ class Bridge extends EventEmitter {
           return reply(200, { status: job.status });
         } catch (error) {
           if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
-          job.status = 'failed'; job.error = error.message; job.targets = []; job.prompt = '';
+          job.status = 'failed'; job.conversationUrl=conversationUrl; job.error = error.message; job.targets = []; job.prompt = '';
           this.changed(job);
           return reply(200, { status: job.status });
         } finally { job.completing = false; }
@@ -240,6 +250,7 @@ class Bridge extends EventEmitter {
         if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'This request was already sent or its Send result is uncertain. Check Gemini before creating another request.' });
         if (!Number.isInteger(body.tabId) || body.tabId < 0 || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Expected a Gemini tab.' });
         job.delivery = { id: randomUUID(), tabId: body.tabId, url: body.url };
+        job.progress = null;
         job.status = 'delivered';
         this.changed(job);
         return reply(200, { delivery: job.delivery });

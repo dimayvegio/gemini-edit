@@ -137,7 +137,7 @@
     // Identifies the response across reloads, so already-reviewed code is not
     // offered again while a genuinely new turn (even identical code) is.
     let hash = 2166136261;
-    const responseText = exact ? dom.responseText(body) : '';
+    const responseText = exact ? GeminiEditReplyFormat.toMarkdown(body) : '';
     const textOversized = bytes(responseText) > MAX_TEXT;
     const identity = dom.userText(latestUser) + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n') + (exact ? '\n' + responseText : '');
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
@@ -148,19 +148,27 @@
   }
 
   const api = { composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
+  function assertSession(message) {
+    if (message.expectedUrl === undefined) return;
+    const u = new URL(location.href);
+    const route = u.origin + u.pathname.replace(/\/$/, '');
+    if (route !== message.expectedUrl || (message.freshChat && dom.users().length)) {
+      throw Object.assign(new Error('Gemini conversation changed. Start a new chat or recover the original conversation before sending.'), {code:'SESSION_CHANGED'});
+    }
+  }
   globalThis.__geminiEditAdapter = api;
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || !message || message.source !== 'gemini-edit') return;
     try {
       let result;
       switch (message.type) {
-        case 'ping': result = { url: location.href, composerFound: Boolean(composer()), busy: generating() }; break;
-        case 'prepare': result = fillPrompt(message.requestId, message.prompt); break;
+        case 'ping': result = { url: location.href, composerFound: Boolean(composer()), busy: generating(), hasDraft: Boolean(api.draftText().trim()), hasConversation: Boolean(dom.users().length) }; break;
+        case 'prepare': assertSession(message); result = fillPrompt(message.requestId, message.prompt); break;
         case 'ensureModel':
           void GeminiEditModelPicker.ensure({composer,generating,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
         case 'submit':
-          void submitWhenReady(message.requestId, message.prompt, message.deadline).then(
+          void submitWhenReady(message.requestId, message.prompt, message.deadline, () => assertSession(message)).then(
             (value) => sendResponse({ ok: true, ...value }),
             (error) => sendResponse({ ok: false, error: error.message, code: error.code })
           );

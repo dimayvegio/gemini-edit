@@ -30,7 +30,7 @@
   await test('an unready Gemini app leaves the request pending and insert remains usable', async () => {
     panelFixture.composerReady = false;
     element('insertPrompt').click();
-    await waitFor(() => /not ready/.test(element('error').textContent) && !element('insertPrompt').disabled);
+    await waitFor(() => /needs sign-in|not loaded|not ready/.test(element('error').textContent) && !element('insertPrompt').disabled);
     assert(panelFixture.job.status === 'pending');
     assert(panelFixture.deliveries === 0);
     panelFixture.composerReady = true;

@@ -98,7 +98,7 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
       for(const key of snapshots.keys()) if(!bridge.jobs.has(new URLSearchParams(vscode.Uri.parse(key).query).get('id'))) snapshots.delete(key);
       updateStatus();
       await vscode.window.showTextDocument(doc,{preview:false});
-      void vscode.window.showInformationMessage('Gemini Edit: Reviewed prompt queued. Keep the paired Chrome side panel open.');
+      void vscode.window.showInformationMessage('Gemini Edit: Reviewed prompt queued. Chrome can send in the background after pairing.');
     } finally {item.sending=false;}
   }
   function sendActiveDraft() {return sendDraft(activeDraft());}

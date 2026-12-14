@@ -1,21 +1,26 @@
 'use strict';
 const fs = require('node:fs');
+const {html} = require('./chat-view');
+const {createSessions}=require('./sessions');
+const {boundedText} = require('./model');
 const {historyParents, historyEntries, removeHistory} = require('./history');
 const { randomBytes } = require('node:crypto');
 const { assertFresh } = require('./model');
 const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
 
 function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report }) {
+  const sessions=createSessions();
   let panel = null, selected = [], draft = null, busy = false, notice = '', lastQueuedId = null;
   function render() {
-    if (!panel) return;
     let bridge;
     try { bridge = requireBridge(); } catch { return; }
-    const jobs = [...bridge.jobs.values()].filter(isConversation).map(job => ({
-      id: job.id, kind: job.kind, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', send: job.send?.state || '',
+    sessions.sync(bridge.jobs);
+    if (!panel) return;
+    const jobs = [...bridge.jobs.values()].filter(job=>isConversation(job)&&job.sessionId===sessions.active).map(job => ({
+      id: job.id, kind: job.kind, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
       files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename, status:child.status}))
     }));
-    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, connected:Date.now()-bridge.lastSeen<8000, files:selected.map(item=>item.label), historyCount:historyParents(bridge.jobs).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind}:null, jobs});
+    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, connected:Date.now()-bridge.lastSeen<8000, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind}:null, jobs});
   }
   async function checkTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -36,7 +41,10 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
   async function prepare(message) {
     if (draft) throw new Error('Send or discard the current draft first.');
     const bridge = requireBridge();
-    if ([...bridge.jobs.values()].some(job=>isConversation(job)&&['pending','delivered'].includes(job.status))) throw new Error('Finish or cancel the current chat/agent request first.');
+    sessions.sync(bridge.jobs);
+    const session=sessions.get();
+    if(session.uncertain)throw Error('This chat has an uncertain first send. Start a New chat to avoid mixing conversations.');
+    if ([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===session.id&&['pending','delivered'].includes(job.status))) throw new Error('Finish or cancel the current chat/agent request first.');
     const targets=[], canonicalPaths=new Set();
     for (const item of selected) {
       const canonicalPath=security.assertFile(item.uri);
@@ -48,7 +56,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       if(security.assertFile(item.uri)!==canonicalPath) throw new Error('A selected file path changed.');
       targets.push({...captureTarget(doc),canonicalPath});
     }
-    draft=makeConversation({kind:message.kind,instruction:message.instruction,targets});
+    draft=makeConversation({kind:message.kind,instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url});
     notice='Review the exact prompt below. It has not been queued or sent.';
   }
   async function send(id, owner, direct = false) {
@@ -56,11 +64,11 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if(!item||item.id!==id) throw new Error('This preview is no longer current.');
     const current=await Promise.all(item.targets.map(checkTarget));
     for(let i=0;i<current.length;i++) assertFresh(item.targets[i],current[i]);
-    if(draft!==item||panel!==owner) throw new Error('The preview was closed or discarded.');
+    if(draft!==item||panel!==owner||item.sessionId!==sessions.active) throw new Error('The preview was closed or discarded.');
     const bridge=requireBridge();
-    if([...bridge.jobs.values()].some(job=>isConversation(job)&&['pending','delivered'].includes(job.status))) throw new Error('Another conversation is still pending.');
-    bridge.add(item); lastQueuedId=item.id; draft=null; selected=[];
-    notice=(direct?'Prompt queued.':'Reviewed prompt queued.')+' Keep the paired Chrome side panel open in the intended Gemini conversation.';
+    if([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===item.sessionId&&['pending','delivered'].includes(job.status))) throw new Error('Another conversation is still pending.');
+    bridge.add(item); sessions.titleFrom(item.sessionId,item.instruction); lastQueuedId=item.id; draft=null; selected=[];
+    notice=(direct?'Prompt queued.':'Reviewed prompt queued.')+' Chrome sends in the background; keep Chrome and the Gemini tab running.';
   }
   async function handle(message, owner) {
     if(panel!==owner||!message||typeof message.type!=='string') return;
@@ -69,6 +77,29 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     busy=true; notice='';render();
     try {
       switch(message.type){
+        case 'copyText': await vscode.env.clipboard.writeText(boundedText(message.text,'Clipboard text'));break;
+        case 'newChat':
+        case 'switchChat': {
+          if(draft)throw Error('Send or discard the current prompt preview first.');
+          if(message.type==='newChat')sessions.create();else sessions.select(message.id);
+          selected=[];lastQueuedId=null;break;
+        }
+        case 'renameChat': {
+          const item=sessions.get(message.id);
+          const value=await vscode.window.showInputBox({title:'Rename chat',value:item.title,prompt:'Local conversation name'});
+          if(value!==undefined&&panel===owner)sessions.rename(item.id,value);
+          break;
+        }
+        case 'deleteChat': {
+          const bridge=requireBridge(),item=sessions.get(message.id);
+          if(draft&&draft.sessionId===item.id)throw Error('Discard the prompt preview first.');
+          const parents=historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===item.id)));
+          const confirm=await vscode.window.showWarningMessage('Delete local chat?',{modal:true,detail:item.title+' — Gemini Web history and applied changes are not deleted. Unapproved proposals will be discarded.'},'Delete chat');
+          if(confirm!=='Delete chat'||panel!==owner||requireBridge()!==bridge)break;
+          removeHistory(bridge,parents,security.forgetJobs);const wasActive=sessions.active===item.id;sessions.remove(item.id);
+          if(wasActive){selected=[];lastQueuedId=null;}
+          notice='Local chat deleted.';break;
+        }
         case 'pair': await vscode.commands.executeCommand('geminiEdit.pair');break;
         case 'files': await pickFiles();break;
         case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];break;
@@ -89,8 +120,11 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         case 'deleteHistory':
         case 'clearHistory': {
           const bridge=requireBridge();
-          const parents=message.type==='clearHistory'?historyParents(bridge.jobs):[message.id];
-          const entries=historyEntries(bridge.jobs,parents);
+          sessions.sync(bridge.jobs);
+          const parents=message.type==='clearHistory'?historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))):[message.id];
+          if(message.type==='deleteHistory'&&bridge.jobs.get(message.id)?.sessionId!==sessions.active)throw Error('Select the original chat first.');
+          const entries=historyEntries(bridge.jobs,parents).filter(job=>job.sessionId===sessions.active);
+          if(entries.some(job=>isConversation(job)&&job.delivery&&!job.conversationUrl&&!sessions.get().url&&job.status==='delivered'&&job.send?.state!=='not-sent'))throw Error('Cancel this uncertain first send before clearing its local history.');
           if(!entries.length)throw new Error('No conversation history to remove.');
           const active=entries.some(job=>['pending','delivered','review','applying'].includes(job.status));
           if(active||message.type==='clearHistory') {
@@ -98,7 +132,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
             if(confirm!=='Delete history'||panel!==owner||requireBridge()!==bridge)break;
           }
           const removed=removeHistory(bridge,parents,security.forgetJobs);
-          notice=removed?'Local history removed. Gemini Web history and applied changes are unchanged.':'No conversation history remains.';
+          notice=removed?'Local messages removed. Gemini Web context and applied changes are unchanged. Use New chat for a fresh context.':'No conversation history remains.';
           break;
         }
         case 'review': {
@@ -126,7 +160,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
   function open(){
     requireBridge();
     if(panel){panel.reveal(vscode.ViewColumn.Beside);render();return;}
-    const owner=vscode.window.createWebviewPanel('geminiEdit.chat','Gemini Edit Chat',vscode.ViewColumn.Beside,{enableScripts:true,localResourceRoots:[]});
+    const owner=vscode.window.createWebviewPanel('geminiEdit.chat','Gemini Edit Chat',vscode.ViewColumn.Beside,{enableScripts:true,localResourceRoots:[],retainContextWhenHidden:true});
     panel=owner;
     owner.webview.html=html(randomBytes(18).toString('base64'));
     owner.webview.onDidReceiveMessage(message=>void handle(message,owner));
@@ -136,9 +170,4 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
   return {open,render,dispose:()=>panel?.dispose(),onConversation:(job,body)=>prepareResult(job,body,checkTarget)};
 }
 
-function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';"><style nonce="${nonce}">
-body{font:var(--vscode-font-size) var(--vscode-font-family);color:var(--vscode-foreground);background:var(--vscode-editor-background);padding:14px;line-height:1.45} h1{font-size:19px;margin:0} h2{font-size:14px}.history-title{flex:1;margin:0} button,select,textarea{font:inherit;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent);border-radius:4px;padding:7px} button{background:var(--vscode-button-background);color:var(--vscode-button-foreground);cursor:pointer} button:hover{background:var(--vscode-button-hoverBackground)} button:disabled{opacity:.5;cursor:default} textarea{width:100%;box-sizing:border-box;min-height:85px;resize:vertical} .row{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0;align-items:center} .card{border:1px solid var(--vscode-panel-border);border-radius:6px;padding:10px;margin:12px 0} pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:7px 0;font-family:var(--vscode-editor-font-family,monospace);font-size:var(--vscode-editor-font-size,12px)} #preview{max-height:300px;overflow:auto} .muted{color:var(--vscode-descriptionForeground)} #notice{white-space:pre-wrap} [hidden]{display:none!important} button.secondary{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
-</style></head><body><h1>Gemini Edit Chat</h1><p id="connection" class="muted"></p><div class="row"><button id="pair" class="secondary">Copy pairing code</button><button id="files" class="secondary">Select workspace files</button><button id="clear" class="secondary">Clear files</button></div><pre id="context" class="muted"></pre><label for="mode">Mode</label><div class="row"><select id="mode"><option value="chat">Ask / explain</option><option value="agent">Multi-file edit</option></select></div><textarea id="message" placeholder="Ask about code or describe coordinated changes"></textarea><div class="row"><button id="sendDirect">Send</button><button id="prepare" class="secondary">Preview prompt</button></div><p class="muted">Send immediately queues your message and all selected file snapshots for Gemini Web. Preview is optional. Security checks still apply; file changes require separate review. Ctrl+Enter to send.</p><section id="draft" class="card" hidden><h2>Review exact outgoing prompt</h2><pre id="preview"></pre><div class="row"><button id="send">Send reviewed prompt</button><button id="discard" class="secondary">Discard</button></div></section><p id="notice" role="status"></p><div class="row"><h2 class="history-title">Conversation &amp; proposals</h2><button id="clearHistory" class="secondary">Clear history</button></div><div id="history"></div><script nonce="${nonce}">
-const vscode=acquireVsCodeApi(),$=id=>document.getElementById(id);let state={};const post=(type,extra={})=>vscode.postMessage({type,...extra});for(const type of ['pair','files','clear','clearHistory'])$(type).addEventListener('click',()=>post(type));const submit=type=>post(type,{kind:$('mode').value,instruction:$('message').value});$('prepare').addEventListener('click',()=>submit('prepare'));$('sendDirect').addEventListener('click',()=>submit('sendDirect'));$('message').addEventListener('keydown',event=>{if((event.ctrlKey||event.metaKey)&&event.key==='Enter'&&!$('sendDirect').disabled){event.preventDefault();submit('sendDirect');}});$('send').addEventListener('click',()=>post('send',{id:state.draft?.id}));$('discard').addEventListener('click',()=>post('discard',{id:state.draft?.id}));function el(tag,text,parent){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node}function button(label,type,id,parent){const node=el('button',label,parent);node.disabled=state.busy;node.addEventListener('click',()=>post(type,{id}));return node}window.addEventListener('message',event=>{if(event.data?.type!=='state')return;const previous=state.draft,previousQueued=state.lastQueuedId;state=event.data;$('connection').textContent=state.connected?'Chrome bridge connected':'Open and pair the Chrome side panel';$('context').textContent=state.files.length?state.files.join('\\n'):'No selected files';$('notice').textContent=state.notice||'';$('draft').hidden=!state.draft;$('preview').textContent=state.draft?.prompt||'';if((state.lastQueuedId&&state.lastQueuedId!==previousQueued)||(previous&&!state.draft&&state.jobs.some(job=>job.id===previous.id)))$('message').value='';for(const id of ['pair','files','clear','prepare','sendDirect','send','discard','mode','message'])$(id).disabled=state.busy||(['files','clear','prepare','sendDirect','mode','message'].includes(id)&&!!state.draft);$('clearHistory').disabled=state.busy||!state.historyCount;const history=$('history');history.replaceChildren();if(!state.jobs.length)el('p','No conversations yet.',history).className='muted';for(const job of state.jobs){const card=el('section','',history);card.className='card';const heading=el('div','',card);heading.className='row';el('strong',(job.kind==='agent'?'Agent':'Chat')+' · '+job.status+(job.send?' / '+job.send:''),heading);button('Delete','deleteHistory',job.id,heading).className='secondary';el('pre',job.instruction,card);if(job.reply)el('pre',job.reply,card);if(job.error)el('p',job.error,card);if(['pending','delivered'].includes(job.status))button('Cancel local request','cancel',job.id,card);for(const file of job.files){const row=el('div','',card);row.className='row';el('span',file.filename+' · '+file.status,row);if(file.status==='review')button('Review diff','review',file.id,row)}if(job.files.some(file=>file.status==='review')){const row=el('div','',card);row.className='row';button('Review group','reviewGroup',job.id,row);button('Apply reviewed batch','applyBatch',job.id,row)}}});post('ready');
-</script></body></html>`;}
 module.exports={createChatPanel,html};

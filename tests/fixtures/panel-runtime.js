@@ -49,10 +49,10 @@ globalThis.chrome = {
         if (panelFixture.submitFailure === 'port') throw new Error('The message port closed before a response was received.');
         return { ok: true };
       }
-      if (payload.type === 'reply' || payload.type === 'latest') {
+      if (payload.type === 'reply' || payload.type === 'latest' || payload.type === 'exactReply') {
         if (panelFixture.hangReply) { panelFixture.hangReply = false; return new Promise((resolve) => { panelFixture.pendingReply = resolve; }); }
         if (panelFixture.draftLost) return { ok: true, found: false, busy: false, canRestore: true, blocks: [], message: 'Refreshing cleared the unsent draft. Use Restore prompt.' };
-        return { ok: true, found: true, busy: false, message: 'Ready to review.', url: 'https://gemini.google.com/app/fixture', anchorId: panelFixture.anchorId, responseKey: panelFixture.responseKey, blocks: [{ index: 0, language: 'javascript', text: panelFixture.responseText, size: panelFixture.responseText.length, oversized: false }] };
+        return { ok: true, exact: payload.type === 'exactReply', found: true, busy: false, message: 'Ready to review.', url: 'https://gemini.google.com/app/fixture', anchorId: panelFixture.anchorId, responseKey: panelFixture.responseKey, blocks: [{ index: 0, language: 'javascript', text: panelFixture.responseText, size: panelFixture.responseText.length, oversized: false }] };
       }
       throw new Error('Unknown page message');
     },
@@ -63,10 +63,11 @@ globalThis.chrome = {
 };
 const fixtureFetch = async (url, options = {}) => {
   if (!url.startsWith('http://127.0.0.1:17373/v1/')) throw new Error('Unexpected remote request');
-  if (new URL(url).pathname.endsWith('/state')) return new Response(JSON.stringify({ protocol: 2, supportsImport: true, instanceId: 'fixture', revision: 1, workspaceName: 'Fixture workspace', jobs: [...(panelFixture.noJobs ? [] : [panelFixture.job]), ...panelFixture.moreJobs] }));
+  if (new URL(url).pathname.endsWith('/state')) return new Response(JSON.stringify({ protocol: 2, supportsBackground: true, supportsImport: true, instanceId: 'fixture', revision: 1, workspaceName: 'Fixture workspace', jobs: [...(panelFixture.noJobs ? [] : [panelFixture.job]), ...panelFixture.moreJobs] }));
   const body = JSON.parse(options.body);
   const requestedJobId = /\/jobs\/([^/]+)\//.exec(url)?.[1];
   const requestedJob = [panelFixture.job, ...panelFixture.moreJobs].find((job) => job.id === requestedJobId);
+  if (url.endsWith('/progress')) { if(requestedJob) requestedJob.progress={phase:body.phase,text:body.text};return new Response(JSON.stringify({ok:true})); }
   if (url.endsWith('/send')) {
     if (!requestedJob || requestedJob.delivery?.id !== body.deliveryId || body.tabId !== 7) throw new Error('Wrong Send delivery.');
     if (body.action === 'claim') {

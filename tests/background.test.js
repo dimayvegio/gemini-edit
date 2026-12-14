@@ -1,0 +1,41 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {Bridge}=require('../extensions/vscode/src/bridge');
+const {makeConversation,prepareResult}=require('../extensions/vscode/src/conversation');
+const {makeJob}=require('../extensions/vscode/src/model');
+const {freshToken}=require('../extensions/vscode/src/auth');
+const auth=require('../extensions/chrome/auth');
+const {createBackgroundBridge}=require('../extensions/chrome/background-bridge');
+const protocol={isGeminiUrl:value=>typeof value==='string'&&/^https:\/\/gemini\.google\.com\//.test(value)};
+async function setup(t){
+ const token=freshToken(), bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected context');})}).start(0);t.after(()=>bridge.close());
+ const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:7,modelPreference:'neon-high'};
+ const calls=[],tabs=[{id:7,url:'https://gemini.google.com/app/test',status:'complete'}];let clock=1000;const flags={modelReady:true,posted:false,uncertain:false,wrongMarker:false,blocks:[],busy:false};
+ const browser={storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},tabs:{query:async()=>tabs.slice(),create:async opt=>{calls.push(['create',opt]);const tab={id:8,url:opt.url,status:'loading'};tabs.push(tab);return tab;},update:async(id,opt)=>{calls.push(['navigate',id,opt]);const tab=tabs.find(t=>t.id===id);Object.assign(tab,opt,{status:'loading'});return tab;}}};
+ const pages={getTab:async id=>{const tab=tabs.find(t=>t.id===id);if(!tab)throw Error('No tab');return tab;},invalidate:()=>{},request:async(id,type,data)=>{
+  calls.push([type,id,data]);if(type==='ping')return {composerFound:true,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:!!flags.hasConversation};if(type==='ensureModel'){if(!flags.modelReady)throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});return {verified:true,model:'Neon',thinking:'High'};}
+  if(type==='prepare'){flags.posted=false;return {ok:true};}if(type==='submit'){flags.posted=true;if(data?.freshChat){const tab=tabs.find(t=>t.id===id);tab.url='https://gemini.google.com/app/'+data.requestId.slice(0,8);}if(flags.uncertain)throw Object.assign(Error('message port lost'),{code:'PAGE_TIMEOUT'});return {ok:true};}
+  if(type==='exactReply')return flags.posted?{found:true,exact:true,busy:false,anchorId:flags.wrongMarker?'wrong':data.requestId,responseKey:'turn:1',text:'Hello from Gemini',blocks:flags.blocks,url:tabs.find(t=>t.id===id).url}:{found:false,busy:false,message:'Waiting for original request'};
+  throw Error('Unexpected '+type);
+ }};
+ const make=()=>createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock});let worker=make();
+ return {bridge,stored,tabs,calls,flags,step:async()=>{clock+=1800;return worker.tick();},restart:()=>{worker=make();},execute:(...a)=>worker.execute(...a),settingsChanged:()=>worker.settingsChanged()};
+}
+const chat=()=>makeConversation({kind:'chat',instruction:'Explain a FIFO'});
+test('background sends and completes a chat without a side panel, with exact marker and stable answer',async t=>{const s=await setup(t),job=s.bridge.add(chat());await s.step();assert.equal(job.status,'delivered');assert.equal(job.send.state,'sent');assert.deepEqual(s.calls.map(c=>c[0]),['ping','ensureModel','prepare','submit']);await s.step();assert.equal(job.status,'delivered');await s.step();assert.equal(job.status,'completed');assert.equal(job.reply,'Hello from Gemini');});
+test('restart after uncertain send collects response without clicking twice',async t=>{const s=await setup(t),job=s.bridge.add(chat());s.flags.uncertain=true;await s.step();assert.equal(job.send.state,'uncertain');s.restart();await s.step();await s.step();assert.equal(job.status,'completed');assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);});
+test('wrong marker never completes a request; original tab is retained',async t=>{const s=await setup(t),job=s.bridge.add(chat());await s.step();s.flags.wrongMarker=true;s.stored.geminiTabId=8;s.tabs.push({id:8,url:'https://gemini.google.com/app/another',status:'complete'});await s.step();await s.step();assert.equal(job.status,'delivered');assert.ok(s.calls.filter(c=>c[0]==='exactReply').every(c=>c[1]===7));});
+test('missing High blocks before delivery or send, explicit opt-out allows retry',async t=>{const s=await setup(t),job=s.bridge.add(chat());s.flags.modelReady=false;await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');await s.step();assert.equal(s.calls.filter(c=>c[0]==='ensureModel').length,1);s.stored.modelPreference='current';s.settingsChanged();await s.step();assert.equal(job.send.state,'sent');});
+test('background opens at most one inactive Gemini tab when none exists',async t=>{const s=await setup(t),job=s.bridge.add(chat());s.tabs.length=0;s.stored.geminiTabId=null;await s.step();await s.step();assert.equal(s.stored.geminiTabId,8);assert.equal(job.status,'pending');assert.equal(s.calls.filter(c=>c[0]==='create').length,1);assert.equal(s.calls.find(c=>c[0]==='create')[1].active,false);});
+test('ordinary single-block edit stages a review only, not file application',async t=>{const s=await setup(t),job=s.bridge.add(makeJob({uri:'file:///rtl/top.sv',filename:'top.sv',language:'systemverilog',version:1,fullText:'old',selectedText:'old',start:0,end:3,instruction:'Improve',eol:'\n',sendRequested:true}));s.flags.blocks=[{text:'new',oversized:false}];await s.step();await s.step();await s.step();assert.equal(job.status,'review');assert.equal(job.proposal.text,'new');assert.equal(job.fullText,'old');});
+test('manual Send and automatic poll are serialized and share a server claim',async t=>{const s=await setup(t),job=s.bridge.add(chat());const results=await Promise.allSettled([s.step(),s.execute('send',job.id)]);assert.equal(results[0].status,'fulfilled');assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);assert.equal(job.send.state,'sent');});
+test('cancelled delivery cannot be completed and deleted jobs are not resent',async t=>{const s=await setup(t),job=s.bridge.add(chat());await s.step();await s.step();job.status='cancelled';s.bridge.changed(job);await s.step();assert.equal(job.status,'cancelled');assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);});
+
+test('multiple sessions reuse one owned inactive tab and restore exact conversation route',async t=>{
+ const s=await setup(t);const a='11111111-1111-4111-a111-111111111111',b='22222222-2222-4222-a222-222222222222';
+ const first=s.bridge.add(makeConversation({kind:'chat',instruction:'APB',sessionId:a}));await s.step();assert.equal(s.stored.managedGeminiTabId,8);assert.equal(s.tabs[0].url,'https://gemini.google.com/app/test');s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(first.status,'completed');assert.ok(first.conversationUrl);
+ const second=s.bridge.add(makeConversation({kind:'chat',instruction:'AXI',sessionId:b}));await s.step();assert.equal(s.tabs[1].url,'https://gemini.google.com/app');s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(second.status,'completed');assert.notEqual(second.conversationUrl,first.conversationUrl);
+ const follow=s.bridge.add(makeConversation({kind:'chat',instruction:'APB followup',sessionId:a,sessionUrl:first.conversationUrl}));s.restart();await s.step();assert.equal(s.tabs[1].url,first.conversationUrl);s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(follow.status,'completed');assert.equal(follow.conversationUrl,first.conversationUrl);assert.equal(s.calls.filter(c=>c[0]==='create').length,1);assert.equal(s.calls.filter(c=>c[0]==='submit').length,3);
+});
+test('managed navigation never clears an unrelated draft or mixes existing turns into a new session',async t=>{const s=await setup(t);s.stored.managedGeminiTabId=7;s.flags.hasDraft=true;const job=s.bridge.add(makeConversation({kind:'chat',instruction:'New',sessionId:'11111111-1111-4111-a111-111111111111'}));await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');assert.equal(s.calls.filter(c=>c[0]==='navigate'||c[0]==='submit').length,0);});

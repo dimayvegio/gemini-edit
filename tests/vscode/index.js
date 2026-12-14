@@ -4,6 +4,7 @@ const vscode = require('vscode');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { requestAuthorization } = require('../../extensions/vscode/src/auth');
 
 async function run() {
   const temp = process.env.GEMINI_EDIT_TEST_DIR;
@@ -18,7 +19,7 @@ async function run() {
     const pairing = await vscode.env.clipboard.readText();
     const connection = JSON.parse(Buffer.from(pairing.slice('gemini-edit:'.length), 'base64url'));
     const request = async (route, body) => {
-      const response = await fetch(`http://127.0.0.1:${connection.port}${route}`, { method: 'POST', headers: { Authorization: `Bearer ${connection.token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+      const response = await fetch(`http://127.0.0.1:${connection.port}${route}`, { method: 'POST', headers: { Authorization: requestAuthorization(connection.token, 'POST', route, JSON.stringify(body)), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       return { status: response.status, data: await response.json() };
     };
     const stage = async (id, text) => {
@@ -26,6 +27,14 @@ async function run() {
       assert.equal(delivery.status, 200);
       const response = await request(`/v1/jobs/${id}/response`, { deliveryId: delivery.data.delivery.id, tabId: 42, url: 'https://gemini.google.com/app/test', text });
       assert.equal(response.status, 200, JSON.stringify(response.data));
+    };
+    const captureAndSend = async (instruction) => {
+      const id = await vscode.commands.executeCommand('geminiEdit.edit', instruction);
+      assert.ok(id, 'Prompt was captured.');
+      assert.ok(!api.getStatus().jobs.some(job => job.id === id), 'Unapproved prompt must remain outside the bridge.');
+      await vscode.commands.executeCommand('geminiEdit.sendPrompt');
+      assert.ok(api.getStatus().jobs.some(job => job.id === id), 'Reviewed prompt was queued.');
+      return id;
     };
     const filename = path.join(temp, 'workspace/example.js');
     const original = 'const greeting = "old";\n';
@@ -37,7 +46,7 @@ async function run() {
     select();
     await vscode.commands.executeCommand('geminiEdit.addContext');
     assert.equal(api.getStatus().attachments, 1);
-    const id = await vscode.commands.executeCommand('geminiEdit.edit', 'Replace the greeting.');
+    const id = await captureAndSend('Replace the greeting.');
     assert.ok(id);
     assert.equal(api.getStatus().jobs.find((job) => job.id === id).sendRequested, true, 'Submitting a VS Code prompt must request Gemini Send.');
     assert.match(api.getStatus().jobs.find((job) => job.id === id).prompt, /READ-ONLY attachment/);
@@ -52,7 +61,7 @@ async function run() {
 
     editor = await vscode.window.showTextDocument(document);
     select();
-    const rejectedId = await vscode.commands.executeCommand('geminiEdit.edit', 'Try a different greeting.');
+    const rejectedId = await captureAndSend('Try a different greeting.');
     await stage(rejectedId, '"rejected"');
     const rejectedUri = vscode.window.activeTextEditor.document.uri;
     await vscode.commands.executeCommand('geminiEdit.reject');
@@ -61,7 +70,7 @@ async function run() {
 
     editor = await vscode.window.showTextDocument(document);
     select();
-    const separateId = await vscode.commands.executeCommand('geminiEdit.edit', 'A separate proposal.');
+    const separateId = await captureAndSend('A separate proposal.');
     await stage(separateId, '"separate"');
     await vscode.commands.executeCommand('geminiEdit.accept', rejectedUri);
     assert.equal(document.getText(), original, 'An old diff must never accept a different proposal.');
@@ -70,7 +79,7 @@ async function run() {
 
     editor = await vscode.window.showTextDocument(document);
     select();
-    const staleId = await vscode.commands.executeCommand('geminiEdit.edit', 'Change it again.');
+    const staleId = await captureAndSend('Change it again.');
     const delivery = await request(`/v1/jobs/${staleId}/delivery`, { tabId: 42, url: 'https://gemini.google.com/app/test' });
     await editor.edit((builder) => builder.insert(new vscode.Position(0, 0), '// newer work\n'));
     const stale = await request(`/v1/jobs/${staleId}/response`, { deliveryId: delivery.data.delivery.id, tabId: 42, url: 'https://gemini.google.com/app/test', text: '"bad"' });
@@ -81,7 +90,7 @@ async function run() {
     editor = await vscode.window.showTextDocument(document);
     const end = document.positionAt(document.getText().length);
     editor.selection = new vscode.Selection(end, end);
-    const insertId = await vscode.commands.executeCommand('geminiEdit.edit', 'Add a comment.');
+    const insertId = await captureAndSend('Add a comment.');
     await stage(insertId, '// inserted\n');
     await vscode.commands.executeCommand('geminiEdit.accept');
     assert.equal(document.getText(), '// newer work\n' + original + '// inserted\n');
@@ -91,7 +100,7 @@ async function run() {
     editor = await vscode.window.showTextDocument(document);
     const prefix = '// newer work\n' + original;
     editor.selection = new vscode.Selection(document.positionAt(prefix.length), document.positionAt(document.getText().length));
-    const browserStartId = await vscode.commands.executeCommand('geminiEdit.edit', 'Rewrite the trailing comment.');
+    const browserStartId = await captureAndSend('Rewrite the trailing comment.');
     await stage(browserStartId, '// a much longer accepted comment\n');
     await vscode.commands.executeCommand('geminiEdit.accept');
     assert.equal(document.getText(), prefix + '// a much longer accepted comment\n');

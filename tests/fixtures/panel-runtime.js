@@ -10,7 +10,7 @@ globalThis.panelFixture = {
   geminiBusy: Boolean(globalThis.panelFixtureOptions?.geminiBusy),
   draftExists: false, submitFailure: null, submitAttempts: 0,
   responseText: 'const greeting = "new";\n', anchorId: '11111111-1111-4111-a111-111111111111',
-  connection: { protocol: 1, port: 17373, token: 'a'.repeat(43) },
+  connection: { protocol: 2, port: 17373, token: 'a'.repeat(43) },
   job: { id: '11111111-1111-4111-a111-111111111111', status: 'pending', filename: 'example.js', language: 'javascript',
     instruction: 'Change the greeting', prompt: '[Gemini Edit request: 11111111-1111-4111-a111-111111111111]\nEdit this code.', operation: 'replace', delivery: null,
     sendRequested: Boolean(globalThis.panelFixtureOptions?.sendRequested) }
@@ -61,10 +61,9 @@ globalThis.chrome = {
   windows: { async update() {} },
   scripting: { async executeScript() { panelFixture.injections++; panelFixture.receiverPresent = true; } }
 };
-globalThis.fetch = async (url, options = {}) => {
-  if (options.headers?.Authorization !== `Bearer ${panelFixture.connection.token}`) throw new Error('Missing bearer token');
+const fixtureFetch = async (url, options = {}) => {
   if (!url.startsWith('http://127.0.0.1:17373/v1/')) throw new Error('Unexpected remote request');
-  if (new URL(url).pathname.endsWith('/state')) return new Response(JSON.stringify({ protocol: 1, supportsImport: true, instanceId: 'fixture', revision: 1, workspaceName: 'Fixture workspace', jobs: [...(panelFixture.noJobs ? [] : [panelFixture.job]), ...panelFixture.moreJobs] }));
+  if (new URL(url).pathname.endsWith('/state')) return new Response(JSON.stringify({ protocol: 2, supportsImport: true, instanceId: 'fixture', revision: 1, workspaceName: 'Fixture workspace', jobs: [...(panelFixture.noJobs ? [] : [panelFixture.job]), ...panelFixture.moreJobs] }));
   const body = JSON.parse(options.body);
   const requestedJobId = /\/jobs\/([^/]+)\//.exec(url)?.[1];
   const requestedJob = [panelFixture.job, ...panelFixture.moreJobs].find((job) => job.id === requestedJobId);
@@ -106,4 +105,18 @@ globalThis.fetch = async (url, options = {}) => {
     return new Response(JSON.stringify({ status: 'review' }));
   }
   throw new Error('Unknown bridge route');
+};
+
+// Authenticate the real protocol in browser fixtures too.
+globalThis.fetch = async (url, options = {}) => {
+  const match = /^GeminiEdit (\d{13}\.[a-f0-9]{32})\.([a-f0-9]{64})$/.exec(options.headers?.Authorization || '');
+  if (!match) throw new Error('Missing signed request');
+  const target = new URL(url);
+  const token = panelFixture.connection.token;
+  const message = ['gemini-edit-v2-request', options.method, target.pathname + target.search, match[1], options.body || ''].join('\n');
+  if (match[2] !== await GeminiEditAuth.sign(token, message)) throw new Error('Invalid request signature');
+  const result = await fixtureFetch(url, options);
+  const body = await result.text();
+  const proof = await GeminiEditAuth.sign(token, GeminiEditAuth.responseMessage(match[1], result.status, body));
+  return new Response(body, { status: result.status, headers: { 'X-Gemini-Edit-Proof': proof } });
 };

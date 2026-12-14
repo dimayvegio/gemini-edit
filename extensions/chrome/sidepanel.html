@@ -6,12 +6,13 @@
   <title>Gemini Edit</title>
   <link rel="stylesheet" href="sidepanel.css">
   <script src="protocol.js" defer></script>
+  <script src="auth.js" defer></script>
   <script src="page-client.js" defer></script>
   <script src="sidepanel.js" defer></script>
 </head>
 <body>
   <header>
-    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><h1>gemini edit<span class="version"> / 01</span></h1><p>A little less copy. A little more code.</p></div></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><h1>gemini edit<span class="version"> / 02</span></h1><p>A little less copy. A little more code.</p></div></div>
     <div class="connection-line"><span id="connectionDot" class="dot"></span><span id="connectionStatus" role="status">Not connected</span><button id="settingsButton" class="text-button" type="button" aria-expanded="true" aria-controls="pairing">Connection</button></div>
   </header>
 
@@ -37,7 +38,7 @@
     </section>
     <label class="select-label" for="geminiTab">Connected tab</label>
     <select id="geminiTab"><option value="">Choose a Gemini tab…</option></select>
-    <p class="fine">Enter in VS Code inserts and sends its prompt in Gemini.</p>
+    <p class="fine">Review the complete prompt in VS Code and explicitly select Send reviewed prompt before it is sent to Gemini.</p>
 
     <section id="emptyState" class="empty-state">
       <div class="selection-icon" aria-hidden="true">{ <span>↗</span> }</div>

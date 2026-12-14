@@ -9,10 +9,10 @@
       const encoded = input.trim().slice(prefix.length).replace(/-/g, '+').replace(/_/g, '/');
       value = JSON.parse(atob(encoded.padEnd(Math.ceil(encoded.length / 4) * 4, '=')));
     } catch { throw new Error('The pairing code is invalid. Copy it again from VS Code.'); }
-    if (value?.protocol !== 1 || !Number.isInteger(value.port) || value.port < 1024 || value.port > 65535 || typeof value.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.token)) {
+    if (value?.protocol !== 2 || !Number.isInteger(value.port) || value.port < 1024 || value.port > 65535 || typeof value.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(value.token)) {
       throw new Error('Unsupported pairing code. Copy it again from VS Code.');
     }
-    return { protocol: 1, port: value.port, token: value.token };
+    return { protocol: 2, port: value.port, token: value.token };
   }
   function isGeminiUrl(url) {
     try { const parsed = new URL(url); return parsed.protocol === 'https:' && parsed.hostname === 'gemini.google.com' && !parsed.port; }

@@ -88,13 +88,16 @@ function connectionStatus(text, ok) {
   $('connectionDot').classList.toggle('connected', ok);
 }
 async function apiWith(connection, path, body) {
+  const method = body === undefined ? 'GET' : 'POST';
+  const rawBody = body === undefined ? '' : JSON.stringify(body);
+  const signed = await GeminiEditAuth.authorize(connection.token, method, path, rawBody);
   const response = await fetch(`http://127.0.0.1:${connection.port}${path}`, {
-    method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${connection.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    method,
+    headers: { Authorization: signed.header, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: rawBody }),
     signal: AbortSignal.timeout(path === '/v1/import' ? 120000 : 10000), cache: 'no-store', credentials: 'omit', redirect: 'error'
   });
-  const result = await response.json();
+  const result = await GeminiEditAuth.readSignedResponse(response, connection.token, signed.nonce);
   if (!response.ok) throw new Error(result.error || `Local connection failed (${response.status}).`);
   return result;
 }
@@ -364,7 +367,7 @@ $('pairForm').addEventListener('submit', (event) => {
   void action(async () => {
     const value = parsePairingCode($('pairingCode').value);
     const result = await apiWith(value, '/v1/state');
-    if (result.protocol !== 1 || !Array.isArray(result.jobs)) throw new Error('VS Code is running an incompatible Gemini Edit version.');
+    if (result.protocol !== 2 || !Array.isArray(result.jobs)) throw new Error('VS Code is running an incompatible Gemini Edit version.');
     generation++;
     credentials = value;
     state = result;
@@ -386,6 +389,10 @@ $('settingsButton').addEventListener('click', () => {
   $('settingsButton').setAttribute('aria-expanded', String(!$('pairing').hidden));
 });
 $('disconnectButton').addEventListener('click', () => void action(async () => {
+  let revoked = false;
+  if (credentials) {
+    try { revoked = (await api('/v1/disconnect', {})).revoked === true; } catch {}
+  }
   generation++;
   credentials = null;
   state = null;
@@ -398,6 +405,7 @@ $('disconnectButton').addEventListener('click', () => void action(async () => {
   $('pairing').hidden = false;
   $('settingsButton').setAttribute('aria-expanded', 'true');
   connectionStatus('Not connected', false);
+  if (!revoked) message('notice', 'Disconnected locally. To revoke the previous token, run Gemini Edit: Rotate Pairing in VS Code.');
 }));
 $('openGemini').addEventListener('click', () => void action(async () => {
   await refreshTabs();
@@ -457,8 +465,10 @@ $('useResponse').addEventListener('click', () => {
 });
 
 async function initialize() {
+  if (chrome.storage.local.setAccessLevel) await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   const saved = await chrome.storage.local.get(['connection', 'geminiTabId']);
-  credentials = saved.connection || null;
+  credentials = saved.connection?.protocol === 2 ? saved.connection : null;
+  if (saved.connection && !credentials) await chrome.storage.local.remove('connection');
   selectedTabId = Number.isInteger(saved.geminiTabId) ? saved.geminiTabId : null;
   $('shortcut').textContent = /Mac/i.test(navigator.platform) ? '⌘ K' : 'Ctrl K';
   if (credentials) {

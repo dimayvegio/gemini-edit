@@ -63,7 +63,7 @@ function assertFresh(job, current) {
 function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
-    language: job.language, instruction: job.instruction, prompt: job.prompt,
+    language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
     operation: job.start === job.end ? 'insert' : 'replace', delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,

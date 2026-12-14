@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing is per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
+
 A small VS Code + Chrome extension that brings selected-code editing to the **Gemini website**. Use your normal signed-in Gemini account. No API key, agent harness, third-party npm packages, build step, or separate server process.
 
 Select code → **Cmd+K / Ctrl+K** → describe a change and press **Enter** → the prompt is inserted and sent in Gemini → choose its replacement code → review and accept the diff in VS Code.
@@ -20,14 +22,14 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.3.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.2.0.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.1.3.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.2.0.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.

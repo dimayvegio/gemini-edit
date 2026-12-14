@@ -16,7 +16,7 @@ try {
   const panelFixture = (testFile, setup = '') => read('extensions/chrome/sidepanel.html')
     .replace('<link rel="stylesheet" href="sidepanel.css">', `<style>${read('extensions/chrome/sidepanel.css')}</style>`)
     .replace(/<script src="[^"]+" defer><\/script>/g, '')
-    .replace('</body>', [setup, script('tests/fixtures/panel-runtime.js'), script('extensions/chrome/protocol.js'), script('extensions/chrome/page-client.js'), script('extensions/chrome/sidepanel.js'), script(testFile), '</body>'].join('\n'));
+    .replace('</body>', [setup, script('extensions/chrome/auth.js'), script('tests/fixtures/panel-runtime.js'), script('extensions/chrome/protocol.js'), script('extensions/chrome/page-client.js'), script('extensions/chrome/sidepanel.js'), script(testFile), '</body>'].join('\n'));
   const panelHtml = panelFixture('tests/fixtures/panel-tests.js');
   const reloadHtml = panelFixture('tests/fixtures/reload-tests.js', '<script>globalThis.panelFixtureOptions={queryFailures:1};</script>');
   const sendHtml = panelFixture('tests/fixtures/send-tests.js', '<script>globalThis.panelFixtureOptions={sendRequested:true,geminiBusy:true};</script>');

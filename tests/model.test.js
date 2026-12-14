@@ -51,10 +51,10 @@ test('ranges, blank instructions, byte limits, and oversized prompts are rejecte
   assert.throws(() => makeJob(snapshot({ attachments: [{ filename: 'large', text: 'x'.repeat(270000) }] })), /Combined prompt/);
 });
 test('pairing is restricted to a fixed loopback port and a correctly shaped token', () => {
-  const value = { protocol: 1, port: 17373, token: 'a'.repeat(43), url: 'https://evil.example' };
+  const value = { protocol: 2, port: 17373, token: 'a'.repeat(43), url: 'https://evil.example' };
   const encode = (data) => 'gemini-edit:' + Buffer.from(JSON.stringify(data)).toString('base64url');
-  assert.deepEqual(parsePairingCode(encode(value)), { protocol: 1, port: 17373, token: 'a'.repeat(43) });
-  for (const change of [{ protocol: 2 }, { port: 80 }, { port: '17373' }, { token: 'short' }]) assert.throws(() => parsePairingCode(encode({ ...value, ...change })));
+  assert.deepEqual(parsePairingCode(encode(value)), { protocol: 2, port: 17373, token: 'a'.repeat(43) });
+  for (const change of [{ protocol: 1 }, { port: 80 }, { port: '17373' }, { token: 'short' }]) assert.throws(() => parsePairingCode(encode({ ...value, ...change })));
   assert.throws(() => parsePairingCode('invalid'));
   assert.throws(() => parsePairingCode('gemini-edit:!!!'));
 });

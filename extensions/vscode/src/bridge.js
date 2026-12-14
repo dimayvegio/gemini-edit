@@ -1,7 +1,8 @@
 'use strict';
 
 const http = require('node:http');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
+const { RequestAuth, responseProof } = require('./auth');
 const { EventEmitter } = require('node:events');
 const { boundedText, publicJob, TERMINAL } = require('./model');
 
@@ -11,7 +12,7 @@ const ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 class Bridge extends EventEmitter {
   constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null }) {
     super();
-    this.token = token;
+    this.auth = new RequestAuth(token);
     this.workspaceName = workspaceName;
     this.onResponse = onResponse;
     this.onImport = onImport;
@@ -49,7 +50,17 @@ class Bridge extends EventEmitter {
   }
 
   pairingCode() {
-    return 'gemini-edit:' + Buffer.from(JSON.stringify({ protocol: 1, port: this.port, token: this.token })).toString('base64url');
+    return 'gemini-edit:' + Buffer.from(JSON.stringify({ protocol: 2, port: this.port, token: this.auth.token })).toString('base64url');
+  }
+
+  rotatePairing() {
+    this.auth.rotate();
+    this.lastSeen = 0;
+    for (const job of this.jobs.values()) {
+      if (['pending', 'delivered'].includes(job.status)) { job.status = 'cancelled'; job.error = 'Pairing changed; capture and approve a new prompt.'; }
+    }
+    this.revision++;
+    this.emit('change');
   }
 
   add(job) {
@@ -66,12 +77,6 @@ class Bridge extends EventEmitter {
 
   changed(job) { this.revision++; this.emit('change', job); }
 
-  authorized(req) {
-    const actual = Buffer.from(req.headers.authorization || '');
-    const expected = Buffer.from('Bearer ' + this.token);
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
-  }
-
   async body(req) {
     if (Number(req.headers['content-length']) > MAX_BODY) {
       req.resume();
@@ -84,15 +89,17 @@ class Bridge extends EventEmitter {
       if (size <= MAX_BODY) chunks.push(chunk);
     }
     if (size > MAX_BODY) throw Object.assign(new Error('Request is too large.'), { status: 413 });
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-    catch { throw Object.assign(new Error('Invalid JSON.'), { status: 400 }); }
+    return Buffer.concat(chunks).toString('utf8');
   }
 
   async handle(req, res) {
+    let signing = null;
     const reply = (status, value) => {
       if (res.destroyed || res.writableEnded) return;
+      const text = value === undefined ? '' : JSON.stringify(value);
+      if (signing) res.setHeader('X-Gemini-Edit-Proof', responseProof(signing.token, signing.nonce, status, text));
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(value === undefined ? '' : JSON.stringify(value));
+      res.end(text);
     };
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -105,20 +112,32 @@ class Bridge extends EventEmitter {
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        res.setHeader('Access-Control-Expose-Headers', 'X-Gemini-Edit-Proof');
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
       }
       if (req.method === 'OPTIONS') return reply(204);
-      if (!this.authorized(req)) return reply(401, { error: 'Pair Chrome with VS Code first.' });
+      if (!['GET', 'POST'].includes(req.method)) return reply(405, { error: 'Unsupported method.' });
+      const rawBody = req.method === 'POST' ? await this.body(req) : '';
+      signing = this.auth.verify(req.headers.authorization, req.method, req.url, rawBody);
+      if (!signing) return reply(401, { error: 'Pair Chrome with VS Code first (protocol 2).' });
       this.lastSeen = Date.now();
       const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
+      let decoded;
+      if (req.method === 'POST') {
+        try { decoded = JSON.parse(rawBody); } catch { return reply(400, { error: 'Invalid JSON.' }); }
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/disconnect') {
+        this.rotatePairing();
+        return reply(200, { revoked: true });
+      }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
-        const metadata = { protocol: 1, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport) };
+        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport) };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });
       }
       if (req.method === 'POST' && url.pathname === '/v1/import') {
         if (!this.onImport) return reply(409, { error: 'Update the VS Code extension to import Gemini-only follow-ups.' });
-        const body = await this.body(req);
+        const body = decoded;
         if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Expected an import request.' });
         try {
           boundedText(body.text, 'Replacement');
@@ -137,6 +156,7 @@ class Bridge extends EventEmitter {
           let job = sourceJob;
           if (!job || job.status !== 'delivered') {
             job = await this.onImport({ sourceJob, text: body.text, chatRequestId: body.chatRequestId || null });
+            if (signing.token !== this.auth.token) return reply(409, { error: 'Pairing changed while selecting a target.' });
             if (!job) return reply(409, { error: 'No edit target was selected in VS Code.' });
             if (job === sourceJob || this.jobs.has(job.id)) throw new Error('An import must create a new proposal.');
             job.origin = 'gemini';
@@ -157,7 +177,7 @@ class Bridge extends EventEmitter {
       if (req.method !== 'POST' || !match) return reply(404, { error: 'Unknown route.' });
       const job = this.jobs.get(match[1]);
       if (!job) return reply(404, { error: 'Request no longer exists.' });
-      const body = await this.body(req);
+      const body = decoded;
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Expected a JSON object.' });
       if (match[2] === 'send') {
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Send does not match the current Gemini delivery.' });

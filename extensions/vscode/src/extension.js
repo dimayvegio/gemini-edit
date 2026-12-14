@@ -1,7 +1,8 @@
 'use strict';
 
 const vscode = require('vscode');
-const { randomBytes } = require('node:crypto');
+const { freshToken } = require('./auth');
+const { createEditorSecurity } = require('./editor-security');
 const { Bridge } = require('./bridge');
 const { makeJob, replacementDocument, assertFresh, boundedText, publicJob, TERMINAL, continuationSnapshot } = require('./model');
 
@@ -10,18 +11,16 @@ async function activate(context) {
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
   const snapshots = new Map();
   const attachments = new Map();
+  const promptViews = new Map();
   let nextImportTarget = null;
   const changes = new vscode.EventEmitter();
   const provider = vscode.workspace.registerTextDocumentContentProvider('gemini-edit', {
     onDidChange: changes.event,
-    provideTextDocumentContent: (uri) => snapshots.get(uri.toString()) || ''
+    provideTextDocumentContent: (uri) => promptViews.get(uri.toString()) ?? snapshots.get(uri.toString()) ?? ''
   });
   context.subscriptions.push(output, status, changes, provider);
-  let token = await context.secrets.get('bridge-token');
-  if (!token) {
-    token = randomBytes(32).toString('base64url');
-    await context.secrets.store('bridge-token', token);
-  }
+  // Each extension host has its own ephemeral pairing secret. Old v1 secrets are not reused.
+  const token = freshToken();
 
   let bridge;
   function report(error) {
@@ -40,6 +39,8 @@ async function activate(context) {
     status.command = 'geminiEdit.requests';
     status.show();
   }
+  const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
+
   function documentSnapshot(document) {
     return { uri: document.uri.toString(), version: document.version, text: document.getText() };
   }
@@ -51,6 +52,7 @@ async function activate(context) {
     };
   }
   async function preview(job, notify = true) {
+    security.assertFile(vscode.Uri.parse(job.uri));
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
     assertFresh(job, documentSnapshot(document));
     const uris = previewUris(job);
@@ -66,6 +68,7 @@ async function activate(context) {
   }
   async function accept(job) {
     if (!job || job.status !== 'review') throw new Error('This proposal is no longer available. Open Gemini Edit: Show Requests.');
+    security.assertFile(vscode.Uri.parse(job.uri));
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
     if (job.status !== 'review') throw new Error('This proposal is already being handled.');
     try { assertFresh(job, documentSnapshot(document)); }
@@ -117,6 +120,8 @@ async function activate(context) {
     if (!editor || editor.document.uri.scheme === 'gemini-edit') throw new Error('Focus a source file first.');
     if (editor.selections.length !== 1) throw new Error('Use one selection at a time.');
     const document = editor.document;
+    security.assertFile(document.uri);
+    security.assertNoDraft();
     const selection = editor.selection;
     const fullText = boundedText(document.getText(), 'Active file', 2 * 1024 * 1024);
     const start = document.offsetAt(selection.start);
@@ -128,7 +133,7 @@ async function activate(context) {
     const capturedAttachments = [...attachments.values()].map((item) => ({ ...item }));
     if (typeof instruction !== 'string') instruction = await vscode.window.showInputBox({
       title: selection.isEmpty ? 'Gemini Edit · Insert at cursor' : 'Gemini Edit · Edit selection',
-      prompt: `${capturedAttachments.length} context attachment(s). Press Enter to send your code and instruction to Gemini. Keep the Chrome side panel open.`,
+      prompt: `${capturedAttachments.length} context attachment(s). Press Enter to review the full prompt locally. Nothing is sent until you approve.`,
       placeHolder: 'What would you like to change?',
       ignoreFocusOut: true,
       validateInput: (value) => value.trim() ? undefined : 'Enter an instruction.'
@@ -138,27 +143,15 @@ async function activate(context) {
     const job = makeJob({ uri: document.uri.toString(), filename: vscode.workspace.asRelativePath(document.uri), language: document.languageId,
       version, fullText, start, end, selectedText: fullText.slice(start, end), instruction,
       surrounding, attachments: capturedAttachments, sendRequested: true, eol: document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n' });
-    bridge.add(job);
-    for (const key of snapshots.keys()) {
-      if (!bridge.jobs.has(new URLSearchParams(vscode.Uri.parse(key).query).get('id'))) snapshots.delete(key);
-    }
-    void vscode.window.showInformationMessage('Gemini Edit: Queued to send in Gemini. Keep the Chrome side panel open.', 'Copy Pairing Code').then((choice) => {
-      if (choice) return vscode.commands.executeCommand('geminiEdit.pair');
-    }).catch(report);
-    return job.id;
+    return security.stageDraft(job);
   }
   async function addContext() {
     const editor = vscode.window.activeTextEditor;
     if (!editor || editor.document.uri.scheme === 'gemini-edit') throw new Error('Focus a source file first.');
-    const document = editor.document;
-    const text = boundedText(editor.selection.isEmpty ? document.getText() : document.getText(editor.selection), 'Context attachment', 64 * 1024);
-    const key = document.uri.toString();
-    if (!attachments.has(key) && attachments.size >= 5) throw new Error('Attach at most five files. Clear attached context to start again.');
-    attachments.set(key, { filename: vscode.workspace.asRelativePath(document.uri), language: document.languageId, text });
-    updateStatus();
-    void vscode.window.showInformationMessage(`Gemini Edit: Added ${vscode.workspace.asRelativePath(document.uri)} to context (${attachments.size} attached).`);
+    security.attach(editor.document, editor.selection.isEmpty ? null : editor.selection);
   }
   function captureTarget(document, selection = null) {
+    security.assertFile(document.uri);
     const fullText = boundedText(document.getText(), 'Active file', 2 * 1024 * 1024);
     const start = selection ? document.offsetAt(selection.start) : 0;
     const end = selection ? document.offsetAt(selection.end) : fullText.length;
@@ -171,16 +164,18 @@ async function activate(context) {
   async function importTarget({ sourceJob, chatRequestId }) {
     let target;
     if (sourceJob) {
+      security.assertFile(vscode.Uri.parse(sourceJob.uri));
       const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceJob.uri));
       target = continuationSnapshot(sourceJob, documentSnapshot(document));
     } else if (nextImportTarget) {
+      security.assertFile(vscode.Uri.parse(nextImportTarget.uri));
       const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(nextImportTarget.uri));
       assertFresh(nextImportTarget, documentSnapshot(document));
       target = nextImportTarget;
       nextImportTarget = null;
     } else {
       const editor = vscode.window.activeTextEditor;
-      const documents = vscode.workspace.textDocuments.filter((document) => !document.isClosed && ['file', 'untitled', 'vscode-remote'].includes(document.uri.scheme));
+      const documents = vscode.workspace.textDocuments.filter((document) => !document.isClosed && security.isAllowed(document.uri));
       const choices = [];
       if (editor && documents.includes(editor.document)) {
         const filename = vscode.workspace.asRelativePath(editor.document.uri);
@@ -232,10 +227,18 @@ async function activate(context) {
     try { return await handler(...args); } catch (error) { report(error); }
   }));
   register('edit', (instruction) => edit(typeof instruction === 'string' ? instruction : undefined));
+  register('sendPrompt', () => security.sendActiveDraft());
+  register('discardPrompt', () => security.discardActiveDraft());
+  register('reviewPrompt', () => security.reviewPendingPrompt());
+  register('rotatePairing', () => { requireBridge().rotatePairing(); void vscode.window.showInformationMessage('Gemini Edit: Previous pairing revoked. Copy a new pairing code.'); });
+  register('addWorkspaceContext', () => security.pickContext());
+  register('batchReview', () => security.reviewBatch());
+  register('batchApply', () => security.applyBatch());
+  register('createWorkspaceFile', () => security.createFile());
   register('addContext', addContext);
   register('setTarget', () => {
     const editor = vscode.window.activeTextEditor;
-    if (!editor || !['file', 'untitled', 'vscode-remote'].includes(editor.document.uri.scheme)) throw new Error('Focus a source file first.');
+    if (!editor || !security.isAllowed(editor.document.uri)) throw new Error('Focus a permitted local workspace file first.');
     nextImportTarget = captureTarget(editor.document, editor.selection);
     void vscode.window.showInformationMessage(`Gemini Edit: The current selection / cursor in ${nextImportTarget.filename} is the target for your next Gemini import.`);
   });

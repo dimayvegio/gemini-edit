@@ -1,6 +1,6 @@
 {
   "name": "gemini-edit",
-  "version": "0.1.3",
+  "version": "0.2.0",
   "private": true,
   "description": "A dependency-free bridge between VS Code and the Gemini website.",
   "scripts": {
@@ -10,5 +10,7 @@
     "test:vscode": "node scripts/test-vscode.js",
     "package": "node scripts/package.js"
   },
-  "engines": { "node": ">=20" }
+  "engines": {
+    "node": ">=20"
+  }
 }

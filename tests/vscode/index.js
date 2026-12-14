@@ -81,7 +81,10 @@ async function run() {
     select();
     const staleId = await captureAndSend('Change it again.');
     const delivery = await request(`/v1/jobs/${staleId}/delivery`, { tabId: 42, url: 'https://gemini.google.com/app/test' });
-    await editor.edit((builder) => builder.insert(new vscode.Position(0, 0), '// newer work\n'));
+    // Opening the chat can dispose the original editor while the document stays open.
+    const newerWork = new vscode.WorkspaceEdit();
+    newerWork.insert(document.uri, new vscode.Position(0, 0), '// newer work\n');
+    assert.equal(await vscode.workspace.applyEdit(newerWork), true);
     const stale = await request(`/v1/jobs/${staleId}/response`, { deliveryId: delivery.data.delivery.id, tabId: 42, url: 'https://gemini.google.com/app/test', text: '"bad"' });
     assert.equal(stale.status, 409);
     assert.equal(api.getStatus().jobs.find((job) => job.id === staleId).status, 'stale');

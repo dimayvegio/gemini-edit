@@ -82,7 +82,47 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
     action(tools,'Copy TSV',()=>copy(rendered.map(row=>row.map(cell=>{const clone=cell.cloneNode(true);for(const b of clone.querySelectorAll('.link-copy'))b.remove();let s=clone.textContent.replace(/[\t\r\n]+/g,' ');if(/^\s*[=+\-@]/.test(s)&&!/^\s*[+-]?\d+(?:[.,]\d+)?%?\s*$/.test(s))s="'"+s;return s;}).join('\t')).join('\n')));
     action(tools,'Copy MD',()=>copy([rows[0],alignment,...rows.slice(1)].map(row=>'| '+row.join(' | ')+' |').join('\n')));
   }
+  function hourlyWeather(start,unit){
+    // Accept only complete runs. Leave unknown layouts to the Markdown renderer.
+    let cursor=start+1;
+    const next=()=>{while(cursor<lines.length&&!lines[cursor].trim())cursor++;return lines[cursor++]?.trim()||'';};
+    const location=next(),current=next(),condition=next(),details=next();
+    if(!location||!condition||!/^[-−]?\d{1,3}(?:[.,]\d+)?$/.test(current)||
+       !/^(?:Cao|High)\s*:.+(?:Thấp|Low)\s*:.+%$/i.test(details))return start;
+    const hours=[];
+    let end=cursor;
+    while(cursor<lines.length){
+      const time=/^[-*+] +(\d{1,2}(?::\d{2})?\s*(?:SA|CH|AM|PM)?)$/i.exec(next());
+      if(!time)break;
+      const rain=next(),temp=next();
+      if(!/^\d{1,3}%$/.test(rain)||!/^[-−]?\d{1,3}(?:[.,]\d+)?°$/.test(temp))return start;
+      hours.push([time[1],rain,temp]);
+      end=cursor;
+    }
+    if(hours.length<2)return start;
+    const card=make('section',null);
+    card.className='weather';
+    make('strong',location,card);
+    const now=make('div',null,card);
+    make('span',current+unit,now);
+    make('strong',condition,now);
+    make('small',details,card);
+    const strip=make('div',null,card);
+    strip.className='weather-hours';
+    strip.tabIndex=0;
+    strip.setAttribute('role','group');
+    strip.setAttribute('aria-label',location);
+    for(const [time,rain,temp] of hours){
+      const item=make('div',null,strip);
+      make('small',time,item);
+      make('strong',temp,item);
+      make('small',rain,item);
+    }
+    return end;
+  }
   for(let i=0;i<lines.length;){const line=lines[i];if(!line.trim()){i++;continue;}
+    const weather=/^\*\*Weather widget · (°[CF])\*\*$/.exec(line.trim());
+    if(weather){const end=hourlyWeather(i,weather[1]);if(end>i){i=end;continue;}}
     const fence=openingFence(line);if(fence){const raw=[];i++;while(i<lines.length){const close=lines[i].trim();if(close.length>=fence.ticks.length&&close.split('').every(c=>c===fence.ticks[0]))break;raw.push(lines[i++]);}if(i<lines.length)i++;codeFrame(raw.join('\n'),fence.language);continue;}
     if(isTable(i)){const header=cells(line),alignment=cells(lines[i+1]),rows=[header];i+=2;while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')&&cells(lines[i]).length===header.length)rows.push(cells(lines[i++]));tableFrame(rows,alignment);continue;}
     const heading=/^\s*(#{1,6})\s+(.+)$/.exec(line);if(heading){inline(make('h'+Math.min(6,heading[1].length+1),null),heading[2]);i++;continue;}
@@ -226,6 +266,14 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
 /* v0.4.1 rich answers */
 .answer{min-width:0;overflow-wrap:break-word}.answer h2,.answer h3,.answer h4,.answer h5,.answer h6{line-height:1.45;margin:20px 0 10px}.answer p{margin-bottom:15px}.answer ul ul,.answer ol ul,.answer ol ol,.answer ul ol{margin:3px 0}.table-card{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:18px 0}.table-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;background:var(--panel);color:var(--muted);font-size:11px;border-bottom:1px solid var(--line)}.format-actions{display:flex;gap:3px;flex-wrap:wrap;justify-content:flex-end}.table-card .table-wrap{border:0;border-radius:0;margin:0;max-width:100%;overflow:auto}.table-card table{width:100%;min-width:max-content}.table-card th,.table-card td{padding:10px 14px;min-width:88px;max-width:300px;overflow-wrap:break-word}.table-card th{background:var(--panel);font-size:12px}.table-card tbody tr:nth-child(even){background:var(--vscode-list-hoverBackground,rgba(128,128,128,.07))}.table-card tbody tr:hover{background:var(--vscode-list-hoverBackground,rgba(128,128,128,.13))}.align-right{text-align:right}.align-center{text-align:center}.code-head{gap:8px}.code-frame pre{tab-size:4;overflow-wrap:normal}.code-frame.wrap-code pre{white-space:pre-wrap;overflow-wrap:anywhere}.tok-keyword{color:var(--vscode-debugTokenExpression-name,#c586c0)}.tok-string{color:var(--vscode-debugTokenExpression-string,#ce9178)}.tok-comment{color:var(--vscode-descriptionForeground,#6a9955);font-style:italic}.tok-number{color:var(--vscode-debugTokenExpression-number,#b5cea8)}.md-link{color:var(--blue);text-decoration:underline;overflow-wrap:anywhere}.link-copy{font-size:10px;padding:2px 5px;vertical-align:baseline}.vscode-light .tok-keyword{color:#7f0055}.vscode-light .tok-string{color:#a31515}.vscode-light .tok-number{color:#098658}@media(max-width:620px){.table-card th,.table-card td{padding:9px 11px;min-width:75px;max-width:230px}.answer{font-size:14px}.table-head{padding:6px 9px}}
 .md-link{display:inline;padding:0;border:0;border-radius:2px;background:transparent;font:inherit;line-height:inherit;color:var(--blue);text-decoration:underline;text-align:left;overflow-wrap:anywhere;white-space:normal}.md-link:hover{background:transparent;text-decoration:underline;color:var(--vscode-textLink-activeForeground,var(--blue))}.link-copy{white-space:nowrap;user-select:none}.jump-latest{align-self:center;flex-shrink:0;background:var(--panel);border:1px solid var(--line);color:var(--fg);margin:4px 0;font-size:12px}.action-status{position:fixed;top:56px;right:12px;z-index:10;max-width:80%;padding:8px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--fg);pointer-events:none;overflow-wrap:anywhere}.answer button.md-link{user-select:text}
+.weather{border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:16px;background:var(--panel);overflow-wrap:anywhere}
+.weather>div:first-of-type{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.weather>div>span{font-size:2rem;font-weight:400}
+.weather>small{color:var(--muted)}
+.weather-hours{display:flex;overflow-x:auto;gap:6px;margin-top:12px;padding-bottom:6px}
+.weather-hours>div{flex:1 0 62px;text-align:center;display:grid;background:var(--bg);border-radius:10px;padding:6px 3px}
+.weather-hours strong{font-size:16px}
+.weather-hours small:last-child{color:var(--blue)}
 /* Fit tables to the available chat width, not the maximum content width. */
 .table-card{max-width:100%;min-width:0;container-type:inline-size}.table-head{flex-wrap:wrap;gap:4px 8px}.table-head>span{flex:1 1 100px}.table-head .format-actions{flex:0 1 auto;max-width:100%}.table-card .table-wrap{width:100%;min-width:0;overflow-x:auto}.table-card table{table-layout:fixed;width:100%;min-width:0;max-width:100%}.table-card th,.table-card td{min-width:0;max-width:none;padding:8px 10px;overflow-wrap:anywhere;word-break:normal;white-space:normal}.table-card td code,.table-card th code{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;box-decoration-break:clone;-webkit-box-decoration-break:clone}.table-card .md-link{display:inline;max-width:100%;overflow-wrap:anywhere;word-break:normal}.table-card .link-copy{white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:2px 3px}.table-card.wide-table table{table-layout:auto;min-width:max-content;max-width:none}.table-card.wide-table col{width:auto!important}.table-card.wide-table th,.table-card.wide-table td{min-width:88px;max-width:300px;padding:10px 14px}@container(max-width:500px){.table-card:not(.wide-table) th,.table-card:not(.wide-table) td{padding:7px 5px;font-size:12px}.table-card:not(.wide-table) th{font-size:11px}.table-card:not(.wide-table) td code,.table-card:not(.wide-table) th code{font-size:inherit;padding:1px 2px}}@container(max-width:280px){.table-card:not(.wide-table) th,.table-card:not(.wide-table) td{padding:5px 3px}}
 .model-label{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:1px 6px}

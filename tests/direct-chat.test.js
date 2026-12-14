@@ -1,0 +1,22 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {createChatPanel,html}=require('../extensions/vscode/src/chat-panel');
+function setup(){
+  let receive,latest; const errors=[];
+  const bridge={jobs:new Map(),lastSeen:Date.now(),add(job){this.jobs.set(job.id,job);}};
+  const webview={postMessage(state){latest=state;},onDidReceiveMessage(fn){receive=fn;}};
+  const panel={webview,onDidDispose(){},onDidChangeViewState(){}};
+  const vscode={ViewColumn:{Beside:2},window:{createWebviewPanel:()=>panel}};
+  const chat=createChatPanel({vscode,security:{},requireBridge:()=>bridge,captureTarget:()=>{},documentSnapshot:()=>{},preview:()=>{},report:e=>errors.push(e.message)});
+  chat.open();
+  const call=async message=>{receive(message);for(let i=0;i<100;i++){await new Promise(r=>setImmediate(r));if(latest&&!latest.busy)return;}throw Error('Chat did not become idle');};
+  return {bridge,call,state:()=>latest,errors};
+}
+test('direct Send queues an approved question without opening a preview; second request is blocked',async()=>{
+ const s=setup();await s.call({type:'sendDirect',kind:'chat',instruction:'Hello Gemini'});assert.equal(s.bridge.jobs.size,1);const job=[...s.bridge.jobs.values()][0];assert.equal(job.instruction,'Hello Gemini');assert.equal(job.status,'pending');assert.equal(s.state().draft,null);assert.equal(s.state().lastQueuedId,job.id);await s.call({type:'sendDirect',kind:'chat',instruction:'Duplicate'});assert.equal(s.bridge.jobs.size,1);assert.match(s.errors[0],/Finish or cancel/);
+});
+test('direct Send runs secret checks and optional preview never queues until explicit send',async()=>{
+ const s=setup();await s.call({type:'sendDirect',kind:'chat',instruction:'Use AIza'+'A'.repeat(35)});assert.equal(s.bridge.jobs.size,0);assert.match(s.errors[0],/Potential secret/);await s.call({type:'prepare',kind:'chat',instruction:'Explain a FIFO'});assert.equal(s.bridge.jobs.size,0);assert.ok(s.state().draft);await s.call({type:'send',id:s.state().draft.id});assert.equal(s.bridge.jobs.size,1);assert.equal(s.state().draft,null);
+});
+test('direct Send and optional Preview are both available, with Ctrl+Enter shortcut',()=>{const p=html('nonce');assert.match(p,/id="sendDirect">Send/);assert.match(p,/id="prepare" class="secondary">Preview prompt/);assert.match(p,/event\.key==='Enter'/);});

@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **v0.3.2:** Direct Send / Ctrl+Enter (Preview optional), Delete and Clear history, more robust response discovery, and default Neon · High verified via the Gemini UI. Change Default model to Use current Gemini model in Chrome if desired. Update both extensions. See [UPGRADE-0.3.2.md](UPGRADE-0.3.2.md).
+
 > **Chrome hotfix v0.3.1:** Fix Send button discovery (localized labels, test IDs and composer icons), wait up to 8 seconds with a bounded client deadline, preserve changed drafts and acknowledge manual sends without clicking twice. Compatible with VS Code v0.3.0; reload the Chrome extension and Gemini tab. See [CHROME-0.3.1.md](CHROME-0.3.1.md).
 
 > **v0.3.0 Chat + multi-file agent:** Open `Gemini Edit: Open Chat` from the VS Code Command Palette. Ask questions or select up to five files for a single coordinated edit request. Responses and proposals appear directly in VS Code. Both extensions must be updated together; keep the paired Chrome side panel open. See [UPGRADE-0.3.0.md](UPGRADE-0.3.0.md).
@@ -26,14 +28,14 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.3.0.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.3.2.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.3.1.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.3.2.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.

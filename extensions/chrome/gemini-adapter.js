@@ -4,6 +4,7 @@
 // JavaScript globals are accessed. This script runs in Chrome's isolated world.
 (function () {
   if (globalThis.__geminiEditAdapter) return;
+  const dom = GeminiEditReplyDOM;
   const MAX_TEXT = 256 * 1024;
   const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const submittedRequests = new Set();
@@ -52,7 +53,7 @@
 
   function fillPrompt(requestId, prompt) {
     if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || bytes(prompt) > MAX_TEXT || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
-    if (submittedRequests.has(requestId) || nodes('user-query', '.user-query-container, [data-message-author-role="user"]').some((element) => (element.textContent || '').includes(marker(requestId)))) throw new Error('This request was already sent. Use its response, or capture a new edit in VS Code.');
+    if (submittedRequests.has(requestId) || dom.users().some(element => dom.markerId(element) === requestId)) throw new Error('This request was already sent. Use its response, or capture a new edit in VS Code.');
     if (generating()) throw new Error('Gemini is still generating. Wait for it to finish.');
     const editor = composer();
     if (!editor) throw new Error('Cannot find Gemini’s message box. Sign in, open a chat, and try again. Gemini may have changed its page layout.');
@@ -84,23 +85,21 @@
   const { submitPrompt, submitWhenReady } = GeminiEditSendControls.createSubmitter({
     composer,
     draftText: editor => editor instanceof HTMLTextAreaElement ? editor.value : text(editor),
-    posted: id => nodes('user-query', '.user-query-container, [data-message-author-role="user"]').some(element => (element.textContent || '').trimStart().startsWith(marker(id))),
+    posted: id => dom.users().some(element => dom.markerId(element) === id),
     submittedRequests
   });
 
-  function nodes(primary, fallback) {
-    const found = [...document.querySelectorAll(primary)];
-    return found.length ? found : [...document.querySelectorAll(fallback)];
-  }
   const after = (node, other) => Boolean(node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
 
   function replyFor(requestId = null, exact = false) {
     if (requestId !== null && !REQUEST_ID.test(requestId)) throw new Error('Invalid request ID.');
-    const users = nodes('user-query', '.user-query-container, [data-message-author-role="user"]');
-    const matching = requestId === null ? [] : users.filter((element) => exact ? (element.textContent || '').trimStart().startsWith(marker(requestId)) : (element.textContent || '').includes(marker(requestId)));
+    const users = dom.users();
+    const matching = requestId === null ? [] : users.filter(element => dom.markerId(element) === requestId);
     const anchor = requestId === null ? users.at(-1) : exact ? (matching.length === 1 ? matching[0] : null) : matching.at(-1);
     const busy = generating();
     if (!anchor) {
+      if (exact && matching.length > 1) return { found: false, busy, blocks: [], message: 'Multiple matching request markers are visible. Open the original Gemini chat before importing.' };
+      if (exact && requestId && !matching.length) return { found: false, busy, blocks: [], message: 'Waiting for the exact request marker in the original Gemini tab. Check that its conversation is open.' };
       const editor = composer();
       const draft = editor instanceof HTMLTextAreaElement ? editor.value : text(editor);
       const prepared = requestId !== null && draft.includes(marker(requestId));
@@ -108,15 +107,21 @@
       return { found: false, busy, blocks: [], canRestore,
         message: !editor ? 'Gemini’s chat is still loading or needs sign-in. Waiting for its message box.' : prepared ? 'Prompt ready. Send it in Gemini to begin.' : canRestore ? 'This request is not in the loaded chat. Refreshing may have cleared its unsent draft. Use Restore prompt, or open the original conversation if you already sent it.' : requestId === null ? 'Ask Gemini for code in this chat. Replacement code will appear here when it finishes.' : 'This request is not in the loaded chat. Your current Gemini draft has been kept.' };
     }
-    const nextRequest = users.find((element) => after(anchor, element) && (exact || /\[Gemini Edit request: [0-9a-f-]{36}\]/.test(element.textContent || '')));
+    const nextRequest = users.find((element) => after(anchor, element) && (exact || dom.markerId(element)));
     const latestUser = exact ? anchor : users.filter((element) => (element === anchor || after(anchor, element)) && (!nextRequest || after(element, nextRequest))).at(-1);
-    const responses = nodes('model-response', '[data-message-author-role="model"], .model-response');
-    const response = responses.filter((element) => after(latestUser, element) && (!nextRequest || after(element, nextRequest))).at(-1);
-    if (!response) return { found: false, busy, blocks: [], message: 'Waiting for a response to this request.' };
+    const turn = exact ? anchor.closest('.conversation-container') : null;
+    const candidates = dom.responses().filter(element => after(latestUser, element) && (!nextRequest || after(element, nextRequest)));
+    const scoped = turn ? candidates.filter(element => turn.contains(element)) : [];
+    const matchingResponses = scoped.length ? scoped : candidates;
+    if (exact && matchingResponses.length > 1) return { found: false, busy, blocks: [], message: 'Multiple response containers match this request. Waiting for a unique presented answer.' };
+    const response = matchingResponses.at(-1);
+    if (!response) return { found: false, busy, blocks: [], message: 'Request found. Waiting for its response container.' };
     if (busy) return { found: true, busy: true, blocks: [], message: 'Gemini is generating. Code will be available when it finishes.' };
-    // Follow-ups belong to this edit until another captured request starts.
-    const codeNodes = [...response.querySelectorAll('pre code')];
-    const plainPres = [...response.querySelectorAll('pre')].filter((element) => !element.querySelector('code'));
+    // Read only the presented answer, not accessibility headings or hidden drafts.
+    const body = dom.responseBody(response);
+    if (!body) return { found: false, busy, blocks: [], message: 'Waiting for a unique visible response body.' };
+    const codeNodes = [...body.querySelectorAll('pre code')].filter(el => !el.closest('[hidden], [aria-hidden="true"]') && el.getClientRects().length);
+    const plainPres = [...body.querySelectorAll('pre')].filter(el => !el.querySelector('code') && !el.closest('[hidden], [aria-hidden="true"]') && el.getClientRects().length);
     const combined = [...codeNodes, ...plainPres].sort((a, b) => after(a, b) ? -1 : 1);
     let total = 0;
     const blocks = combined.slice(0, 20).map((element, index) => {
@@ -128,18 +133,18 @@
         text: oversized ? '' : source, oversized, size };
     });
     const preceding = users.filter((element) => element === latestUser || after(element, latestUser));
-    const anchorId = preceding.map((element) => /\[Gemini Edit request: ([0-9a-f-]{36})\]/.exec(element.textContent || '')?.[1]).filter(Boolean).at(-1) || null;
+    const anchorId = exact ? requestId : preceding.map(dom.markerId).filter(Boolean).at(-1) || null;
     // Identifies the response across reloads, so already-reviewed code is not
     // offered again while a genuinely new turn (even identical code) is.
     let hash = 2166136261;
-    const responseText = exact ? (response.innerText || response.textContent || '') : '';
+    const responseText = exact ? dom.responseText(body) : '';
     const textOversized = bytes(responseText) > MAX_TEXT;
-    const identity = (latestUser.textContent || '') + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n') + (exact ? '\n' + responseText : '');
+    const identity = dom.userText(latestUser) + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n') + (exact ? '\n' + responseText : '');
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
     const responseKey = `${users.indexOf(latestUser)}:${identity.length}:${hash >>> 0}`;
     return { found: true, busy: false, blocks, url: location.href, anchorId, responseKey,
       ...(exact ? { exact: true, text: textOversized ? '' : responseText, textOversized } : {}),
-      message: blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
+      message: exact && responseText ? 'Matching answer found.' : blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }
 
   const api = { composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
@@ -151,6 +156,9 @@
       switch (message.type) {
         case 'ping': result = { url: location.href, composerFound: Boolean(composer()), busy: generating() }; break;
         case 'prepare': result = fillPrompt(message.requestId, message.prompt); break;
+        case 'ensureModel':
+          void GeminiEditModelPicker.ensure({composer,generating,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          return true;
         case 'submit':
           void submitWhenReady(message.requestId, message.prompt, message.deadline).then(
             (value) => sendResponse({ ok: true, ...value }),

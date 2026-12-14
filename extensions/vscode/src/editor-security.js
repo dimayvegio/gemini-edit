@@ -171,6 +171,13 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
       throw error;
     }
   }
+  function forgetJobs(ids) {
+    if(batch?.jobs.some(job=>ids.has(job.id)))batch=null;
+    for(const key of snapshots.keys()) {
+      const uri=vscode.Uri.parse(key);
+      if(ids.has(new URLSearchParams(uri.query).get('id'))) {snapshots.delete(key);changes.fire(uri);}
+    }
+  }
   async function createFile() {
     if(!vscode.workspace.isTrusted) throw new Error('Open a trusted local workspace first.');
     const folder=vscode.workspace.workspaceFolders?.find(item=>item.uri.scheme==='file');
@@ -185,6 +192,6 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     await fs.promises.writeFile(canonical,'',{flag:'wx'});
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
   }
-  return {assertFile,isAllowed,assertNoDraft,attach,pickContext,stageDraft,sendActiveDraft,discardActiveDraft,reviewPendingPrompt,reviewBatch,applyBatch,createFile};
+  return {assertFile,isAllowed,assertNoDraft,attach,pickContext,stageDraft,sendActiveDraft,discardActiveDraft,reviewPendingPrompt,reviewBatch,applyBatch,forgetJobs,createFile};
 }
 module.exports={createEditorSecurity};

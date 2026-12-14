@@ -21,7 +21,7 @@ function fixtureEvent() {
 }
 globalThis.chrome = {
   storage: { local: {
-    async get() { return { connection: panelFixture.connection, geminiTabId: 7, autoInsert: false }; },
+    async get() { return { connection: panelFixture.connection, geminiTabId: 7, autoInsert: false, modelPreference: 'current' }; },
     async set() {}, async remove() {}
   } },
   tabs: {

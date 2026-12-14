@@ -1,25 +1,31 @@
 'use strict';
 
 const http = require('node:http');
-const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
+const { RequestAuth, responseProof } = require('./auth');
 const { EventEmitter } = require('node:events');
 const { boundedText, publicJob, TERMINAL } = require('./model');
+const { isConversation } = require('./conversation');
+const {route:sessionRoute}=require('./sessions');
 
 const MAX_BODY = 1024 * 1024;
 const ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 
 class Bridge extends EventEmitter {
-  constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null }) {
+  constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null }) {
     super();
-    this.token = token;
+    this.auth = new RequestAuth(token);
     this.workspaceName = workspaceName;
     this.onResponse = onResponse;
     this.onImport = onImport;
+    this.onConversation = onConversation;
     this.importing = false;
     this.instanceId = randomUUID();
     this.jobs = new Map();
+    this.sessionRoutes = new Map();
     this.revision = 0;
     this.lastSeen = 0;
+    this.lastBackgroundSeen = 0;
     this.server = http.createServer((req, res) => this.handle(req, res));
     this.server.requestTimeout = 15000;
     this.server.headersTimeout = 10000;
@@ -49,10 +55,27 @@ class Bridge extends EventEmitter {
   }
 
   pairingCode() {
-    return 'gemini-edit:' + Buffer.from(JSON.stringify({ protocol: 1, port: this.port, token: this.token })).toString('base64url');
+    return 'gemini-edit:' + Buffer.from(JSON.stringify({ protocol: 2, port: this.port, token: this.auth.token })).toString('base64url');
+  }
+
+  rotatePairing() {
+    this.auth.rotate();
+    this.lastSeen = 0;
+    this.lastBackgroundSeen = 0;
+    for (const job of this.jobs.values()) {
+      if (['pending', 'delivered'].includes(job.status)) { job.status = 'cancelled'; job.error = 'Pairing changed; capture and approve a new prompt.'; }
+    }
+    this.revision++;
+    this.emit('change');
   }
 
   add(job) {
+    if(isConversation(job)&&job.sessionId){
+      const bound=this.sessionRoutes.get(job.sessionId);
+      if(bound&&job.sessionUrl!==bound)throw Error('Chat context changed. Reopen the chat before sending.');
+      if(job.sessionUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===job.sessionUrl))throw Error('Gemini conversation belongs to another chat.');
+      if(job.sessionUrl)this.sessionRoutes.set(job.sessionId,job.sessionUrl);
+    }
     if ([...this.jobs.values()].filter((item) => !TERMINAL.has(item.status)).length >= 10) throw new Error('Finish or cancel an existing request first (maximum 10).');
     // Retain at most 20 snapshots, discarding completed requests first.
     for (const [id, item] of this.jobs) {
@@ -66,12 +89,6 @@ class Bridge extends EventEmitter {
 
   changed(job) { this.revision++; this.emit('change', job); }
 
-  authorized(req) {
-    const actual = Buffer.from(req.headers.authorization || '');
-    const expected = Buffer.from('Bearer ' + this.token);
-    return actual.length === expected.length && timingSafeEqual(actual, expected);
-  }
-
   async body(req) {
     if (Number(req.headers['content-length']) > MAX_BODY) {
       req.resume();
@@ -84,15 +101,17 @@ class Bridge extends EventEmitter {
       if (size <= MAX_BODY) chunks.push(chunk);
     }
     if (size > MAX_BODY) throw Object.assign(new Error('Request is too large.'), { status: 413 });
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')); }
-    catch { throw Object.assign(new Error('Invalid JSON.'), { status: 400 }); }
+    return Buffer.concat(chunks).toString('utf8');
   }
 
   async handle(req, res) {
+    let signing = null;
     const reply = (status, value) => {
       if (res.destroyed || res.writableEnded) return;
+      const text = value === undefined ? '' : JSON.stringify(value);
+      if (signing) res.setHeader('X-Gemini-Edit-Proof', responseProof(signing.token, signing.nonce, status, text));
       res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
-      res.end(value === undefined ? '' : JSON.stringify(value));
+      res.end(text);
     };
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -105,20 +124,33 @@ class Bridge extends EventEmitter {
         res.setHeader('Vary', 'Origin');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
         res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        res.setHeader('Access-Control-Expose-Headers', 'X-Gemini-Edit-Proof');
         res.setHeader('Access-Control-Allow-Private-Network', 'true');
       }
       if (req.method === 'OPTIONS') return reply(204);
-      if (!this.authorized(req)) return reply(401, { error: 'Pair Chrome with VS Code first.' });
+      if (!['GET', 'POST'].includes(req.method)) return reply(405, { error: 'Unsupported method.' });
+      const rawBody = req.method === 'POST' ? await this.body(req) : '';
+      signing = this.auth.verify(req.headers.authorization, req.method, req.url, rawBody);
+      if (!signing) return reply(401, { error: 'Pair Chrome with VS Code first (protocol 2).' });
       this.lastSeen = Date.now();
       const url = new URL(req.url, `http://127.0.0.1:${this.port}`);
+      let decoded;
+      if (req.method === 'POST') {
+        try { decoded = JSON.parse(rawBody); } catch { return reply(400, { error: 'Invalid JSON.' }); }
+      }
+      if (req.method === 'POST' && url.pathname === '/v1/disconnect') {
+        this.rotatePairing();
+        return reply(200, { revoked: true });
+      }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
-        const metadata = { protocol: 1, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport) };
+        if(url.searchParams.get('client')==='background')this.lastBackgroundSeen=Date.now();
+        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });
       }
       if (req.method === 'POST' && url.pathname === '/v1/import') {
         if (!this.onImport) return reply(409, { error: 'Update the VS Code extension to import Gemini-only follow-ups.' });
-        const body = await this.body(req);
+        const body = decoded;
         if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Expected an import request.' });
         try {
           boundedText(body.text, 'Replacement');
@@ -129,6 +161,7 @@ class Bridge extends EventEmitter {
         if (body.chatRequestId != null && !/^[0-9a-f-]{36}$/.test(body.chatRequestId)) return reply(400, { error: 'Invalid conversation request.' });
         const sourceJob = body.sourceJobId ? this.jobs.get(body.sourceJobId) : null;
         if (body.sourceJobId && (!sourceJob || !sourceJob.delivery || sourceJob.delivery.id !== body.deliveryId || sourceJob.delivery.tabId !== body.tabId)) return reply(409, { error: 'The edit target no longer matches this conversation. Choose a target in VS Code.' });
+        if (sourceJob && (isConversation(sourceJob) || sourceJob.agentParentId)) return reply(409, { error: 'Use the VS Code conversation panel to review these results.' });
         if (sourceJob && !['delivered', 'applied', 'rejected'].includes(sourceJob.status)) return reply(409, { error: 'Finish the current diff or choose a new target in VS Code.' });
         if (!body.chooseTarget && [...this.jobs.values()].some((item) => ['review', 'applying', 'applied'].includes(item.status) && item.proposal?.responseKey === body.responseKey && item.proposal.sourceUrl === body.url && item.delivery?.tabId === body.tabId && item.proposal.text === body.text)) return reply(409, { error: 'This code block was already imported. Ask Gemini for a new response or choose another code block.' });
         if (this.importing) return reply(409, { error: 'An import is already waiting in VS Code. Finish or cancel it first.' });
@@ -137,6 +170,7 @@ class Bridge extends EventEmitter {
           let job = sourceJob;
           if (!job || job.status !== 'delivered') {
             job = await this.onImport({ sourceJob, text: body.text, chatRequestId: body.chatRequestId || null });
+            if (signing.token !== this.auth.token) return reply(409, { error: 'Pairing changed while selecting a target.' });
             if (!job) return reply(409, { error: 'No edit target was selected in VS Code.' });
             if (job === sourceJob || this.jobs.has(job.id)) throw new Error('An import must create a new proposal.');
             job.origin = 'gemini';
@@ -153,18 +187,65 @@ class Bridge extends EventEmitter {
         } catch (error) { return reply(409, { error: error.message }); }
         finally { this.importing = false; }
       }
-      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send)$/.exec(req.url);
+      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress)$/.exec(req.url);
       if (req.method !== 'POST' || !match) return reply(404, { error: 'Unknown route.' });
       const job = this.jobs.get(match[1]);
       if (!job) return reply(404, { error: 'Request no longer exists.' });
-      const body = await this.body(req);
+      const body = decoded;
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Expected a JSON object.' });
+      if (match[2] === 'progress') {
+        if (!['pending','delivered'].includes(job.status) || (job.delivery?.id || null) !== body.deliveryId) return reply(409,{error:'Request or delivery changed.'});
+        if (!['waiting','blocked','prepared','manual-review'].includes(body.phase)) return reply(400,{error:'Invalid progress phase.'});
+        try { boundedText(body.text,'Progress',2048); } catch(error) { return reply(400,{error:error.message}); }
+        if (job.progress?.phase !== body.phase || job.progress?.text !== body.text || (body.phase==='blocked'&&job.retryRequested)) { job.progress={phase:body.phase,text:body.text};if(body.phase==='blocked')job.retryRequested=false;this.changed(job); }
+        return reply(200,{ok:true});
+      }
+      if (match[2] === 'complete') {
+        if (!this.onConversation || !isConversation(job)) return reply(409, { error: 'Not a conversation request.' });
+        if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId || body.requestId !== job.id) return reply(409, { error: 'Response does not match the exact conversation delivery.' });
+        if (['completed', 'failed'].includes(job.status)) return reply(200, { status: job.status });
+        if (job.status !== 'delivered' || job.completing) return reply(409, { error: 'Conversation is not ready to complete.' });
+        if (!['text', 'json', 'invalid'].includes(body.format) || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Invalid conversation response.' });
+        try { boundedText(body.text, 'Conversation reply'); boundedText(body.responseKey, 'Response identity', 512); if (!body.responseKey) throw new Error('Missing response identity.'); }
+        catch (error) { return reply(400, { error: error.message }); }
+        const conversationUrl = job.sessionId ? sessionRoute(body.url) : null;
+        if(job.sessionId && (!conversationUrl || job.sessionUrl && conversationUrl!==job.sessionUrl))return reply(409,{error:'Response does not match the selected chat session URL.'});
+        if(conversationUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===conversationUrl)){job.status='failed';job.error='Gemini returned a conversation already bound to a different local chat. Start a new chat.';job.prompt='';job.targets=[];this.changed(job);return reply(200,{status:job.status});}
+        const delivery = job.delivery;
+        const valid = () => this.auth.token === signing.token && this.jobs.get(job.id) === job && job.status === 'delivered' && job.delivery === delivery;
+        job.completing = true;
+        try {
+          const result = await this.onConversation(job, body);
+          if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
+          const children = result.children;
+          if (!Array.isArray(children) || children.length > 5 || children.some(child => child.status !== 'review' || child.agentParentId !== job.id || this.jobs.has(child.id)) || new Set(children.map(child => child.id)).size !== children.length) throw new Error('Invalid conversation proposals.');
+          if ([...this.jobs.values()].filter(item => !TERMINAL.has(item.status)).length - 1 + children.length > 10) throw new Error('Too many pending edits. Finish or cancel existing proposals before retrying.');
+          // Commit the result and all children together, only after validation.
+          if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
+          job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
+          for (const [id, item] of this.jobs) {
+            if (this.jobs.size + children.length <= 20) break;
+            if (id !== job.id && TERMINAL.has(item.status)) this.jobs.delete(id);
+          }
+          for (const child of children) this.jobs.set(child.id, child);
+          this.changed(job);
+          return reply(200, { status: job.status });
+        } catch (error) {
+          if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
+          if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
+          job.status = 'failed'; job.conversationUrl=conversationUrl; job.error = error.message; job.targets = []; job.prompt = '';
+          this.changed(job);
+          return reply(200, { status: job.status });
+        } finally { job.completing = false; }
+      }
       if (match[2] === 'send') {
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Send does not match the current Gemini delivery.' });
         if (body.action === 'claim') {
+          if(job.requestedModel&&body.requestedModel!==job.requestedModel)return reply(409,{error:'Model preference not verified. Update both Gemini Edit extensions.'});
           if (job.status !== 'delivered') return reply(409, { error: 'This request is no longer waiting to be sent.' });
           if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'Send was already attempted for this request. Check Gemini before creating another request.' });
-          job.send = { state: 'attempted', claimId: randomUUID(), deliveryId: job.delivery.id };
+          job.retryRequested=false;
+          job.send = { state: 'attempted', claimId: randomUUID(), deliveryId: job.delivery.id, attempts: (job.send?.attempts || 0) + 1 };
           this.changed(job);
           return reply(200, { send: publicJob(job).send, claimId: job.send.claimId });
         }
@@ -175,19 +256,23 @@ class Bridge extends EventEmitter {
           catch (error) { return reply(400, { error: error.message }); }
           job.send.state = body.notSent === true ? 'not-sent' : 'uncertain';
           job.send.error = body.error || 'Check Gemini before trying again.';
+          job.send.reason = body.notSent === true && ['SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','DRAFT_CHANGED','CONFIG_CHANGED','SESSION_CHANGED'].includes(body.reason) ? body.reason : null;
         } else return reply(400, { error: 'Unknown Send action.' });
         this.changed(job);
         return reply(200, { send: publicJob(job).send });
       }
       if (match[2] === 'delivery') {
+        if(job.requestedModel&&body.requestedModel!==job.requestedModel)return reply(409,{error:'Model preference not verified. Update both Gemini Edit extensions.'});
         if (!['pending', 'delivered'].includes(job.status)) return reply(409, { error: 'This request is no longer waiting for Gemini.' });
         if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'This request was already sent or its Send result is uncertain. Check Gemini before creating another request.' });
         if (!Number.isInteger(body.tabId) || body.tabId < 0 || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Expected a Gemini tab.' });
         job.delivery = { id: randomUUID(), tabId: body.tabId, url: body.url };
+        job.progress = null;
         job.status = 'delivered';
         this.changed(job);
         return reply(200, { delivery: job.delivery });
       }
+      if (isConversation(job)) return reply(409, { error: 'Use the conversation completion route.' });
       if (job.status !== 'delivered' || !job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Response does not belong to the current delivery.' });
       if (typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Expected a Gemini response.' });
       try { boundedText(body.text, 'Replacement'); }

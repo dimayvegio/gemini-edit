@@ -4,16 +4,16 @@
   const { isGeminiUrl } = typeof module !== 'undefined' ? require('./protocol') : root.GeminiEditProtocol;
   function pageError(code, message) { return Object.assign(new Error(message), { code }); }
 
-  function createPageClient(browser, { timeoutMs = 4000 } = {}) {
+  function createPageClient(browser, { timeoutMs = 4000, submitTimeoutMs = timeoutMs === 4000 ? 12000 : timeoutMs } = {}) {
     const epochs = new Map();
     const injections = new Map();
     const epoch = (id) => epochs.get(id) || 0;
     const invalidate = (id) => epochs.set(id, epoch(id) + 1);
-    function timed(operation) {
+    function timed(operation, duration = timeoutMs) {
       let timer;
       return Promise.race([
         Promise.resolve().then(operation),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(pageError('PAGE_TIMEOUT', 'Gemini’s page connection timed out. Wait for the page to finish loading, then try again.')), timeoutMs); })
+        new Promise((_, reject) => { timer = setTimeout(() => reject(pageError('PAGE_TIMEOUT', 'Gemini’s page connection timed out. Wait for the page to finish loading, then try again.')), duration); })
       ]).finally(() => clearTimeout(timer));
     }
     const getTab = (id) => timed(() => browser.tabs.get(id));
@@ -28,7 +28,9 @@
         if (tab.status === 'loading') throw pageError('PAGE_LOADING', 'Gemini is reloading. Its page connection will recover automatically.');
         if (!isGeminiUrl(tab.url)) throw pageError('WRONG_PAGE', 'The connected tab is no longer on Gemini.');
         const payload = { source: 'gemini-edit', type, ...data };
-        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload));
+        if (type === 'ensureModel') payload.deadline = Date.now()+10000;
+        if (type === 'submit') payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
+        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), type === 'ensureModel' ? 12000 : type === 'submit' ? submitTimeoutMs : timeoutMs);
         let response;
         try { response = await send(); }
         catch (error) {
@@ -38,7 +40,7 @@
           const missingReceiver = /receiving end does not exist|could not establish connection/i.test(error.message);
           if (type === 'submit' || !missingReceiver) throw error;
           if (!injections.has(tabId)) {
-            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['gemini-adapter.js'] }));
+            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'reply-format.js', 'gemini-adapter.js'] }));
             injections.set(tabId, injection);
             void injection.finally(() => { if (injections.get(tabId) === injection) injections.delete(tabId); }).catch(() => {});
           }

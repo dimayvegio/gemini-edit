@@ -5,6 +5,7 @@ const assert = require('node:assert/strict');
 const { randomBytes } = require('node:crypto');
 const http = require('node:http');
 const { Bridge } = require('../extensions/vscode/src/bridge');
+const { requestAuthorization } = require('../extensions/vscode/src/auth');
 const { makeJob } = require('../extensions/vscode/src/model');
 
 const origin = `chrome-extension://${'a'.repeat(32)}`;
@@ -18,7 +19,7 @@ async function setup(t, options = {}) {
   t.after(() => bridge.close());
   const request = (path, body, headers = {}) => fetch(`http://127.0.0.1:${bridge.port}${path}`, {
     method: body === undefined ? 'GET' : 'POST',
-    headers: { Authorization: `Bearer ${token}`, Origin: origin, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
+    headers: { Authorization: requestAuthorization(token, body === undefined ? 'GET' : 'POST', path, body === undefined ? '' : JSON.stringify(body)), Origin: origin, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }), ...headers },
     ...(body === undefined ? {} : { body: JSON.stringify(body) })
   });
   return { bridge, request };
@@ -133,7 +134,7 @@ test('malformed JSON and unknown routes return structured errors', async (t) => 
   const { bridge, request } = await setup(t);
   const item = bridge.add(job());
   const pairing = JSON.parse(Buffer.from(bridge.pairingCode().split(':')[1], 'base64url'));
-  const response = await fetch(`http://127.0.0.1:${bridge.port}/v1/jobs/${item.id}/delivery`, { method: 'POST', headers: { Authorization: `Bearer ${pairing.token}` }, body: '{' });
+  const response = await fetch(`http://127.0.0.1:${bridge.port}/v1/jobs/${item.id}/delivery`, { method: 'POST', headers: { Authorization: requestAuthorization(pairing.token, 'POST', `/v1/jobs/${item.id}/delivery`, '{') }, body: '{' });
   assert.equal(response.status, 400);
   assert.equal((await request('/anything')).status, 404);
   assert.equal((await request(`/v1/jobs/${item.id}/delivery`, { padding: 'x'.repeat(1024 * 1024) })).status, 413);

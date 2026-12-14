@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const MAX_TEXT = 256 * 1024;
-const TERMINAL = new Set(['applied', 'rejected', 'cancelled', 'stale']);
+const TERMINAL = new Set(['applied', 'rejected', 'cancelled', 'stale', 'completed', 'failed']);
 
 function boundedText(value, name = 'Text', max = MAX_TEXT) {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > max) {
@@ -63,13 +63,14 @@ function assertFresh(job, current) {
 function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
-    language: job.language, instruction: job.instruction, prompt: job.prompt,
-    operation: job.start === job.end ? 'insert' : 'replace', delivery: job.delivery,
+    language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
+    kind: job.kind || 'edit', requestedModel:job.requestedModel||null, sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null,
+    operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
-    sendRequested: job.sendRequested === true,
-    send: job.send ? { state: job.send.state, error: job.send.error || null } : null,
-    error: job.error || null
+    sendRequested: job.sendRequested === true, retryRequested:job.retryRequested===true,
+    send: job.send ? { state: job.send.state, error: job.send.error || null, reason: job.send.reason || null, attempts: job.send.attempts || 1 } : null,
+    progress: TERMINAL.has(job.status) ? null : job.progress || null, error: job.error || null
   };
 }
 

@@ -1,5 +1,25 @@
 # Gemini Edit
 
+> **v0.4.5:** Per-request model and thinking selection; fit-width tables, copyable HTTP links, auto-scroll and display options; concise current-chat/raw-Markdown contract; Clear messages resets the Gemini conversation binding. Update both extensions. [Upgrade guide](UPGRADE-0.4.5.md).
+
+> **Chrome v0.4.4:** Activate newly opened Gemini tabs, retry model verification once on the original foreground tab when background selection fails, and recognize localized Neon menu labels without relying solely on a fixed test ID. VS Code v0.4.3 remains compatible. [Upgrade guide](UPGRADE-0.4.4.md).
+
+> **v0.4.3:** Fix automatic Send recovery and capture the full presented answer, including trailing Markdown sections. Confirm response completion using visible generation state and a bounded quiet period; never replay a click with an uncertain result. Includes the v0.4.2 Markdown output contract. Update both extensions. [Upgrade guide](UPGRADE-0.4.3.md).
+
+> **v0.4.2 (VS Code only):** Every Ask / Explain prompt now requires self-contained supported Markdown, including table-form widget data, language-tagged code fences, and plain-text fallback for unsupported visuals. Chrome v0.4.1 remains compatible. See [UPGRADE-0.4.2.md](UPGRADE-0.4.2.md).
+
+> **v0.4.1 stability update:** Isolated chat previews, account-scoped conversation navigation, recovery of sleeping Gemini tabs and interrupted unsent requests, a separate background heartbeat, and richer table/code rendering. Update both extensions. See [UPGRADE-0.4.1.md](UPGRADE-0.4.1.md).
+
+> **v0.4.0:** Gemini-style chat, independent conversations, safe Markdown rendering, and background processing. Pair once and close the Chrome side panel. Keep Chrome running and allow one managed Gemini tab; chat history is local to the VS Code session. Update both extensions. [Upgrade guide](UPGRADE-0.4.0.md).
+
+> **v0.3.2:** Direct Send / Ctrl+Enter (Preview optional), Delete and Clear history, more robust response discovery, and default Neon · High verified via the Gemini UI. Change Default model to Use current Gemini model in Chrome if desired. Update both extensions. See [UPGRADE-0.3.2.md](UPGRADE-0.3.2.md).
+
+> **Chrome hotfix v0.3.1:** Fix Send button discovery (localized labels, test IDs and composer icons), wait up to 8 seconds with a bounded client deadline, preserve changed drafts and acknowledge manual sends without clicking twice. Compatible with VS Code v0.3.0; reload the Chrome extension and Gemini tab. See [CHROME-0.3.1.md](CHROME-0.3.1.md).
+
+> **v0.3.0 Chat + multi-file agent:** Open `Gemini Edit: Open Chat` from the VS Code Command Palette. Ask questions or select up to five files for a single coordinated edit request. Responses and proposals appear directly in VS Code. Both extensions must be updated together; keep the paired Chrome side panel open. See [UPGRADE-0.3.0.md](UPGRADE-0.3.0.md).
+
+> **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing is per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
+
 A small VS Code + Chrome extension that brings selected-code editing to the **Gemini website**. Use your normal signed-in Gemini account. No API key, agent harness, third-party npm packages, build step, or separate server process.
 
 Select code → **Cmd+K / Ctrl+K** → describe a change and press **Enter** → the prompt is inserted and sent in Gemini → choose its replacement code → review and accept the diff in VS Code.
@@ -20,14 +40,14 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.3.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.4.5.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.1.3.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.4.5.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.

@@ -1,0 +1,78 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const fs=require('node:fs');
+const os=require('node:os');
+const path=require('node:path');
+const {pathToFileURL,fileURLToPath}=require('node:url');
+const {makeJob}=require('../extensions/vscode/src/model');
+const {createEditorSecurity}=require('../extensions/vscode/src/editor-security');
+function uri(value){
+  const u=new URL(value);
+  return {scheme:u.protocol.slice(0,-1),fsPath:u.protocol==='file:'?fileURLToPath(u):u.pathname,query:u.search.slice(1),toString:()=>u.href};
+}
+function fileUri(value){return uri(pathToFileURL(value).href);}
+function setup(t){
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'gemini-editor-'));t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  const folder={uri:fileUri(root)},docs=new Map(),attachments=new Map(),promptViews=new Map(),snapshots=new Map(),events=[],previews=[];
+  const settings={selection:[],confirm:null,save:null,applyCalls:0};
+  function document(target,text){
+    const d={uri:target,version:1,languageId:'systemverilog',text,getText(range){return range?this.text.slice(range.start,range.end):this.text;},positionAt:offset=>offset};docs.set(target.toString(),d);return d;
+  }
+  function create(name,text){const full=path.join(root,name);fs.writeFileSync(full,text);return document(fileUri(full),text);}
+  const bridge={jobs:new Map(),add(job){this.jobs.set(job.id,job);return job;},changed(job){events.push(job.status);}};
+  const vscode={
+    Uri:{parse:uri,from:({scheme,path:p,query})=>uri(`${scheme}:${p}?${query}`),joinPath:(u,p)=>fileUri(path.join(u.fsPath,p))},
+    Range:class{constructor(start,end){this.start=start;this.end=end;}},
+    WorkspaceEdit:class{constructor(){this.edits=[];}replace(uri,range,text){this.edits.push({uri,range,text});}},
+    workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder(target){if(target.scheme!=='file')return undefined;const rel=path.relative(root,target.fsPath);return rel&&!rel.startsWith('..')&&!path.isAbsolute(rel)?folder:undefined;},asRelativePath:target=>path.relative(root,target.fsPath),
+      async openTextDocument(target){if(docs.has(target.toString()))return docs.get(target.toString());if(target.scheme==='gemini-edit')return {uri:target,getText:()=>promptViews.get(target.toString())||''};return document(target,fs.readFileSync(target.fsPath,'utf8'));},
+      getConfiguration:()=>({get:(_key,fallback)=>fallback}),findFiles:async()=>[...docs.values()].map(d=>d.uri),
+      async applyEdit(edit){settings.applyCalls++;for(const {uri,range,text} of edit.edits){const d=docs.get(uri.toString());d.text=d.text.slice(0,range.start)+text+d.text.slice(range.end);d.version++;}return true;}},
+    window:{activeTextEditor:null,async showTextDocument(doc){this.activeTextEditor={document:doc};return this.activeTextEditor;},showInformationMessage:async()=>undefined,
+      showQuickPick:async(items)=>items.filter(x=>settings.selection.includes(x.job?.id||x.uri?.toString())),showWarningMessage:async()=>settings.confirm,showSaveDialog:async()=>settings.save}
+  };
+  const snapshot=d=>({uri:d.uri.toString(),version:d.version,text:d.text});
+  function capture(d,overrides={}){return makeJob({uri:d.uri.toString(),filename:vscode.workspace.asRelativePath(d.uri),language:d.languageId,version:d.version,fullText:d.text,selectedText:d.text,start:0,end:d.text.length,instruction:'Improve RTL',eol:'\n',attachments:[...attachments.values()],sendRequested:true,...overrides});}
+  const security=createEditorSecurity({vscode,attachments,promptViews,snapshots,changes:{fire:u=>events.push(u.toString())},requireBridge:()=>bridge,updateStatus:()=>{},report:error=>{throw error;},documentSnapshot:snapshot,preview:async(job)=>{previews.push(job.id);}});
+  return {root,docs,attachments,promptViews,bridge,vscode,security,settings,create,capture,previews};
+}
+test('reviewed prompt is not exposed to bridge until approval, and attachments clear on send',async t=>{
+  const s=setup(t),d=s.create('top.sv','module top; endmodule'),ctx=s.create('defs.sv','typedef logic bit_t;');
+  s.security.attach(ctx,null);const job=s.capture(d);await s.security.stageDraft(job);
+  assert.equal(s.bridge.jobs.size,0);assert.equal(s.promptViews.size,1);assert.match(s.vscode.window.activeTextEditor.document.getText(),/READ-ONLY attachment: defs.sv/);
+  await s.security.sendActiveDraft();assert.equal(s.bridge.jobs.get(job.id),job);assert.equal(s.attachments.size,0);assert.equal(s.promptViews.size,0);assert.equal(s.vscode.window.activeTextEditor.document,d);
+});
+test('secret-containing prompt and sensitive or outside workspace files fail before staging',async t=>{
+  const s=setup(t),d=s.create('top.sv','module top; endmodule'),secret=s.create('.env','example');
+  assert.throws(()=>s.security.attach(secret,null),/sensitive/);
+  await assert.rejects(s.security.stageDraft(s.capture(d,{instruction:'Use AIza'+'A'.repeat(35)})),/GOOGLE_API_KEY/);
+  assert.equal(s.bridge.jobs.size,0);assert.equal(s.promptViews.size,0);
+  assert.throws(()=>s.security.assertFile(fileUri(path.join(s.root,'..','outside.sv'))),/workspace/);
+});
+test('stale target cannot be sent, and prompt may be reopened or discarded',async t=>{
+  const s=setup(t),d=s.create('top.sv','old');await s.security.stageDraft(s.capture(d));
+  await s.vscode.window.showTextDocument(d);assert.throws(()=>s.security.sendActiveDraft(),/Focus/);
+  await s.security.reviewPendingPrompt();d.version++;d.text='newer';
+  await assert.rejects(s.security.sendActiveDraft(),/changed/);assert.equal(s.bridge.jobs.size,0);
+  s.security.discardActiveDraft();assert.equal(s.promptViews.size,0);s.security.assertNoDraft();
+});
+test('batch review is separate from apply; two fresh distinct files are edited together',async t=>{
+  const s=setup(t),a=s.create('a.sv','old A'),b=s.create('b.sv','old B');
+  const x=s.capture(a),y=s.capture(b);for(const [job,text] of [[x,'new A'],[y,'new B']]){job.status='review';job.proposal={text};s.bridge.add(job);}
+  s.settings.selection=[x.id,y.id];await s.security.reviewBatch();
+  assert.deepEqual(s.previews,[x.id,y.id]);assert.equal(a.text,'old A');assert.equal(b.text,'old B');assert.equal(s.settings.applyCalls,0);
+  s.settings.confirm='Apply reviewed files';await s.security.applyBatch();assert.equal(s.settings.applyCalls,1);assert.equal(a.text,'new A');assert.equal(b.text,'new B');assert.equal(x.status,'applied');assert.equal(y.status,'applied');
+});
+test('batch with a stale target changes neither file',async t=>{
+  const s=setup(t),a=s.create('a.sv','old A'),b=s.create('b.sv','old B');
+  const x=s.capture(a),y=s.capture(b);for(const job of [x,y]){job.status='review';job.proposal={text:'new'};s.bridge.add(job);}
+  s.settings.selection=[x.id,y.id];await s.security.reviewBatch();b.version++;b.text='newer';s.settings.confirm='Apply reviewed files';
+  await assert.rejects(s.security.applyBatch(),/changed/);assert.equal(s.settings.applyCalls,0);assert.equal(a.text,'old A');assert.equal(b.text,'newer');
+});
+test('create workspace file requires confirmation and never overwrites',async t=>{
+  const s=setup(t),newPath=path.join(s.root,'generated.sv');s.settings.save=fileUri(newPath);
+  await s.security.createFile();assert.equal(fs.existsSync(newPath),false);
+  s.settings.confirm='Create file';await s.security.createFile();assert.equal(fs.readFileSync(newPath,'utf8'),'');fs.writeFileSync(newPath,'preserve');
+  await assert.rejects(s.security.createFile(),/EEXIST/);assert.equal(fs.readFileSync(newPath,'utf8'),'preserve');
+});

@@ -104,6 +104,15 @@
     assert(element('geminiTab').value === '7');
     assert(element('accountStatus').textContent.includes('/u/1'));
   });
+  await test('allows pinning the default /app route for background tab creation', async () => {
+    panelFixture.accountTabs = [{id:7,title:'Default',status:'complete',url:'https://gemini.google.com/app/chat1',email:'default@example.com'}];
+    await refreshTabs();
+    await waitFor(() => element('geminiAccount').textContent.includes('default@example.com (/app)'));
+    element('geminiAccount').value = '/app';
+    element('geminiAccount').dispatchEvent(new Event('change'));
+    await waitFor(() => panelFixture.accountPreference === '/app');
+    assert(element('accountStatus').textContent.includes('/app'));
+  });
   const output = document.createElement('pre');
   output.id = 'test-results';
   output.textContent = JSON.stringify({ results, viewport: { width: innerWidth, client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth } });

@@ -10,6 +10,7 @@
     const pages = deps.pages || root.GeminiEditPageClient.createPageClient(browser);
     const fetcher = deps.fetch || root.fetch.bind(root);
     const now = deps.now || Date.now;
+    const sleep = deps.sleep || (ms => new Promise(resolve => setTimeout(resolve, ms)));
     const isChat = job => job?.kind === 'chat' || job?.kind === 'agent';
     const origin = 'https://gemini.google.com';
     // /app is the unqualified default. It is not proof of account /u/0.
@@ -27,8 +28,9 @@
       const route = chatRoute(value);
       return route && route.url !== route.fresh ? route.url : null;
     };
-    const freshRoute = (c, tab) => c.account !== null ? origin + c.account + '/app' :
-      chatRoute(tab?.url || tab?.pendingUrl)?.fresh || origin + '/app';
+    const freshRoute = (c, tab) => c.account !== null
+      ? origin + (c.account === '/app' ? '/app' : c.account + '/app')
+      : chatRoute(tab?.url || tab?.pendingUrl)?.fresh || origin + '/app';
     const managedStorage = browser.storage.session || browser.storage.local;
     const sentOrUncertain = job => ['attempted','sent','uncertain'].includes(job.send?.state);
     async function optionalTab(id) {
@@ -42,15 +44,53 @@
     const canAutoRetry=job=>job.sendRequested===true&&job.send?.state==='not-sent'&&['SEND_NOT_READY','SEND_BLOCKED'].includes(job.send.reason)&&Number.isInteger(job.send.attempts)&&job.send.attempts<maxSendAttempts;
     const pageRoute=value=>{try{const u=new URL(value);return u.origin+u.pathname.replace(/\/$/,'');}catch{return '';}};
     const failure = (message, code = 'BLOCKED') => Object.assign(new Error(message), {code});
-    let cache = null, connectionKey = '', observation = null, tail = Promise.resolve();
-    let lastConfig = '', lastError = '', lastModel = '', retryBlocked = false, routeProbe = null;
+    let cache = null, connectionKey = '', observation = null, hiddenWait = null, verifiedRead = null, tail = Promise.resolve();
+    let lastConfig = '', lastError = '', lastModel = '', lastLogKey = '', retryBlocked = false, routeProbe = null;
+    function logEvent(event, detail) {
+      const key = event + ':' + JSON.stringify(detail || {});
+      if (key === lastLogKey) return;
+      lastLogKey = key;
+      if (typeof console !== 'undefined' && console.info) console.info('[Gemini Edit]', event, detail || '');
+    }
+    async function openManagedTab(url) {
+      if (browser.windows?.create) {
+        try {
+          const win = await browser.windows.create({ url, type: 'popup', focused: false, width: 1024, height: 520 });
+          const created = win?.tabs?.[0];
+          if (created && Number.isInteger(created.id)) {
+            logEvent('opened-dedicated-window', { windowId: win.id, tabId: created.id });
+            return created;
+          }
+        } catch {}
+      }
+      return browser.tabs.create({ url, active: false });
+    }
+    async function wakeHiddenTab(tabId) {
+      if (!browser.windows?.get) return null;
+      const tab = await optionalTab(tabId);
+      if (!tab || tab.active !== false || tab.windowId === undefined) return null;
+      const win = await browser.windows.get(tab.windowId).catch(() => null);
+      if (!win || win.focused !== false) return null;
+      const activeTabs = await browser.tabs.query({ windowId: tab.windowId, active: true }).catch(() => []);
+      const prev = activeTabs.find(t => t.windowId === tab.windowId && t.active) || activeTabs[0] || null;
+      logEvent('waking-hidden-tab', { tabId, prevTabId: prev?.id ?? null });
+      await browser.tabs.update(tabId, { active: true });
+      await sleep(1200);
+      return async () => {
+        if (!prev || prev.id === tabId) return;
+        const after = await browser.windows.get(tab.windowId).catch(() => null);
+        if (after && after.focused === false) {
+          try { await browser.tabs.update(prev.id, { active: true }); } catch {}
+        }
+      };
+    }
     const serialize = fn => { const result = tail.then(fn, fn); tail = result.catch(() => {}); return result; };
     async function config() {
       const stored = await browser.storage.local.get(['connection','geminiTabId','modelPreference','geminiAccountRoute','geminiAccountEmail']);
       const c = stored.connection;
       if (c?.protocol !== 2 || !Number.isInteger(c.port) || c.port < 1024 || c.port > 65535 || !/^[A-Za-z0-9_-]{43}$/.test(c.token || '')) return null;
       const account = stored.geminiAccountRoute ?? null;
-      if (account !== null && (typeof account !== 'string' || !/^\/u\/\d+$/.test(account))) throw failure('Choose a valid Gemini account in Chrome settings.');
+      if (account !== null && (typeof account !== 'string' || !/^(?:\/u\/\d+|\/app)$/.test(account))) throw failure('Choose a valid Gemini account in Chrome settings.');
       const accountEmail = account !== null && typeof stored.geminiAccountEmail==='string' ? stored.geminiAccountEmail.trim().toLowerCase() : '';
       return {connection:c, account, accountEmail, tabId:Number.isInteger(stored.geminiTabId)?stored.geminiTabId:null, model:stored.modelPreference==='current'?'current':'neon-high'};
     }
@@ -65,7 +105,22 @@
     const verifiedEmails = new WeakMap();
     // Pairing tokens may rotate while a verified conversation is still open.
     // This key and its proofs expire together with the trusted browser session.
-    let bindings,bindingKey;
+    let bindings,bindingKey,sessionMeta;
+    async function loadSessionMeta() {
+      if (!sessionMeta) {
+        const saved = await managedStorage.get(['sessionStartedAt', 'accountChangedAt', 'selectionChangedAt']);
+        const sessionStartedAt = typeof saved.sessionStartedAt === 'number' ? saved.sessionStartedAt : started;
+        sessionMeta = {
+          sessionStartedAt,
+          accountChangedAt: Math.max(accountChanged, typeof saved.accountChangedAt === 'number' ? saved.accountChangedAt : 0),
+          selectionChangedAt: Math.max(selectionChanged, typeof saved.selectionChangedAt === 'number' ? saved.selectionChangedAt : 0),
+        };
+        if (typeof saved.sessionStartedAt !== 'number') {
+          await managedStorage.set({ sessionStartedAt });
+        }
+      }
+      return sessionMeta;
+    }
     async function loadBindings() {
       if (!bindings) {
         const saved=await managedStorage.get(['accountBindings','accountBindingKey']);
@@ -88,8 +143,19 @@
     let accountChanged=0, selectionChanged=0;
     function settingsChanged(changes) {
       retryBlocked=false;
-      if(!changes || 'geminiAccountRoute' in changes || 'geminiAccountEmail' in changes)accountChanged=Date.now();
-      if(!changes || 'geminiTabId' in changes)selectionChanged=Date.now();
+      const at=Date.now();
+      const patch={};
+      if(!changes || 'geminiAccountRoute' in changes || 'geminiAccountEmail' in changes){
+        accountChanged=at;
+        if(sessionMeta)sessionMeta.accountChangedAt=Math.max(sessionMeta.accountChangedAt,at);
+        patch.accountChangedAt=at;
+      }
+      if(!changes || 'geminiTabId' in changes){
+        selectionChanged=at;
+        if(sessionMeta)sessionMeta.selectionChangedAt=Math.max(sessionMeta.selectionChangedAt,at);
+        patch.selectionChangedAt=at;
+      }
+      if(Object.keys(patch).length)void managedStorage.set(patch).catch(()=>{});
     }
     function invalidate(id) {
       pages.invalidate(id);
@@ -111,13 +177,16 @@
           if(tabs.length===1)source=tabs[0];
         }
       }
+      const meta=await loadSessionMeta();
       const route=chatRoute(source?.url);
-      const changed=Math.max(job.sessionId ? accountChanged : 0, explicit || managed ? 0 : selectionChanged,tabChanges.get(source?.id)||0);
+      const acctChanged=Math.max(accountChanged,meta.accountChangedAt);
+      const selChanged=Math.max(selectionChanged,meta.selectionChangedAt);
+      const changed=Math.max(job.sessionId ? acctChanged : 0, explicit || managed ? 0 : selChanged,tabChanges.get(source?.id)||0);
       if(!confirmed && job.createdAt && job.progress) {
         await saveBinding(id,{unverified:true});
         return;
       }
-      if((!explicit && !route) || (!confirmed && (job.createdAt<started || job.createdAt<=changed))) {
+      if((!explicit && !route) || (!confirmed && (job.createdAt<meta.sessionStartedAt || job.createdAt<=changed))) {
         await saveBinding(id,{unconfirmed:true});
         return;
       }
@@ -195,11 +264,11 @@
       return result;
     }
     async function state(c, fresh=false) {
-      if(connectionKey!==key(c)){connectionKey=key(c);cache=null;observation=null;}
+      if(connectionKey!==key(c)){connectionKey=key(c);cache=null;observation=null;hiddenWait=null;verifiedRead=null;}
       const cursor='?client=background'+(!fresh&&cache?`&since=${cache.revision}&instance=${encodeURIComponent(cache.instanceId)}`:'');
       const result=await api(c,'/v1/state'+cursor);
       if(result.protocol!==2)throw failure('Incompatible VS Code bridge.');
-      if(!result.unchanged){if(!Array.isArray(result.jobs))throw failure('Invalid bridge state.');if(cache?.instanceId!==result.instanceId)observation=null;cache=result;}
+      if(!result.unchanged){if(!Array.isArray(result.jobs))throw failure('Invalid bridge state.');if(cache?.instanceId!==result.instanceId){observation=null;hiddenWait=null;verifiedRead=null;}cache=result;}
       if(!cache)throw failure('Missing bridge state.');
       await rememberPending(c,cache.jobs);
       return cache;
@@ -240,14 +309,15 @@
       if(!tab){
         if(job.status==='delivered')throw failure('Original delivery tab is unavailable. Cancel this request before starting another.');
         if(navigating)throw failure('The managed tab closed while opening. Retry the unsent request to reopen it.');
-        await guard(c);tab=await browser.tabs.create({url:wanted,active:false});
+        await guard(c);tab=await openManagedTab(wanted);
         await managedStorage.set({managedGeminiTabId:tab.id, managedNavigation:navigation});
         throw failure('Opening the managed Gemini tab…','PAGE_LOADING');
       }
       if(job.status==='delivered'&&job.delivery?.tabId!==tab.id)throw failure('Original delivery tab is unavailable. Cancel this request.');
       if(tab.status==='loading'||tab.pendingUrl)throw failure('Waiting for the managed Gemini tab to load.','PAGE_LOADING');
       if(!protocol.isGeminiUrl(tab.url))throw failure('The managed Gemini tab needs sign-in or was navigated away. Open that tab and return to Gemini.','PAGE_NOT_READY');
-      if(tab.discarded){await guard(c);await browser.tabs.reload(tab.id);throw failure('Restoring the sleeping Gemini tab…','PAGE_LOADING');}
+      if(tab.discarded){logEvent('tab-sleeping',{tabId:tab.id,discarded:true});await guard(c);await browser.tabs.reload(tab.id);throw failure('Gemini tab is sleeping (discarded). Restoring…','PAGE_LOADING');}
+      if(tab.frozen===true)logEvent('tab-frozen',{tabId:tab.id,frozen:true});
       if(tab.autoDiscardable===true){try{await browser.tabs.update(tab.id,{autoDiscardable:false});}catch{}}
       if(chatRoute(tab.url)?.url!==wanted){
         if(job.status==='delivered')throw failure('Gemini moved to another conversation; do not resend this delivery.');
@@ -403,6 +473,7 @@
       }
       try{const r=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'confirmed',claimId:claim.claimId});job.send=r.send;}
       catch{job.send={state:'uncertain'};throw failure('Send was clicked, but its confirmation was lost. Never automatically resend.','SEND_UNCERTAIN');}
+      verifiedRead={deliveryId:job.delivery.id,tabId:job.delivery.tabId,url:job.delivery.url,tabChangeAt:tabChanges.get(job.delivery.tabId)||0};
       await progress(c,job,'waiting','Sent to Gemini. Waiting for its answer.');
     }
     async function recoverUnsent(c,job) {
@@ -447,7 +518,7 @@
         if(!known || recovery || id!==d.tabId)throw failure('Open the original chat from Gemini history, select that tab in Chrome settings and click Refresh. No prompt was resent.');
         if(conversationUrl(known)!==known || chatRoute(known).fresh!==chatRoute(d.url)?.fresh)throw failure('Cannot verify the original Gemini account and conversation.');
         await guard(c);
-        const opened=await browser.tabs.create({url:known,active:false});
+        const opened=await openManagedTab(known);
         await managedStorage.set({managedGeminiTabId:opened.id, managedRecovery:{deliveryId:d.id,tabId:opened.id}});
         throw failure('Reopening the original conversation to read its answer. No prompt was resent.','PAGE_LOADING');
       }
@@ -457,20 +528,45 @@
           (tab.id!==d.tabId && route.url===route.fresh))throw failure('Return to the original Gemini account and conversation. No prompt was resent.');
       if(tab.discarded) {
         if(tab.id!==saved.managedGeminiTabId)throw failure('Open the selected Gemini tab to restore it.');
+        logEvent('tab-sleeping',{tabId:tab.id,discarded:true});
         await guard(c);await browser.tabs.reload(tab.id);
-        throw failure('Restoring the original sleeping Gemini tab…','PAGE_LOADING');
+        throw failure('Gemini tab is sleeping (discarded). Restoring…','PAGE_LOADING');
       }
+      if(tab.frozen===true)logEvent('tab-frozen',{tabId:tab.id,frozen:true});
       const pin=(await loadBindings())[job.sessionId];
-      if(pin?.fingerprint || (c.accountEmail && route.fresh===freshRoute(c)))await bindIdentity(c,job,tab.url,await pages.request(tab.id,'ping'));
+      const tabChangeAt=tabChanges.get(tab.id)||0;
+      const alreadyVerified=verifiedRead && verifiedRead.deliveryId===d.id && verifiedRead.tabId===tab.id && verifiedRead.url===tab.url && verifiedRead.tabChangeAt===tabChangeAt;
+      if(!alreadyVerified && (pin?.fingerprint || (c.accountEmail && route.fresh===freshRoute(c)))){
+        await bindIdentity(c,job,tab.url,await pages.request(tab.id,'ping'));
+        verifiedRead={deliveryId:d.id,tabId:tab.id,url:tab.url,tabChangeAt};
+      }
       return tab.id;
     }
     async function collect(c,job,manual=false) {
       if(!job.delivery)return;
       const delivery=job.delivery;
-      let r, tabId=delivery.tabId;
+      let r, tabId=delivery.tabId, currentTab=null;
       try{
         if(job.sessionId)tabId=await readTarget(c,job,manual);
         r=await pages.request(tabId,'exactReply',{requestId:job.id,collectMetrics:job.kind==='chat'});
+        if(!r.found||r.busy||r.completion==='streaming'){
+          currentTab=await optionalTab(tabId);
+          if(r.hidden===true||currentTab?.frozen===true){
+            if(!hiddenWait||hiddenWait.jobId!==job.id)hiddenWait={jobId:job.id,since:now(),lastWake:0};
+            logEvent(currentTab?.frozen?'tab-frozen-waiting':'tab-hidden-waiting',{jobId:job.id,tabId,visibilityState:r.visibilityState||'hidden',frozen:Boolean(currentTab?.frozen),active:currentTab?.active});
+            if(now()-hiddenWait.since>=6000&&now()-hiddenWait.lastWake>=6000){
+              hiddenWait.lastWake=now();
+              const restore=await wakeHiddenTab(tabId);
+              if(restore){
+                try{
+                  r=await pages.request(tabId,'exactReply',{requestId:job.id,collectMetrics:job.kind==='chat'});
+                  currentTab=await optionalTab(tabId);
+                }finally{await restore();}
+              }
+            }
+          }
+        }
+        if(r.found&&!r.busy&&r.completion!=='streaming')hiddenWait=null;
         if(job.sessionId && r.exact && r.anchorId===job.id) {
           const url=conversationUrl(r.url), known=job.sessionUrl || delivery.observedUrl;
           if(!url || chatRoute(url).fresh!==chatRoute(delivery.url)?.fresh || (known && url!==known))throw failure('Waiting for the exact Gemini account and conversation URL.');
@@ -493,7 +589,14 @@
       if(!r.found||r.busy||r.completion==='streaming'||!r.exact||r.anchorId!==job.id||!r.responseKey||!protocol.isGeminiUrl(r.url)){
         observation=null;
         if(tabId===delivery.tabId&&!r.busy&&r.completion!=='streaming'){try{if(await recoverUnsent(c,job))return;}catch(e){await progress(c,job,canAutoRetry(job)&&['SEND_NOT_READY','SEND_BLOCKED'].includes(e.code)?'waiting':'blocked',e.message);return;}}
-        await progress(c,job,'waiting',(r.busy||r.completion==='streaming')?'Gemini is thinking…':r.message||'Waiting for the original response.');return;
+        let waitText=(r.busy||r.completion==='streaming')?'Gemini is thinking…':r.message||'Waiting for the original response.';
+        if(currentTab?.frozen===true)waitText='Gemini tab is frozen by browser. Waiting to wake…';
+        else if((r.busy||r.completion==='streaming')&&r.hidden===true){
+          waitText=hiddenWait&&now()-hiddenWait.since>=6000
+            ?'Gemini is thinking… (background tab hidden — switch to Gemini tab if stuck)'
+            :'Gemini is thinking… (background tab hidden)';
+        }
+        await progress(c,job,'waiting',waitText);return;
       }
       // Text describing an image or a research plan is not the requested
       // deliverable. Never press Start/Continue on Gemini on the user's behalf.
@@ -544,7 +647,7 @@
       if(!isChat(job)&&format==='invalid'){await progress(c,job,'manual-review','Gemini returned zero or multiple code blocks. Open Chrome settings to choose a block, or cancel this request.');observation=null;return;}
       const route=isChat(job)?'complete':'response';
       const result=await api(c,`/v1/jobs/${job.id}/${route}`,payload);
-      job.status=result.status;freshReloaded.delete(job.id);observation=null;
+      job.status=result.status;freshReloaded.delete(job.id);observation=null;hiddenWait=null;verifiedRead=null;
     }
     async function execute(c,op,id,intent) {
       const s=await state(c,true);
@@ -571,7 +674,8 @@
     }
     async function tick() {
       const c=await config();
-      if(!c){cache=null;connectionKey='';observation=null;lastConfig='';lastError='';return {paired:false};}
+      if(!c){cache=null;connectionKey='';observation=null;hiddenWait=null;verifiedRead=null;lastConfig='';lastError='';return {paired:false};}
+      await loadSessionMeta();
       if(lastConfig!==signature(c)){
         // Switching accounts, tabs or workspaces is never retry consent.
         retryBlocked=connectionKey===key(c) && !!lastModel && lastModel!==c.model;

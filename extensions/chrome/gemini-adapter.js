@@ -302,6 +302,7 @@
           const draft=api.draftText(), users=dom.users();
           const valid=REQUEST_ID.test(message.requestId||'');
           result={url:location.href,accountEmail:accountEmail(),composerFound:Boolean(composer()),busy:generating(),hasDraft:Boolean(draft.trim()),hasConversation:Boolean(users.length),
+            hidden:document.hidden,visibilityState:document.visibilityState,
             draftMatches:valid&&typeof message.prompt==='string'&&draft.replace(/\n$/,'')===message.prompt.replace(/\n$/,''),
             posted:valid&&(submittedRequests.has(message.requestId)||users.some(el=>dom.markerId(el)===message.requestId))};
           break;
@@ -335,7 +336,7 @@
         }
         case 'reply': result = replyFor(message.requestId); break;
         case 'exactReply':
-          result=replyFor(message.requestId,true,message.collectMetrics===true);
+          result={...replyFor(message.requestId,true,message.collectMetrics===true),hidden:document.hidden,visibilityState:document.visibilityState};
           watchAnswer(result);
           break;
         case 'latest': result = replyFor(); break;

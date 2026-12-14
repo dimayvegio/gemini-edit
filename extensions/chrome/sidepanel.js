@@ -15,8 +15,9 @@ const accountSlot = value => {
   if (!isGeminiUrl(value)) return '';
   const u = new URL(value);
   const route = /^\/u\/([0-9]+)\/app(?:\/|$)/.exec(u.pathname)?.[1];
-  if (route === undefined || u.searchParams.getAll('authuser').some(slot => slot !== route)) return '';
-  return '/u/' + route;
+  if (route !== undefined) return u.searchParams.getAll('authuser').some(slot => slot !== route) ? '' : '/u/' + route;
+  if (/^\/app(?:\/|$)/.test(u.pathname) && !u.searchParams.has('authuser')) return '/app';
+  return '';
 };
 const emailPattern = /^[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}$/;
 function tabAccount(tab) {
@@ -49,7 +50,7 @@ function renderAccounts() {
   const tab = tabs.find(item => item.id === selectedTabId);
   const activeEmail = tab ? tabAccount(tab) : '';
   $('accountStatus').textContent = (activeEmail ? 'Selected tab: '+activeEmail+'. ' : '') +
-    (geminiAccountRoute ? 'New chats use slot '+geminiAccountRoute+'. Existing chats keep their saved account slot.' : 'Switch accounts on Gemini’s website to add a specific slot. Existing chats keep their saved account slot.');
+    (geminiAccountRoute ? 'New chats use ' + geminiAccountRoute + ' in the background. Existing chats keep their saved account slot.' : 'Pin an account here to open Gemini automatically in the background, or keep one Gemini tab open.');
 }
 function discoverAccounts(found) {
   for (const id of visibleAccounts.keys()) if (!found.some(tab => tab.id===id)) visibleAccounts.delete(id);
@@ -450,11 +451,11 @@ $('openGemini').addEventListener('click', () => void action(async () => {
     : tabs.find(item => item.id === managed?.managedGeminiTabId) || tabs.find(item => item.id === selectedTabId);
   if (tab) { await chrome.tabs.update(tab.id, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); }
   else if (!geminiAccountRoute && tabs.length) { $('geminiTab').focus(); message('notice', 'Choose the Gemini chat tab you want to use.'); }
-  else { const created = await chrome.tabs.create({ url: 'https://gemini.google.com' + geminiAccountRoute + '/app' }); selectedTabId = created.id; await refreshTabs(); }
+  else { const targetUrl = geminiAccountRoute === '/app' ? 'https://gemini.google.com/app' : 'https://gemini.google.com' + geminiAccountRoute + '/app'; const created = await chrome.tabs.create({ url: targetUrl }); selectedTabId = created.id; await refreshTabs(); }
 }));
 $('geminiAccount').addEventListener('change', () => void action(async () => {
   const value = $('geminiAccount').value;
-  geminiAccountRoute = /^\/u\/[0-9]+$/.test(value) ? value : '';
+  geminiAccountRoute = /^(?:\/u\/[0-9]+|\/app)$/.test(value) ? value : '';
   const matching=tabs.filter(tab=>accountSlot(tab.url)===geminiAccountRoute);
   if(geminiAccountRoute)await Promise.all(matching.map(tab=>accountChecks.get(tab.id)));
   const emails = new Set(matching.map(tabAccount).filter(Boolean));
@@ -519,9 +520,11 @@ $('useResponse').addEventListener('click', () => {
 });
 
 async function initialize() {
+  const manifestVersion = chrome.runtime?.getManifest?.()?.version;
+  if (manifestVersion && $('panelVersion')) $('panelVersion').textContent = ' / ' + manifestVersion;
   if (chrome.storage.local.setAccessLevel) await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   const saved = await chrome.storage.local.get(['connection', 'geminiTabId', 'modelPreference', 'geminiAccountRoute', 'geminiAccountEmail']);
-  geminiAccountRoute = /^\/u\/[0-9]+$/.test(saved.geminiAccountRoute || '') ? saved.geminiAccountRoute : '';
+  geminiAccountRoute = /^(?:\/u\/[0-9]+|\/app)$/.test(saved.geminiAccountRoute || '') ? saved.geminiAccountRoute : '';
   geminiAccountEmail = geminiAccountRoute && typeof saved.geminiAccountEmail==='string' && emailPattern.test(saved.geminiAccountEmail) ? saved.geminiAccountEmail : null;
   modelPreference = saved.modelPreference === 'current' ? 'current' : 'neon-high';
   $('modelPreference').value = modelPreference;

@@ -679,3 +679,210 @@ test('vanished pre-authorization worker: no automatic replay; explicit retry req
     else assert.match(job.progress.text,/missing or changed/);
   }
 });
+
+test('service worker idle restart does not block a new chat created while asleep when account is pinned',async t=>{
+  const s=await setup(t);
+  s.tabs.length=0;
+  s.stored.geminiAccountRoute='/u/1';
+  await s.step();
+  const job=s.bridge.add(managed());
+  await new Promise(resolve=>setTimeout(resolve,15));
+  s.restart();
+  await s.step();
+  assert.deepEqual(creates(s),[['create',{active:false,url:accountOne}]]);
+  loaded(s);
+  await s.step();
+  assert.equal(submits(s).length,1);
+  assert.equal(job.status,'delivered');
+});
+
+test('pinned /app route opens an inactive Gemini tab in the background and verifies email',async t=>{
+  const s=await setup(t);
+  s.tabs.length=0;
+  s.stored.geminiAccountRoute='/app';
+  s.stored.geminiAccountEmail=s.flags.accountEmail='default@example.test';
+  const job=s.bridge.add(managed());
+  await s.step();
+  assert.deepEqual(creates(s),[['create',{active:false,url:'https://gemini.google.com/app'}]]);
+  loaded(s);
+  await s.step();
+  assert.equal(submits(s).length,1);
+  assert.equal(submits(s)[0][2].expectedUrl,'https://gemini.google.com/app');
+  assert.equal(submits(s)[0][2].expectedAccountEmail,'default@example.test');
+  await s.step();await s.step();
+  assert.equal(job.status,'completed');
+});
+
+test('hidden background tab in an unfocused window is briefly woken to flush reply and previous tab is restored',async t=>{
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const url=accountOne+'/conv1';
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:7,geminiAccountRoute:'/u/1',modelPreference:'current',managedGeminiTabId:8};
+  const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true},{id:8,windowId:1,url,status:'complete',active:false}];
+  const calls=[];let clock=1000,flushed=false;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    windows:{get:async id=>{calls.push(['windowGet',id]);return {id,focused:false};}},
+    tabs:{
+      query:async q=>tabs.filter(tab=>(q?.windowId===undefined||tab.windowId===q.windowId)&&(q?.active===undefined||tab.active===q.active)),
+      update:async(id,opt)=>{calls.push(['update',id,opt]);if(opt.active)for(const tab of tabs)if(tab.windowId===1)tab.active=tab.id===id;return tabs.find(tab=>tab.id===id);},
+      create:async()=>{throw Error('unexpected create');},
+      reload:async()=>{}
+    }
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      calls.push([type,id]);
+      const tab=tabs.find(item=>item.id===id);
+      if(type==='ping')return {url:tab.url,composerFound:true,busy:false,hasDraft:false,hasConversation:true,posted:false,draftMatches:false};
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit')return {ok:true,submitted:true};
+      if(type==='exactReply'){
+        if(tab.active)flushed=true;
+        if(!flushed)return {found:true,busy:true,completion:'streaming',hidden:!tab.active,visibilityState:tab.active?'visible':'hidden',exact:true,anchorId:data.requestId,url:tab.url};
+        return {found:true,exact:true,busy:false,hidden:!tab.active,visibilityState:tab.active?'visible':'hidden',anchorId:data.requestId,responseKey:'turn:1',text:'Flushed reply',completion:'finished',markdownState:'complete',blocks:[],url:tab.url};
+      }
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const step=async(ms=2000)=>{clock+=ms;return worker.tick();};
+  const job=bridge.add(managed(sessionA,url));
+  await step();
+  assert.equal(job.status,'delivered');
+  for(let i=0;i<5;i++)await step();
+  assert.equal(job.status,'completed');
+  assert.equal(job.reply,'Flushed reply');
+  assert.equal(tabs[0].active,true);
+  assert.equal(tabs[1].active,false);
+  assert.deepEqual(calls.filter(([name])=>name==='update'),[['update',8,{active:true}],['update',7,{active:true}]]);
+});
+
+test('hidden background tab in a focused browser window never steals active tab and reports hidden status',async t=>{
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const url=accountOne+'/conv2';
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:7,geminiAccountRoute:'/u/1',modelPreference:'current',managedGeminiTabId:8};
+  const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true},{id:8,windowId:1,url,status:'complete',active:false}];
+  const calls=[];let clock=1000;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    windows:{get:async id=>({id,focused:true})},
+    tabs:{
+      query:async q=>tabs.filter(tab=>(q?.windowId===undefined||tab.windowId===q.windowId)&&(q?.active===undefined||tab.active===q.active)),
+      update:async(id,opt)=>{calls.push(['update',id,opt]);return tabs.find(tab=>tab.id===id);},
+      create:async()=>{throw Error('unexpected create');},
+      reload:async()=>{}
+    }
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      const tab=tabs.find(item=>item.id===id);
+      if(type==='ping')return {url:tab.url,composerFound:true,busy:false,hasDraft:false,hasConversation:true,posted:false,draftMatches:false};
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit')return {ok:true,submitted:true};
+      if(type==='exactReply')return {found:true,busy:true,completion:'streaming',hidden:true,visibilityState:'hidden',exact:true,anchorId:data.requestId,url:tab.url};
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const step=async(ms=2500)=>{clock+=ms;return worker.tick();};
+  const job=bridge.add(managed(sessionA,url));
+  for(let i=0;i<5;i++)await step();
+  assert.equal(job.status,'delivered');
+  assert.equal(tabs[0].active,true);
+  assert.equal(tabs[1].active,false);
+  assert.equal(calls.filter(([name])=>name==='update').length,0);
+  assert.match(job.progress.text,/background tab hidden/i);
+});
+
+test('managedTarget opens one dedicated unfocused popup window and reuses it across turns',async t=>{
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',modelPreference:'current'};
+  const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true}];
+  const winCalls=[];let clock=1000,nextTabId=8,nextWinId=2;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    windows:{
+      get:async id=>({id,focused:id===1}),
+      create:async opt=>{winCalls.push(opt);const tab={id:nextTabId++,windowId:nextWinId++,url:opt.url,status:'complete',active:true};tabs.push(tab);return {id:tab.windowId,focused:opt.focused,tabs:[tab]};}
+    },
+    tabs:{
+      query:async q=>tabs.filter(tab=>(q?.windowId===undefined||tab.windowId===q.windowId)&&(q?.active===undefined||tab.active===q.active)),
+      update:async(id,opt)=>{const tab=tabs.find(item=>item.id===id);Object.assign(tab,opt);return tab;},
+      create:async()=>{throw Error('should use windows.create');},
+      reload:async()=>{}
+    }
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      const tab=tabs.find(item=>item.id===id);
+      if(type==='ping')return {url:tab.url,composerFound:true,busy:false,hasDraft:false,hasConversation:/\/app\//.test(tab.url),posted:false,draftMatches:false};
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit'){if(data?.freshChat)tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);return {ok:true,submitted:true};}
+      if(type==='exactReply')return {found:true,exact:true,busy:false,hidden:false,visibilityState:'visible',anchorId:data.requestId,responseKey:'turn:1',text:'Reply from dedicated popup',completion:'finished',markdownState:'complete',blocks:[],url:tab.url};
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const step=async()=>{clock+=1800;return worker.tick();};
+  const first=bridge.add(managed(sessionA));
+  await step();await step();await step();await step();
+  assert.equal(first.status,'completed');
+  assert.equal(winCalls.length,1);
+  assert.deepEqual(winCalls[0],{url:accountOne,type:'popup',focused:false,width:1024,height:520});
+  const second=bridge.add(managed(sessionB));
+  await step();await step();await step();await step();
+  assert.equal(second.status,'completed');
+  assert.equal(winCalls.length,1);
+  assert.equal(tabs[0].active,true);
+});
+
+test('readTarget caches account verification across collect polls and never resizes popup',async t=>{
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const url=accountOne+'/conv3';
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',geminiAccountEmail:'alice@example.test',modelPreference:'neon-high',managedGeminiTabId:8};
+  const win={id:2,type:'popup',focused:false,width:1024,height:520};
+  const tabs=[{id:8,windowId:2,url,status:'complete',active:true}];
+  const winUpdates=[];let pings=0,clock=1000;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    windows:{
+      get:async id=>id===2?{...win}:{id,focused:true},
+      update:async(id,opt)=>{winUpdates.push([id,opt]);return {...win};}
+    },
+    tabs:{query:async()=>tabs.slice(),update:async()=>tabs[0],create:async()=>{throw Error('unexpected create');},reload:async()=>{}}
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      if(type==='ping'){pings++;return {url,composerFound:true,accountEmail:'alice@example.test',busy:false,hasDraft:false,hasConversation:true,posted:false,draftMatches:false};}
+      if(type==='ensureModel')return {verified:true,model:'Neon',thinking:'High'};
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit')return {ok:true,submitted:true};
+      if(type==='exactReply')return {found:true,exact:true,busy:false,hidden:false,visibilityState:'visible',anchorId:data.requestId,responseKey:'turn:1',text:'Done',completion:'finished',markdownState:'complete',blocks:[],url};
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const step=async()=>{clock+=1800;return worker.tick();};
+  const job=bridge.add(managed(sessionA,url));
+  await step();const pingsAfterSend=pings;
+  await step();await step();
+  assert.equal(job.status,'completed');
+  assert.equal(pings,pingsAfterSend);
+  assert.equal(winUpdates.length,0);
+});

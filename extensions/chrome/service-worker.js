@@ -7,7 +7,10 @@ let timer = null, running = false, requested = false;
 
 async function ensureAlarm(paired) {
   if (!paired) { await chrome.alarms.clear(ALARM); return; }
-  if (!await chrome.alarms.get(ALARM)) await chrome.alarms.create(ALARM,{periodInMinutes:1});
+  const existing = await chrome.alarms.get(ALARM);
+  if (existing && existing.periodInMinutes <= 0.5) return;
+  try { await chrome.alarms.create(ALARM, { periodInMinutes: 0.5 }); }
+  catch { if (!existing) await chrome.alarms.create(ALARM, { periodInMinutes: 1 }); }
 }
 function wake() {
   if (timer !== null) clearTimeout(timer);

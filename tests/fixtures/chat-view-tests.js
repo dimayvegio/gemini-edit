@@ -96,5 +96,63 @@
      if(copy!=='logic a;' || out.querySelector('h2').textContent!=='Last section' || out.querySelector('.md-link').title!=='https://example.com/docs?q=demo')throw Error('Code, heading or link lost');
    }
  });
+ test('SystemVerilog SVA highlighting classifies keywords, types, builtins, macros, operators, numbers and comments',()=>{
+   const bt=String.fromCharCode(96);
+   const sv=[
+     'property p_check_1;',
+     '  logic req, ack;',
+     '  @(posedge clk) disable iff (!rst_n)',
+     '  $rose(req) && !ack |-> strong(req throughout ##[1:3] $stable(ack));',
+     '  '+bt+'uvm_info("TAG", "ok", UVM_LOW) // check comment',
+     'endproperty'
+   ].join('\n');
+   renderMarkdown(out,bt.repeat(3)+'systemverilog\n'+sv+'\n'+bt.repeat(3),()=>{});
+   const code=out.querySelector('pre code');
+   if(code.textContent!==sv)throw Error('Code text modified');
+   for(const [cls,expected] of [
+     ['.tok-keyword','property'],
+     ['.tok-type','logic'],
+     ['.tok-builtin','$rose'],
+     ['.tok-operator','|->'],
+     ['.tok-operator','##'],
+     ['.tok-macro',bt+'uvm_info'],
+     ['.tok-string','"TAG"'],
+     ['.tok-number','1'],
+     ['.tok-comment','// check comment']
+   ]){
+     const spans=[...code.querySelectorAll(cls)].map(s=>s.textContent);
+     if(!spans.includes(expected))throw Error('Missing '+cls+' '+expected+': '+JSON.stringify(spans));
+   }
+ });
+ test('tables render <br> breaks, clean \\vert{} pipes, preserve code literals and balance column widths',()=>{
+   const bt=String.fromCharCode(96);
+   const md=[
+     '| Hạng mục | Điểm | Lý do chấm điểm |',
+     '| :--- | :---: | :--- |',
+     '| `p_check_1` | 4.0 | Điểm cộng: đúng.<br>Điểm trừ: dùng \\vert{}-> thay vì \\\\vert{}=>, không phải '+bt+'<br>'+bt+' |'
+   ].join('\n');
+   let tsv='';
+   renderMarkdown(out,md,v=>tsv=v);
+   const cells=out.querySelectorAll('tbody td');
+   if(cells[2].querySelectorAll('br').length!==1)throw Error('Expected one <br> element in cell');
+   if(cells[2].querySelector('code').textContent!=='<br>')throw Error('Expected literal <br> inside inline code');
+   if(!cells[2].textContent.includes('|-> thay vì |=>'))throw Error('Expected \\vert{} cleaned to |: '+cells[2].textContent);
+   if(cells[2].textContent.includes('vert'))throw Error('Leaked vert in text: '+cells[2].textContent);
+   const cols=[...out.querySelectorAll('colgroup col')].map(c=>parseFloat(c.style.width));
+   if(!(cols[2]>cols[0]&&cols[2]>cols[1]))throw Error('Expected wide explanation column: '+JSON.stringify(cols));
+   Array.from(out.querySelectorAll('button')).find(b=>b.textContent==='Copy TSV').click();
+   if(!tsv.includes('đúng. Điểm trừ:'))throw Error('Expected space for <br> in TSV: '+tsv);
+ });
+ test('non-LaTeX code blocks clean \\vert{} corruption on display and Copy while latex preserves it',()=>{
+   const bt=String.fromCharCode(96).repeat(3);
+   let copied='';
+   renderMarkdown(out,bt+'systemverilog\n($rose(req) \\vert{}\\vert{}$past(ack)) |-> ack;\n'+bt,v=>copied=v);
+   if(out.querySelector('pre code').textContent!=='($rose(req) ||$past(ack)) |-> ack;')throw Error('Unexpected SV code: '+out.querySelector('pre code').textContent);
+   out.querySelector('.code-head button').click();
+   if(copied!=='($rose(req) ||$past(ack)) |-> ack;')throw Error('Unexpected SV copy: '+copied);
+   out.replaceChildren();
+   renderMarkdown(out,bt+'latex\n\\vert{}x\\vert{}\n'+bt,()=>{});
+   if(out.querySelector('pre code').textContent!=='\\vert{}x\\vert{}')throw Error('LaTeX should keep \\vert{}');
+ });
  status.textContent=JSON.stringify({results});
 })();

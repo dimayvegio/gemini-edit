@@ -1,6 +1,10 @@
 # Gemini Edit
 
-## VS Code 0.1.4 with browser extension 0.1.3
+## v1.0.0 (VS Code 1.0.0 + Chrome / Edge 1.0.0)
+
+- **Dedicated background window (`1024×520`)**: New managed chats open once in a dedicated unfocused desktop-width popup window separate from your main browser tabs, keeping Gemini’s account and model controls visible with zero resizing flicker while you browse freely in other tabs.
+- **Reliable MV3 background execution**: Session timestamps persist in `chrome.storage.session` across service-worker idle restarts, `/app` can be pinned alongside `/u/<n>` slots in the Side Panel, alarms wake every 30s, and tab sleeping/hidden/frozen states are logged (`[Gemini Edit]` in the service-worker console) and surfaced in VS Code.
+- **VS Code Dark+/Light+ code highlighting & clean tables**: Full syntax highlighting (including SystemVerilog / SVA `$rose`, `$stable`, `|->`, `##`, macros, and types), `<br>` line breaks and `\vert{}` pipe cleanup in tables and code blocks, balanced column widths, and one-column metric filtering.
 
 - Open a trusted local workspace. After upgrading from a session-only version, pair once using **Gemini Edit: Copy Chrome Pairing Code**. VS Code remembers the pairing in SecretStorage for this workspace. The browser background worker reconnects automatically when the same port is available. Use **Gemini Edit: Rotate Pairing** or disconnect to remove the pairing.
 - Open **Gemini Edit Chat** to resume the last active chat. Workspace history is encrypted with AES-256-GCM using a separate SecretStorage key. Saved turns contain questions, replies (including any code quoted in them), names, verified chat links and status. Attachments, transport prompts, unsent drafts, edit snapshots and pending diffs expire. Interrupted sends are never automatically replayed. Check the original Gemini chat before repeating a request.
@@ -57,14 +61,14 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.4.vsix`, then reload if prompted.
+No `npm install` is needed (or download `releases/gemini-edit-1.0.0.vsix` directly from this repository). In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-1.0.0.vsix` (or `releases/gemini-edit-1.0.0.vsix`), then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.1.3.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-1.0.0.zip` (or `releases/gemini-edit-chrome-1.0.0.zip`) and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.
@@ -79,6 +83,26 @@ If you loaded `extensions/chrome` directly, click **Reload** on Gemini Edit’s 
 Page messages now have a four-second timeout. A transient tab lookup failure no longer stops the local connection, missing page adapters are reattached after load, and a refreshing tab stays selected even if Chrome temporarily omits it from its tab query. Reloading also clears cached replacement code; replies arriving from the previous document are ignored.
 
 A sent request reconnects from its marker in the restored chat history. Refreshing can erase an **unsent** website draft: click **Restore prompt** to put it back, then send it explicitly. The extension does not automatically resend after a refresh or retry an interrupted Send action. If the request was already sent, let its original chat history finish loading instead of restoring another copy.
+
+### Keeping the Gemini popup awake in the background (Windows)
+
+Chromium browsers (Edge / Chrome) throttle rendering and timers when a window is minimized or 100% covered (occluded) by another window, which can stall Gemini at `Gemini is thinking… (background tab hidden)` until that window is shown.
+
+- **General rule:** Do **not** click the Minimize (`-`) button on the dedicated `1024×520` Gemini popup window. Windows always marks minimized windows `hidden`, which pauses Gemini’s DOM rendering.
+- **With Admin rights (Windows + Microsoft Edge — allows covering the popup 100% behind VS Code):**
+  1. Open **PowerShell as Administrator** and run:
+     ```powershell
+     New-Item -Path "HKLM:\Software\Policies\Microsoft\Edge" -Force | Out-Null
+     New-ItemProperty -Path "HKLM:\Software\Policies\Microsoft\Edge" -Name "WindowOcclusionEnabled" -Value 0 -PropertyType DWord -Force
+     ```
+  2. Completely close and restart Microsoft Edge, then open `edge://policy` and confirm `WindowOcclusionEnabled` shows `false` (`OK`).
+  3. Open `edge://settings/system` and add `gemini.google.com` under **Never put these sites to sleep**.
+  4. Leave the dedicated popup un-minimized behind VS Code — answers will stream back automatically even when fully covered.
+- **Without Admin rights (company PC):**
+  1. Keep the dedicated `1024×520` popup visible on a second monitor, **or** on a single monitor leave a small corner/edge (~10–20 px) uncovered by VS Code so Windows does not mark it 100% occluded.
+  2. In `edge://settings/system` (no Admin required), add `gemini.google.com` under **Never put these sites to sleep**.
+  3. *Optional (for Chrome or older Edge builds that still honor launch flags):* turn off **Startup boost** in `edge://settings/system` and append `--disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion` to your user browser shortcut **Target**.
+- **Checking background logs:** Open `edge://extensions` (or `chrome://extensions`), click **service worker** under **Gemini Edit · VS Code Bridge**, and check the **Console** for `[Gemini Edit]` events (`opened-dedicated-window`, `tab-hidden-waiting`, `tab-sleeping`, `tab-frozen`, `waking-hidden-tab`).
 
 ## Use
 

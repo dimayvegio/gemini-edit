@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Gemini Edit · VS Code Bridge",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Move selected code between VS Code and the Gemini website, then review edits in your editor. No API key.",
   "minimum_chrome_version": "116",
   "permissions": [
@@ -28,6 +28,7 @@
         "https://gemini.google.com/*"
       ],
       "js": [
+        "send-controls.js",
         "gemini-adapter.js"
       ],
       "run_at": "document_idle"

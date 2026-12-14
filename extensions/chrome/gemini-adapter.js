@@ -7,7 +7,6 @@
   const MAX_TEXT = 256 * 1024;
   const REQUEST_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
   const submittedRequests = new Set();
-  const sendError = (code, message) => Object.assign(new Error(message), { code });
   const bytes = (text) => new TextEncoder().encode(text).length;
   const marker = (id) => `[Gemini Edit request: ${id}]`;
   const visible = (element) => Boolean(element && element.getClientRects().length && getComputedStyle(element).visibility !== 'hidden' && !element.closest('[aria-hidden="true"]'));
@@ -49,9 +48,7 @@
     return null;
   }
 
-  function generating() {
-    return [...document.querySelectorAll('button[aria-label*="stop" i], button[data-test-id="stop-button"], button.stop, .send-button.stop, model-response[aria-busy="true"]')].some(visible);
-  }
+  function generating() { return GeminiEditSendControls.generating(composer()); }
 
   function fillPrompt(requestId, prompt) {
     if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || bytes(prompt) > MAX_TEXT || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
@@ -84,30 +81,12 @@
     return { url: location.href, alreadyFilled: false };
   }
 
-  function submitPrompt(requestId, prompt) {
-    if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
-    const editor = composer();
-    const current = editor instanceof HTMLTextAreaElement ? editor.value : text(editor);
-    if (!editor || current.replace(/\n$/, '') !== prompt.replace(/\n$/, '')) throw sendError('DRAFT_CHANGED', 'The draft changed or was already sent. Insert this request again, or check Gemini for its reply.');
-    if (submittedRequests.has(requestId)) throw sendError('ALREADY_SENT', 'This request was already sent. Check Gemini for its response.');
-    if (generating()) throw sendError('SEND_BLOCKED', 'Gemini is still generating.');
-    const button = [...document.querySelectorAll('button.send-button, button[data-test-id="send-button"], button[aria-label="Send message"], button[aria-label="Send prompt"], button[aria-label="Send"]')]
-      .find((element) => visible(element) && !element.disabled && element.getAttribute('aria-disabled') !== 'true' && !element.classList.contains('stop'));
-    if (!button) throw sendError('SEND_NOT_READY', 'Cannot find an enabled Gemini Send button. You can send the draft directly in Gemini.');
-    submittedRequests.add(requestId);
-    button.click();
-    return { submitted: true };
-  }
-
-  async function submitWhenReady(requestId, prompt) {
-    for (let attempt = 0; ; attempt++) {
-      try { return submitPrompt(requestId, prompt); }
-      catch (error) {
-        if (error.code !== 'SEND_NOT_READY' || attempt >= 15) throw error;
-        await new Promise((resolve) => setTimeout(resolve, 100));
-      }
-    }
-  }
+  const { submitPrompt, submitWhenReady } = GeminiEditSendControls.createSubmitter({
+    composer,
+    draftText: editor => editor instanceof HTMLTextAreaElement ? editor.value : text(editor),
+    posted: id => nodes('user-query', '.user-query-container, [data-message-author-role="user"]').some(element => (element.textContent || '').trimStart().startsWith(marker(id))),
+    submittedRequests
+  });
 
   function nodes(primary, fallback) {
     const found = [...document.querySelectorAll(primary)];
@@ -173,7 +152,7 @@
         case 'ping': result = { url: location.href, composerFound: Boolean(composer()), busy: generating() }; break;
         case 'prepare': result = fillPrompt(message.requestId, message.prompt); break;
         case 'submit':
-          void submitWhenReady(message.requestId, message.prompt).then(
+          void submitWhenReady(message.requestId, message.prompt, message.deadline).then(
             (value) => sendResponse({ ok: true, ...value }),
             (error) => sendResponse({ ok: false, error: error.message, code: error.code })
           );

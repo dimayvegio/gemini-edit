@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **Chrome hotfix v0.3.1:** Fix Send button discovery (localized labels, test IDs and composer icons), wait up to 8 seconds with a bounded client deadline, preserve changed drafts and acknowledge manual sends without clicking twice. Compatible with VS Code v0.3.0; reload the Chrome extension and Gemini tab. See [CHROME-0.3.1.md](CHROME-0.3.1.md).
+
 > **v0.3.0 Chat + multi-file agent:** Open `Gemini Edit: Open Chat` from the VS Code Command Palette. Ask questions or select up to five files for a single coordinated edit request. Responses and proposals appear directly in VS Code. Both extensions must be updated together; keep the paired Chrome side panel open. See [UPGRADE-0.3.0.md](UPGRADE-0.3.0.md).
 
 > **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing is per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
@@ -31,7 +33,7 @@ For development, open this repository in VS Code and press **F5**, using the **R
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.3.0.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.3.1.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.

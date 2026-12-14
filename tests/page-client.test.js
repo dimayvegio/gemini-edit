@@ -70,3 +70,18 @@ test('application errors do not trigger injection or replay', async () => {
   await assert.rejects(createPageClient(chrome).request(7, 'prepare'), { code: 'DRAFT_EXISTS' });
   assert.equal(chrome.calls.injections, 0);
 });
+
+test('Send gets its own timeout and a bounded deadline while other operations retain a short timeout', async () => {
+  const calls = [];
+  const chrome = browser({ sendMessage: async (_id, payload) => {
+    calls.push(payload);
+    await new Promise(resolve => setTimeout(resolve, 60));
+    return {ok:true, submitted:true};
+  } });
+  const client = createPageClient(chrome, {timeoutMs:20, submitTimeoutMs:150});
+  const start = Date.now();
+  assert.equal((await client.request(7, 'submit')).submitted, true);
+  assert.ok(calls[0].deadline > start && calls[0].deadline <= start + 150);
+  await assert.rejects(client.request(7, 'reply'), {code:'PAGE_TIMEOUT'});
+  assert.equal(calls.length, 2);
+});

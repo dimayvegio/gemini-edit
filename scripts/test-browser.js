@@ -12,7 +12,8 @@ try {
   const inline = (source) => source.replace(/<\/script/gi, '<\\/script');
   const read = (name) => fs.readFileSync(path.join(root, name), 'utf8');
   const script = (name) => `<script>${inline(read(name))}</script>`;
-  const adapterHtml = read('tests/fixtures/gemini.html').replace('<!-- ADAPTER -->', script('extensions/chrome/gemini-adapter.js')).replace('<!-- TESTS -->', script('tests/fixtures/adapter-tests.js'));
+  const adapterHtml = read('tests/fixtures/gemini.html').replace('<!-- ADAPTER -->', script('extensions/chrome/send-controls.js') + script('extensions/chrome/gemini-adapter.js')).replace('<!-- TESTS -->', script('tests/fixtures/adapter-tests.js'));
+  const sendControlsHtml = read('tests/fixtures/send-controls.html').replace('<!-- CONTROLS -->', script('extensions/chrome/send-controls.js')).replace('<!-- TESTS -->', script('tests/fixtures/send-controls-tests.js'));
   const panelFixture = (testFile, setup = '') => read('extensions/chrome/sidepanel.html')
     .replace('<link rel="stylesheet" href="sidepanel.css">', `<style>${read('extensions/chrome/sidepanel.css')}</style>`)
     .replace(/<script src="[^"]+" defer><\/script>/g, '')
@@ -21,11 +22,11 @@ try {
   const reloadHtml = panelFixture('tests/fixtures/reload-tests.js', '<script>globalThis.panelFixtureOptions={queryFailures:1};</script>');
   const sendHtml = panelFixture('tests/fixtures/send-tests.js', '<script>globalThis.panelFixtureOptions={sendRequested:true,geminiBusy:true};</script>');
   let count = 0;
-  for (const [name, html] of [['adapter', adapterHtml], ['panel', panelHtml], ['reload', reloadHtml], ['send', sendHtml]]) {
+  for (const [name, html] of [['adapter', adapterHtml], ['send-controls', sendControlsHtml], ['panel', panelHtml], ['reload', reloadHtml], ['send', sendHtml]]) {
     const filename = path.join(temp, name + '.html');
     fs.writeFileSync(filename, html);
     const extra = name === 'panel' && process.env.GEMINI_EDIT_SCREENSHOT ? [`--screenshot=${process.env.GEMINI_EDIT_SCREENSHOT}`, '--window-size=400,1050', '--hide-scrollbars'] : [];
-    const result = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(temp, 'profile-' + name)}`, '--virtual-time-budget=5000', ...extra, '--dump-dom', pathToFileURL(filename).href], { encoding: 'utf8', timeout: 40000, maxBuffer: 4 * 1024 * 1024 });
+    const result = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(temp, 'profile-' + name)}`, name === 'send-controls' ? '--virtual-time-budget=12000' : '--virtual-time-budget=5000', ...extra, '--dump-dom', pathToFileURL(filename).href], { encoding: 'utf8', timeout: 40000, maxBuffer: 4 * 1024 * 1024 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr || `Chrome exited with ${result.status}.`);
     const output = /<pre id="test-results"[^>]*>([\s\S]*?)<\/pre>/.exec(result.stdout)?.[1];

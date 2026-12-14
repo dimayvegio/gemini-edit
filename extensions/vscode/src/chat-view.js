@@ -104,20 +104,45 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
     card.className='weather';
     make('strong',location,card);
     const now=make('div',null,card);
-    make('span',current+unit,now);
-    make('strong',condition,now);
-    make('small',details,card);
+    const icon=/^(Có mây|Nhiều mây|Cloudy)$/i.test(condition)?'☁':/^(Sunny|Trời nắng)$/i.test(condition)?'☀':'';
+    if(icon)make('span',icon,now).setAttribute('aria-hidden','true');
+    const reading=make('span',null,now);
+    const units=['°C','°F'].map(u=>action(now,u,()=>displayUnit(u)));
+    make('strong',condition,card);
+    const summary=make('small',null,card);
+    const modes=make('div',null,card);
+    const vietnamese=/^Cao/i.test(details);
+    const labels=vietnamese?['Nhiệt độ','Lượng mưa']:['Temperature','Rain'];
+    const tabs=labels.map((label,index)=>action(modes,label,()=>{
+      strip.classList.toggle('rain',index===1);
+      tabs.forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
+    }));
     const strip=make('div',null,card);
     strip.className='weather-hours';
     strip.tabIndex=0;
     strip.setAttribute('role','group');
     strip.setAttribute('aria-label',location);
+    const temperatures=[];
     for(const [time,rain,temp] of hours){
       const item=make('div',null,strip);
       make('small',time,item);
-      make('strong',temp,item);
-      make('small',rain,item);
+      const chance=make('small',rain,item);
+      chance.title=labels[1];
+      temperatures.push(make('strong',temp,item));
     }
+    function displayUnit(target){
+      function convert(value){
+        if(target===unit)return value;
+        const n=Number(value.replace('−','-').replace(',','.'));
+        return String(Math.round(unit==='°C'?n*9/5+32:(n-32)*5/9));
+      }
+      reading.textContent=convert(current);
+      summary.textContent=details.replace(/((?:Cao|Thấp|High|Low)\s*:\s*)([-−]?\d+(?:[.,]\d+)?)°?/gi,(_,label,n)=>label+convert(n)+'°');
+      temperatures.forEach((el,i)=>el.textContent=convert(hours[i][2].slice(0,-1))+'°');
+      units.forEach(el=>el.setAttribute('aria-pressed',String(el.textContent===target)));
+    }
+    displayUnit(unit);
+    tabs[0].click();
     return end;
   }
   for(let i=0;i<lines.length;){const line=lines[i];if(!line.trim()){i++;continue;}
@@ -171,7 +196,14 @@ function client(renderMarkdown){
   let display={raw:savedPrefs.raw===true,wideTables:savedPrefs.wideTables===true,wrapCode:savedPrefs.wrapCode===true};
   const raw=id=>rawReplies.has(id)?rawReplies.get(id):display.raw;
   $('answerFormat').value=display.raw?'raw':'rendered';$('tableLayout').value=display.wideTables?'wide':'fit';$('codeWrap').checked=display.wrapCode;
-  for(const id of ['answerFormat','tableLayout','codeWrap'])$(id).addEventListener('change',()=>{const pos=position();display={raw:$('answerFormat').value==='raw',wideTables:$('tableLayout').value==='wide',wrapCode:$('codeWrap').checked};rawReplies.clear();vscode.setState?.({display});lastHistory='';showHistory(pos);});
+  let answers=new Map();
+  for(const id of ['answerFormat','tableLayout','codeWrap'])$(id).addEventListener('change',()=>{
+    const pos=position();
+    display={raw:$('answerFormat').value==='raw',wideTables:$('tableLayout').value==='wide',wrapCode:$('codeWrap').checked};
+    if(id==='answerFormat')rawReplies.clear();
+    answers.clear();
+    vscode.setState?.({display});lastHistory='';showHistory(pos);
+  });
   const post=(type,extra={})=>vscode.postMessage({type,activeChat:state.activeChat,...extra});
   const copyText=text=>post('copyText',{text});
   const openLink=url=>post('openLink',{url});
@@ -192,7 +224,12 @@ function client(renderMarkdown){
   };
   $('prepare').addEventListener('click',()=>submit('prepare'));$('sendDirect').addEventListener('click',()=>submit('sendDirect'));
   $('message').addEventListener('keydown',event=>{if(!event.isComposing&&!event.repeat&&event.key==='Enter'&&(event.ctrlKey||event.metaKey||!event.shiftKey)&&!$('sendDirect').disabled){event.preventDefault();submit('sendDirect');}});
-  $('message').addEventListener('input',()=>{const pos=position();$('message').style.height='auto';$('message').style.height=Math.min(180,$('message').scrollHeight)+'px';restoreScroll(pos);});
+  function resizeMessage(){
+    const field=$('message');
+    field.style.height='auto';
+    if(field.value)field.style.height=Math.min(180,field.scrollHeight)+'px';
+  }
+  $('message').addEventListener('input',()=>{const pos=position();resizeMessage();restoreScroll(pos);});
   $('send').addEventListener('click',()=>post('send',{id:state.draft?.id}));$('discard').addEventListener('click',()=>post('discard',{id:state.draft?.id}));
   function el(tag,text,parent){const node=document.createElement(tag);node.textContent=text;parent.append(node);return node;}
   function button(label,type,id,parent){const node=el('button',label,parent);node.disabled=state.busy;node.className='icon-button';node.addEventListener('click',()=>post(type,{id}));return node;}
@@ -211,6 +248,9 @@ function client(renderMarkdown){
   }
   function showHistory(pos=position(),force=false){
     const history=$('history');const signature=JSON.stringify([state.activeChat,state.jobs,state.busy,display,[...rawReplies]]);if(signature===lastHistory){restoreScroll(pos,force);return;}lastHistory=signature;
+    // Keep local controls on unchanged answers while other turns progress.
+    const previousAnswers=answers;
+    answers=new Map();
     history.replaceChildren();
     if(!state.jobs.length){const welcome=el('section','',history);welcome.className='welcome';el('div','✦',welcome).className='spark';el('h2','How can I help?',welcome);el('p','Ask a question or attach workspace files to work on your code.',welcome);}
     for(const job of state.jobs){
@@ -219,7 +259,18 @@ function client(renderMarkdown){
       if(job.requestedModel&&models[job.requestedModel])el('span',models[job.requestedModel],header).className='model-label';
       const status=job.status==='completed'?'':job.status==='pending'?'Queued':job.status==='delivered'?'Waiting for Gemini':job.status==='failed'?'Failed':job.status;
       if(status)el('span',status,header).className='status';
-      if(job.reply){const body=el('div','',response);body.className='answer';if(raw(job.id)){el('pre',job.reply,body).className='raw-markdown';}else renderMarkdown(body,job.reply,copyText,openLink,display);}
+      if(job.reply){
+        const cached=previousAnswers.get(job.id),literal=raw(job.id);
+        if(cached&&cached.reply===job.reply&&cached.literal===literal){
+          response.append(cached.body);
+          answers.set(job.id,cached);
+        }else{
+          const body=el('div','',response);body.className='answer';
+          if(literal)el('pre',job.reply,body).className='raw-markdown';
+          else renderMarkdown(body,job.reply,copyText,openLink,display);
+          answers.set(job.id,{body,reply:job.reply,literal});
+        }
+      }
       if(['pending','delivered'].includes(job.status)){el('p',job.progress?.text||'Waiting for the Gemini background connection…',response).className='muted working';}
       if(job.error)el('p',job.error,response).className='error';
       if(job.files.length){const box=el('div','',response);box.className='proposal-box';el('strong','Proposed changes',box);for(const file of job.files){const row=el('div','',box);row.className='file-row';el('span',file.filename+' · '+file.status,row);if(file.status==='review')button('Review diff','review',file.id,row);}
@@ -239,6 +290,7 @@ function client(renderMarkdown){
     if(event.data?.type==='actionResult'){clearTimeout(actionTimer);$('actionStatus').textContent=event.data.message||'';$('actionStatus').hidden=!event.data.message;actionTimer=setTimeout(()=>{$('actionStatus').hidden=true;},3000);return;}
     if(event.data?.type!=='state')return;const pos=position(),previous=state.draft,previousQueued=state.lastQueuedId,previousChat=state.activeChat;state=event.data;
     const switching=previousChat!==state.activeChat;if(switching){if(previousChat)inputs.set(previousChat,{text:$('message').value,mode:$('mode').value,model:chatModel,scroll:pos});const saved=inputs.get(state.activeChat);$('message').value=saved?.text||'';$('mode').value=saved?.mode||'chat';chatModel=Object.hasOwn(models,saved?.model)?saved.model:'neon-high';$('message').style.height='auto';}for(const key of inputs.keys())if(!state.chats?.some(chat=>chat.id===key))inputs.delete(key);
+    if(switching){answers.clear();resizeMessage();}
     $('chatTitle').textContent=state.chatTitle||'New chat';$('newChat').disabled=state.busy;showChats();
     const source=$('openOriginal');
     source.hidden=!state.sourceUrl;source.disabled=state.busy||!state.sourceUrl;
@@ -268,12 +320,15 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
 .md-link{display:inline;padding:0;border:0;border-radius:2px;background:transparent;font:inherit;line-height:inherit;color:var(--blue);text-decoration:underline;text-align:left;overflow-wrap:anywhere;white-space:normal}.md-link:hover{background:transparent;text-decoration:underline;color:var(--vscode-textLink-activeForeground,var(--blue))}.link-copy{white-space:nowrap;user-select:none}.jump-latest{align-self:center;flex-shrink:0;background:var(--panel);border:1px solid var(--line);color:var(--fg);margin:4px 0;font-size:12px}.action-status{position:fixed;top:56px;right:12px;z-index:10;max-width:80%;padding:8px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--fg);pointer-events:none;overflow-wrap:anywhere}.answer button.md-link{user-select:text}
 .weather{border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:16px;background:var(--panel);overflow-wrap:anywhere}
 .weather>div:first-of-type{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
-.weather>div>span{font-size:2rem;font-weight:400}
-.weather>small{color:var(--muted)}
+.weather>div>span{font-size:2.5rem;font-weight:400}
+.weather>small{color:var(--muted);display:block;margin-bottom:8px}
+.weather button[aria-pressed=true]{background:var(--bg);color:var(--fg);font-weight:600}
 .weather-hours{display:flex;overflow-x:auto;gap:6px;margin-top:12px;padding-bottom:6px}
 .weather-hours>div{flex:1 0 62px;text-align:center;display:grid;background:var(--bg);border-radius:10px;padding:6px 3px}
 .weather-hours strong{font-size:16px}
-.weather-hours small:last-child{color:var(--blue)}
+.weather-hours small:nth-child(2){color:var(--blue);margin:6px 0}
+.weather-hours.rain small:nth-child(2){font-size:16px;font-weight:600}
+.weather-hours.rain strong{font-size:12px;color:var(--muted)}
 /* Fit tables to the available chat width, not the maximum content width. */
 .table-card{max-width:100%;min-width:0;container-type:inline-size}.table-head{flex-wrap:wrap;gap:4px 8px}.table-head>span{flex:1 1 100px}.table-head .format-actions{flex:0 1 auto;max-width:100%}.table-card .table-wrap{width:100%;min-width:0;overflow-x:auto}.table-card table{table-layout:fixed;width:100%;min-width:0;max-width:100%}.table-card th,.table-card td{min-width:0;max-width:none;padding:8px 10px;overflow-wrap:anywhere;word-break:normal;white-space:normal}.table-card td code,.table-card th code{white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal;box-decoration-break:clone;-webkit-box-decoration-break:clone}.table-card .md-link{display:inline;max-width:100%;overflow-wrap:anywhere;word-break:normal}.table-card .link-copy{white-space:normal;overflow-wrap:anywhere;max-width:100%;padding:2px 3px}.table-card.wide-table table{table-layout:auto;min-width:max-content;max-width:none}.table-card.wide-table col{width:auto!important}.table-card.wide-table th,.table-card.wide-table td{min-width:88px;max-width:300px;padding:10px 14px}@container(max-width:500px){.table-card:not(.wide-table) th,.table-card:not(.wide-table) td{padding:7px 5px;font-size:12px}.table-card:not(.wide-table) th{font-size:11px}.table-card:not(.wide-table) td code,.table-card:not(.wide-table) th code{font-size:inherit;padding:1px 2px}}@container(max-width:280px){.table-card:not(.wide-table) th,.table-card:not(.wide-table) td{padding:5px 3px}}
 .model-label{font-size:11px;color:var(--muted);border:1px solid var(--line);border-radius:10px;padding:1px 6px}

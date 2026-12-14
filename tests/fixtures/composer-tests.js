@@ -79,6 +79,22 @@
         toolbar.clientWidth===width&&toolbar.scrollWidth<=toolbar.clientWidth&&controls.every(control=>control.clientHeight===controls[0].clientHeight));
     }
     composer.style.width='';
+    choose('answerFormat','rendered');
+    state('a',{jobs:[job]});
+    const wide=[...document.querySelectorAll('.table-card button')].find(b=>b.textContent==='Wide table');
+    wide.click();
+    state('a',{jobs:[job,{...job,id:'next',reply:'',status:'pending'}]});
+    check('queue updates preserve the wide layout of earlier tables',!!document.querySelector('.wide-table'));
+    const view=[...document.querySelectorAll('#history button')].find(b=>b.textContent==='View Markdown');
+    view.click();
+    $('codeWrap').click();
+    check('code wrapping preserves the individual Markdown view',document.querySelector('.raw-markdown')?.textContent===job.reply);
+    $('message').value='line\n'.repeat(15);
+    $('message').dispatchEvent(new Event('input'));
+    const height=$('message').style.height;
+    state('b');
+    state('a',{jobs:[job]});
+    check('switching back restores multiline draft height',height==='180px'&&$('message').style.height===height);
   }catch(error){results.push({name:'composer fixture',ok:false,error:error.message});}
   const report=document.createElement('pre');report.id='test-results';report.hidden=true;
   report.textContent=JSON.stringify({results});document.body.append(report);

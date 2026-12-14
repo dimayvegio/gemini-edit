@@ -8,8 +8,14 @@
  test('hourly weather keeps the summary and groups Vietnamese times, rain and temperature',()=>{
    renderMarkdown(out,forecast);
    const slots=out.querySelectorAll('.weather-hours>div');
-   assert(slots.length===2&&slots[0].textContent==='6 SA25°10%'&&slots[1].textContent==='12 CH32°15%');
+   assert(slots.length===2&&slots[0].textContent==='6 SA10%25°'&&slots[1].textContent==='12 CH15%32°');
    assert(out.querySelector('.weather').textContent.includes('34°C')&&out.lastChild.textContent==='Tóm tắt');
+   const [c,f,temperature,rain]=out.querySelectorAll('.weather button');
+   f.click();rain.click();
+   assert(out.querySelector('.weather>small').textContent==='Cao: 93° Thấp: 77° Lượng mưa: 15%');
+   assert(slots[0].textContent==='6 SA10%77°'&&out.querySelector('.weather-hours.rain'));
+   c.click();temperature.click();
+   assert(slots[0].textContent==='6 SA10%25°'&&!out.querySelector('.weather-hours.rain'));
  });
  test('incomplete hourly data and fenced samples remain ordinary Markdown',()=>{
    renderMarkdown(out,forecast.replace('32°','')+'\n~~~\n'+forecast+'\n~~~');

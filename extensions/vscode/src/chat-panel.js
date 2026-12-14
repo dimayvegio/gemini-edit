@@ -9,7 +9,7 @@ const { assertFresh } = require('./model');
 const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
 
 function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report }) {
-  const sessions=createSessions();
+  const sessions=createSessions(), chatContexts=new Map();
   let panel = null, selected = [], draft = null, busy = false, notice = '', lastQueuedId = null;
   function render() {
     let bridge;
@@ -20,7 +20,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       id: job.id, kind: job.kind, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
       files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename, status:child.status}))
     }));
-    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, connected:Date.now()-bridge.lastSeen<8000, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind}:null, jobs});
+    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind}:null, jobs});
   }
   async function checkTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -65,6 +65,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     const current=await Promise.all(item.targets.map(checkTarget));
     for(let i=0;i<current.length;i++) assertFresh(item.targets[i],current[i]);
     if(draft!==item||panel!==owner||item.sessionId!==sessions.active) throw new Error('The preview was closed or discarded.');
+    if(item.sessionUrl!==sessions.get().url)throw Error('Chat context changed after preview. Discard and capture a new prompt.');
     const bridge=requireBridge();
     if([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===item.sessionId&&['pending','delivered'].includes(job.status))) throw new Error('Another conversation is still pending.');
     bridge.add(item); sessions.titleFrom(item.sessionId,item.instruction); lastQueuedId=item.id; draft=null; selected=[];
@@ -80,9 +81,9 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         case 'copyText': await vscode.env.clipboard.writeText(boundedText(message.text,'Clipboard text'));break;
         case 'newChat':
         case 'switchChat': {
-          if(draft)throw Error('Send or discard the current prompt preview first.');
+          chatContexts.set(sessions.active,{selected,draft,lastQueuedId});
           if(message.type==='newChat')sessions.create();else sessions.select(message.id);
-          selected=[];lastQueuedId=null;break;
+          const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];draft=saved?.draft||null;lastQueuedId=saved?.lastQueuedId||null;break;
         }
         case 'renameChat': {
           const item=sessions.get(message.id);
@@ -92,12 +93,12 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         }
         case 'deleteChat': {
           const bridge=requireBridge(),item=sessions.get(message.id);
-          if(draft&&draft.sessionId===item.id)throw Error('Discard the prompt preview first.');
+          if(item.id===sessions.active?draft:chatContexts.get(item.id)?.draft)throw Error('Discard that chat’s prompt preview first.');
           const parents=historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===item.id)));
           const confirm=await vscode.window.showWarningMessage('Delete local chat?',{modal:true,detail:item.title+' — Gemini Web history and applied changes are not deleted. Unapproved proposals will be discarded.'},'Delete chat');
           if(confirm!=='Delete chat'||panel!==owner||requireBridge()!==bridge)break;
-          removeHistory(bridge,parents,security.forgetJobs);const wasActive=sessions.active===item.id;sessions.remove(item.id);
-          if(wasActive){selected=[];lastQueuedId=null;}
+          removeHistory(bridge,parents,security.forgetJobs);const wasActive=sessions.active===item.id;sessions.remove(item.id);chatContexts.delete(item.id);
+          if(wasActive){const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];draft=saved?.draft||null;lastQueuedId=saved?.lastQueuedId||null;}
           notice='Local chat deleted.';break;
         }
         case 'pair': await vscode.commands.executeCommand('geminiEdit.pair');break;
@@ -111,6 +112,11 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         }
         case 'send': await send(message.id,owner);break;
         case 'discard': if(draft?.id===message.id)draft=null;break;
+        case 'retry': {
+          const bridge=requireBridge(),job=bridge.jobs.get(message.id);
+          if(!isConversation(job)||job.sessionId!==sessions.active||!['pending','delivered'].includes(job.status)||job.send&&!['not-sent'].includes(job.send.state))throw Error('Only a known unsent request may be retried.');
+          job.retryRequested=true;job.progress=null;bridge.changed(job);notice='Retry requested. The background worker will verify the original draft and chat before sending.';break;
+        }
         case 'cancel': {
           const bridge=requireBridge(),job=bridge.jobs.get(message.id);
           if(!isConversation(job)||!['pending','delivered'].includes(job.status))throw new Error('Request is no longer waiting.');
@@ -155,7 +161,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         default: throw new Error('Unsupported panel action.');
       }
     }catch(error){notice=error.message;report(error);}
-    finally{if(panel!==owner){draft=null;selected=[];}busy=false;render();}
+    finally{if(panel!==owner){draft=null;selected=[];chatContexts.clear();}busy=false;render();}
   }
   function open(){
     requireBridge();
@@ -164,7 +170,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     panel=owner;
     owner.webview.html=html(randomBytes(18).toString('base64'));
     owner.webview.onDidReceiveMessage(message=>void handle(message,owner));
-    owner.onDidDispose(()=>{if(panel===owner){panel=null;draft=null;selected=[];}});
+    owner.onDidDispose(()=>{if(panel===owner){panel=null;draft=null;selected=[];chatContexts.clear();}});
     owner.onDidChangeViewState(render);
   }
   return {open,render,dispose:()=>panel?.dispose(),onConversation:(job,body)=>prepareResult(job,body,checkTarget)};

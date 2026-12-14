@@ -22,8 +22,10 @@ class Bridge extends EventEmitter {
     this.importing = false;
     this.instanceId = randomUUID();
     this.jobs = new Map();
+    this.sessionRoutes = new Map();
     this.revision = 0;
     this.lastSeen = 0;
+    this.lastBackgroundSeen = 0;
     this.server = http.createServer((req, res) => this.handle(req, res));
     this.server.requestTimeout = 15000;
     this.server.headersTimeout = 10000;
@@ -59,6 +61,7 @@ class Bridge extends EventEmitter {
   rotatePairing() {
     this.auth.rotate();
     this.lastSeen = 0;
+    this.lastBackgroundSeen = 0;
     for (const job of this.jobs.values()) {
       if (['pending', 'delivered'].includes(job.status)) { job.status = 'cancelled'; job.error = 'Pairing changed; capture and approve a new prompt.'; }
     }
@@ -67,6 +70,12 @@ class Bridge extends EventEmitter {
   }
 
   add(job) {
+    if(isConversation(job)&&job.sessionId){
+      const bound=this.sessionRoutes.get(job.sessionId);
+      if(bound&&job.sessionUrl!==bound)throw Error('Chat context changed. Reopen the chat before sending.');
+      if(job.sessionUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===job.sessionUrl))throw Error('Gemini conversation belongs to another chat.');
+      if(job.sessionUrl)this.sessionRoutes.set(job.sessionId,job.sessionUrl);
+    }
     if ([...this.jobs.values()].filter((item) => !TERMINAL.has(item.status)).length >= 10) throw new Error('Finish or cancel an existing request first (maximum 10).');
     // Retain at most 20 snapshots, discarding completed requests first.
     for (const [id, item] of this.jobs) {
@@ -134,6 +143,7 @@ class Bridge extends EventEmitter {
         return reply(200, { revoked: true });
       }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
+        if(url.searchParams.get('client')==='background')this.lastBackgroundSeen=Date.now();
         const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });
@@ -187,7 +197,7 @@ class Bridge extends EventEmitter {
         if (!['pending','delivered'].includes(job.status) || (job.delivery?.id || null) !== body.deliveryId) return reply(409,{error:'Request or delivery changed.'});
         if (!['waiting','blocked','prepared','manual-review'].includes(body.phase)) return reply(400,{error:'Invalid progress phase.'});
         try { boundedText(body.text,'Progress',2048); } catch(error) { return reply(400,{error:error.message}); }
-        if (job.progress?.phase !== body.phase || job.progress?.text !== body.text) { job.progress={phase:body.phase,text:body.text};this.changed(job); }
+        if (job.progress?.phase !== body.phase || job.progress?.text !== body.text || (body.phase==='blocked'&&job.retryRequested)) { job.progress={phase:body.phase,text:body.text};if(body.phase==='blocked')job.retryRequested=false;this.changed(job); }
         return reply(200,{ok:true});
       }
       if (match[2] === 'complete') {
@@ -200,6 +210,7 @@ class Bridge extends EventEmitter {
         catch (error) { return reply(400, { error: error.message }); }
         const conversationUrl = job.sessionId ? sessionRoute(body.url) : null;
         if(job.sessionId && (!conversationUrl || job.sessionUrl && conversationUrl!==job.sessionUrl))return reply(409,{error:'Response does not match the selected chat session URL.'});
+        if(conversationUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===conversationUrl)){job.status='failed';job.error='Gemini returned a conversation already bound to a different local chat. Start a new chat.';job.prompt='';job.targets=[];this.changed(job);return reply(200,{status:job.status});}
         const delivery = job.delivery;
         const valid = () => this.auth.token === signing.token && this.jobs.get(job.id) === job && job.status === 'delivered' && job.delivery === delivery;
         job.completing = true;
@@ -210,6 +221,7 @@ class Bridge extends EventEmitter {
           if (!Array.isArray(children) || children.length > 5 || children.some(child => child.status !== 'review' || child.agentParentId !== job.id || this.jobs.has(child.id)) || new Set(children.map(child => child.id)).size !== children.length) throw new Error('Invalid conversation proposals.');
           if ([...this.jobs.values()].filter(item => !TERMINAL.has(item.status)).length - 1 + children.length > 10) throw new Error('Too many pending edits. Finish or cancel existing proposals before retrying.');
           // Commit the result and all children together, only after validation.
+          if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
           job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
           for (const [id, item] of this.jobs) {
             if (this.jobs.size + children.length <= 20) break;
@@ -220,6 +232,7 @@ class Bridge extends EventEmitter {
           return reply(200, { status: job.status });
         } catch (error) {
           if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
+          if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
           job.status = 'failed'; job.conversationUrl=conversationUrl; job.error = error.message; job.targets = []; job.prompt = '';
           this.changed(job);
           return reply(200, { status: job.status });
@@ -230,6 +243,7 @@ class Bridge extends EventEmitter {
         if (body.action === 'claim') {
           if (job.status !== 'delivered') return reply(409, { error: 'This request is no longer waiting to be sent.' });
           if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'Send was already attempted for this request. Check Gemini before creating another request.' });
+          job.retryRequested=false;
           job.send = { state: 'attempted', claimId: randomUUID(), deliveryId: job.delivery.id };
           this.changed(job);
           return reply(200, { send: publicJob(job).send, claimId: job.send.claimId });

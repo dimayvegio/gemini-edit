@@ -162,7 +162,14 @@
     try {
       let result;
       switch (message.type) {
-        case 'ping': result = { url: location.href, composerFound: Boolean(composer()), busy: generating(), hasDraft: Boolean(api.draftText().trim()), hasConversation: Boolean(dom.users().length) }; break;
+        case 'ping': {
+          const draft=api.draftText(), users=dom.users();
+          const valid=REQUEST_ID.test(message.requestId||'');
+          result={url:location.href,composerFound:Boolean(composer()),busy:generating(),hasDraft:Boolean(draft.trim()),hasConversation:Boolean(users.length),
+            draftMatches:valid&&typeof message.prompt==='string'&&draft.replace(/\n$/,'')===message.prompt.replace(/\n$/,''),
+            posted:valid&&(submittedRequests.has(message.requestId)||users.some(el=>dom.markerId(el)===message.requestId))};
+          break;
+        }
         case 'prepare': assertSession(message); result = fillPrompt(message.requestId, message.prompt); break;
         case 'ensureModel':
           void GeminiEditModelPicker.ensure({composer,generating,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));

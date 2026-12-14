@@ -68,7 +68,7 @@ function publicJob(job) {
     operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
-    sendRequested: job.sendRequested === true,
+    sendRequested: job.sendRequested === true, retryRequested:job.retryRequested===true,
     send: job.send ? { state: job.send.state, error: job.send.error || null } : null,
     progress: TERMINAL.has(job.status) ? null : job.progress || null, error: job.error || null
   };

@@ -27,7 +27,7 @@ function wake() {
 }
 function setup(){
   void chrome.sidePanel.setPanelBehavior({openPanelOnActionClick:true}).catch(console.error);
-  void chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).then(wake,console.error);
+  void chrome.storage.local.setAccessLevel({accessLevel:'TRUSTED_CONTEXTS'}).catch(console.error).finally(wake);
 }
 chrome.runtime.onInstalled.addListener(setup);
 chrome.runtime.onStartup.addListener(setup);

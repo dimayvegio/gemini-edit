@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **Chrome v0.4.4:** Activate newly opened Gemini tabs, retry model verification once on the original foreground tab when background selection fails, and recognize localized Neon menu labels without relying solely on a fixed test ID. VS Code v0.4.3 remains compatible. [Upgrade guide](UPGRADE-0.4.4.md).
+
 > **v0.4.3:** Fix automatic Send recovery and capture the full presented answer, including trailing Markdown sections. Confirm response completion using visible generation state and a bounded quiet period; never replay a click with an uncertain result. Includes the v0.4.2 Markdown output contract. Update both extensions. [Upgrade guide](UPGRADE-0.4.3.md).
 
 > **v0.4.2 (VS Code only):** Every Ask / Explain prompt now requires self-contained supported Markdown, including table-form widget data, language-tagged code fences, and plain-text fallback for unsupported visuals. Chrome v0.4.1 remains compatible. See [UPGRADE-0.4.2.md](UPGRADE-0.4.2.md).
@@ -43,7 +45,7 @@ For development, open this repository in VS Code and press **F5**, using the **R
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.4.3.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.4.4.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.

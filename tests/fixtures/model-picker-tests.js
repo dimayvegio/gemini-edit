@@ -17,5 +17,9 @@
   await test('missing High is refused without silently accepting Low',async()=>{highMissing=true;await reject(ensure);assert(level==='Low'&&levelClicks===0);});
   await test('click without actual High selection fails verification',async()=>{ignoreHigh=true;await reject(ensure);assert(level==='Low'&&levelClicks===1);});
   await test('busy Gemini is not touched',async()=>{await reject(()=>picker.ensure({composer:()=>trigger,generating:()=>true}));assert(modelClicks===0&&levelClicks===0);});
+  await test('localized description before model name works without hardcoded option id',()=>{open();const row=menus[0].querySelector('gem-menu-item');row.removeAttribute('data-test-id');row.textContent='Phân tích sâu hơn 4 Neon';assert(picker.modeItem()===row);});
+  await test('old test id does not override a different model name',()=>{open();const row=menus[0].querySelector('gem-menu-item');row.textContent='Carbon';assert(picker.modeItem()===null);});
+  await test('unique localized model menu button in composer is a fallback',()=>{trigger.removeAttribute('data-test-id');trigger.setAttribute('aria-haspopup','menu');trigger.textContent='Hydrogen';const area=document.createElement('div');area.className='input-area';root.append(area);area.append(trigger);assert(picker.trigger()===trigger);});
+  await test('ambiguous model rows are not guessed',()=>{open();const row=menus[0].querySelector('gem-menu-item');row.removeAttribute('data-test-id');option(menus[0],'4 Neon',()=>{});assert(picker.modeItem()===null);});
   document.getElementById('test-results').textContent=JSON.stringify({results});
 })();

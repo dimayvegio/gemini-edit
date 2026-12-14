@@ -62,7 +62,7 @@
     }
     async function managedTarget(c,job) {
       if(job.sessionUrl&&conversationUrl(job.sessionUrl)!==job.sessionUrl)throw failure('Invalid Gemini conversation URL.');
-      // The extension owns one inactive tab; never navigate a user's existing tab.
+      // The extension owns one managed tab; never navigate a user's existing tab.
       const storage=browser.storage.session||browser.storage.local;
       const saved=await storage.get(['managedGeminiTabId']);
       let tab;
@@ -70,7 +70,7 @@
       const wanted=job.sessionUrl||freshRoute(tab?.url||tab?.pendingUrl);
       if(!tab){
         if(job.status==='delivered')throw failure('Original delivery tab is unavailable. Cancel this request before starting another.');
-        await guard(c);tab=await browser.tabs.create({url:wanted,active:false});
+        await guard(c);tab=await browser.tabs.create({url:wanted,active:true});
         await storage.set({managedGeminiTabId:tab.id});
         throw failure('Opening the managed Gemini tab…','PAGE_LOADING');
       }
@@ -97,7 +97,7 @@
       if(!tab&&c.tabId!==null&&tabs.length)throw failure('Original Gemini tab is unavailable. Select the intended tab in Chrome settings.');
       if(!tab&&tabs.length===1&&c.tabId===null)tab=tabs[0];
       if(!tab&&tabs.length>1)throw failure('Choose one Gemini tab in Chrome settings before sending.');
-      if(!tab){await guard(c);tab=await browser.tabs.create({url:'https://gemini.google.com/app',active:false});}
+      if(!tab){await guard(c);tab=await browser.tabs.create({url:'https://gemini.google.com/app',active:true});}
       if(c.tabId!==tab.id){await guard(c);await browser.storage.local.set({geminiTabId:tab.id});c.tabId=tab.id;lastConfig=signature(c);}
       if(tab.discarded||tab.status==='loading'||!protocol.isGeminiUrl(tab.url))throw failure('Waiting for the Gemini tab to load. Sign in if necessary.','PAGE_LOADING');
       return tab;
@@ -105,8 +105,26 @@
     async function ensure(c,tabId) {
       if(c.model==='current')return;
       await guard(c);
-      const r=await pages.request(tabId,'ensureModel');
-      if(!r.verified||r.model!=='Neon'||r.thinking!=='High')throw failure('Cannot verify Neon High. Select it manually or use current model.','MODEL_NOT_READY');
+      const original=await pages.getTab(tabId);
+      const verify=async()=>{
+        const r=await pages.request(tabId,'ensureModel');
+        if(!r.verified||r.model!=='Neon'||r.thinking!=='High')throw failure('Cannot verify Neon High. Select it manually or use current model.','MODEL_NOT_READY');
+      };
+      try{await verify();}
+      catch(error){
+        // Background tabs can delay UI initialization and submenu events.
+        // Activate only the exact Gemini tab, once, before any Send claim.
+        if(!['MODEL_NOT_READY','PAGE_TIMEOUT'].includes(error.code))throw error;
+        const tab=await pages.getTab(tabId);
+        if(tab.active!==false||tab.status!=='complete'||!protocol.isGeminiUrl(tab.url)||pageRoute(tab.url)!==pageRoute(original.url))throw error;
+        await guard(c);
+        await browser.tabs.update(tabId,{active:true});
+        const active=await pages.getTab(tabId);
+        if(active.status!=='complete'||pageRoute(active.url)!==pageRoute(original.url))throw failure('Gemini navigated while activating its tab. Waiting for the page.','PAGE_LOADING');
+        if(active.active!==true)throw failure('Cannot activate the Gemini tab. Open it and retry the unsent request.','MODEL_NOT_READY');
+        await guard(c);
+        await verify();
+      }
     }
     async function insert(c,job) {
       if(!['pending','delivered'].includes(job.status)||job.send&&job.send.state!=='not-sent')throw failure('This request was already sent or its result is uncertain.');

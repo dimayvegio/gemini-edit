@@ -12,7 +12,7 @@
 </head>
 <body>
   <header>
-    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><h1>gemini edit<span class="version"> / 04.3</span></h1><p>Background bridge · pair once, then close this panel.</p></div></div>
+    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><h1>gemini edit<span class="version"> / 04.4</span></h1><p>Background bridge · pair once, then close this panel.</p></div></div>
     <div class="connection-line"><span id="connectionDot" class="dot"></span><span id="connectionStatus" role="status">Not connected</span><button id="settingsButton" class="text-button" type="button" aria-expanded="true" aria-controls="pairing">Connection</button></div>
   </header>
 
@@ -38,7 +38,7 @@
     </section>
     <label class="select-label" for="geminiTab">Legacy edit tab (optional)</label>
     <select id="geminiTab"><option value="">Choose a Gemini tab…</option></select>
-    <label class="select-label" for="modelPreference">Default model</label><select id="modelPreference"><option value="neon-high">Neon · High thinking (default)</option><option value="current">Use current Gemini model</option></select><p id="modelStatus" class="fine" role="status">Will verify Neon · High before sending</p><p class="fine">After pairing, close this panel. Keep Chrome running; VS Code chat uses one background Gemini tab. File proposals still require approval.</p>
+    <label class="select-label" for="modelPreference">Default model</label><select id="modelPreference"><option value="neon-high">Neon · High thinking (default)</option><option value="current">Use current Gemini model</option></select><p id="modelStatus" class="fine" role="status">Will verify Neon · High before sending</p><p class="fine">After pairing, close this panel. Keep Chrome running; VS Code chat opens and activates one managed Gemini tab when needed. Existing tabs can run in the background; a model-selection error may activate the original tab once. File proposals still require approval.</p>
 
     <section id="emptyState" class="empty-state">
       <div class="selection-icon" aria-hidden="true">{ <span>↗</span> }</div>

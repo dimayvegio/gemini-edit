@@ -20,7 +20,11 @@
   function trigger(doc = document) {
     const candidates = [...doc.querySelectorAll(TRIGGER)].filter(visible);
     const exact = candidates.filter(el => /bard-mode-menu-button/.test(el.getAttribute('data-test-id') || el.getAttribute('data-testid') || ''));
-    return unique(exact.length ? exact : candidates);
+    if(exact.length||candidates.length)return unique(exact.length ? exact : candidates);
+    // Gemini occasionally changes the test-id or localizes its accessible name.
+    // Fall back only to a unique model-labelled menu button near the composer.
+    const fallback=[...doc.querySelectorAll('button[aria-haspopup="menu"], button[aria-haspopup="listbox"]')].filter(el=>visible(el)&&el.closest('input-area-v2, input-area, .input-area-container, .input-area, [data-test-id="input-area"]')&&/^(?:auto|automatic|tự động|(?:gemini\s+)?(?:4\s+)?(?:neon|hydrogen|carbon))(?:\s+(?:high|medium|low|cao|trung bình|thấp))?$/i.test(label(el)));
+    return unique(fallback);
   }
   function menus(doc = document) { return [...doc.querySelectorAll(MENU)].filter(visible); }
   function items(doc = document) {
@@ -36,7 +40,11 @@
   function modeItem(doc = document) {
     const all = items(doc);
     const known = all.filter(el => el.getAttribute('data-test-id')==='bard-mode-option-e6fa609c3fa255c0' || el.getAttribute('data-testid')==='bard-mode-option-e6fa609c3fa255c0');
-    return unique(known.length ? known : all.filter(el => /^(?:gemini\s+)?(?:4\s+)?neon(?:\s|$|[():,.-])/i.test(label(el))));
+    const name=/^(?:gemini\s+)?(?:4\s+)?neon$/i;
+    const matches=all.filter(el=>name.test(label(el))||/^(?:phân tích sâu hơn|deep(?:er)? analysis|deep(?:er)? thinking)\s*(?:gemini\s+)?4\s+neon$/i.test(label(el))||[...el.querySelectorAll('*')].some(child=>!child.children.length&&visible(child)&&name.test(label(child))));
+    // Do not trust an old model id that now labels a different model.
+    const preferred=known.filter(el=>matches.includes(el));
+    return unique(preferred.length ? preferred : matches);
   }
   function thinkingItem(doc = document) { return unique(items(doc).filter(el => /^(?:thinking level|cấp độ tư duy|mức suy nghĩ|mức độ suy nghĩ|mức độ tư duy|mức tư duy)(?:\s|$|[:])/i.test(label(el)))); }
   function highItem(doc = document) { return unique(items(doc).filter(el => high(label(el)))); }
@@ -45,7 +53,7 @@
       if (Date.now() >= deadline) throw error('Timed out verifying Neon High. Prompt was not sent.');
       if (!composer() || generating()) throw error('Gemini is not ready to change its model. Wait until it finishes.');
     };
-    const wait = async (fn, message, limit=1600) => {
+    const wait = async (fn, message, limit=3200) => {
       const until=Math.min(deadline, Date.now()+limit);
       do { guard(); const result=fn(); if(result)return result; await sleep(100); } while(Date.now()<until);
       throw error(message);
@@ -58,7 +66,7 @@
     };
     let touched = false;
     try {
-      guard(); let btn=getTrigger();
+      guard(); let btn=await wait(()=>trigger(doc),'Cannot identify the Gemini model picker. Open Gemini and retry, or choose Use current Gemini model.');
       if (!neon(triggerLabel(btn))) {
         touched=true; await open();
         const model=await wait(()=>modeItem(doc),'Neon is not available in this account or menu. Prompt was not sent.');
@@ -99,7 +107,7 @@
       guard(); if(!neon(triggerLabel(getTrigger())))throw error('Neon selection changed. Prompt was not sent.');
       return {verified:true,model:'Neon',thinking:'High'};
     } finally {
-      if(touched && menus(doc).length) { const btn=trigger(doc); if(enabled(btn))btn.click(); }
+      if(touched && Date.now()<deadline && menus(doc).length) { const btn=trigger(doc); if(enabled(btn))btn.click(); }
     }
   }
   root.GeminiEditModelPicker={ensure,trigger,checked,modeItem,thinkingItem,highItem};

@@ -35,3 +35,22 @@
  test('default fit table and display preferences initialize the right controls',()=>{const md='| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```python\nprint(1)\n```';renderMarkdown(out,md,()=>{},null,{wideTables:false,wrapCode:true});assert(!out.querySelector('.wide-table')&&out.querySelector('.wrap-code'));Array.from(out.querySelectorAll('button')).find(b=>b.textContent==='Wide table').click();assert(out.querySelector('.wide-table'));out.replaceChildren();renderMarkdown(out,md,()=>{},null,{wideTables:true,wrapCode:false});assert(out.querySelector('.wide-table')&&!out.querySelector('.wrap-code'));});
  status.textContent=JSON.stringify({results});
 })();
+
+;(function(){
+ const out=document.getElementById('rendered'),status=document.getElementById('test-results'),results=JSON.parse(status.textContent).results;
+ function test(name,fn){out.replaceChildren();try{fn();results.push({name,ok:true});}catch(e){results.push({name,ok:false,error:e.message});}}
+ test('signal names with underscores are literal while italic words are still formatted',()=>{
+   renderMarkdown(out,'axi_aw_valid and uvm__test__top are _signals_.',()=>{});
+   if(out.textContent!=='axi_aw_valid and uvm__test__top are signals.'||out.querySelectorAll('em').length!==1)throw Error(out.textContent);
+ });
+ test('a new same-level list type is not nested in the previous item',()=>{
+   renderMarkdown(out,'- A\n1. B\n2. C\n- D',()=>{});
+   if(out.children.length!==3||out.querySelectorAll('li').length!==4||out.querySelector('li li'))throw Error(out.textContent);
+ });
+ test('a spaced language label keeps code separate from the trailing answer',()=>{
+   let copy;renderMarkdown(out,'~~~ sv\nassign a_b_c = 1;\n~~~\nTail',v=>copy=v);
+   out.querySelector('.code-head button').click();
+   if(copy!=='assign a_b_c = 1;'||out.querySelector('p').textContent!=='Tail')throw Error('Lost code or trailing text');
+ });
+ status.textContent=JSON.stringify({results});
+})();

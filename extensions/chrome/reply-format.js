@@ -22,12 +22,13 @@
     function table(el){
       const rows=descendants(el,isRow,isTable).map(row=>({row,cells:descendants(row,isCell,x=>isRow(x)||isTable(x))})).filter(r=>r.cells.length);
       if(!rows.length)return block(content(el));
-      if(rows.length>1000)return block(rows.map(r=>r.cells.map(c=>compact(content(c))).join(' | ')).join('\n'));
+      const asList=()=>block(rows.map(r=>'- '+r.cells.map(c=>compact(content(c))).join(' · ')).join('\n'));
+      if(rows.length>1000)return asList();
       const grid=[],spans=[];let width=0;
       for(const {cells} of rows){
         const values=[];let col=0;
         const consume=()=>{while(spans[col]?.left>0){values[col]=spans[col].value;spans[col].left--;col++;}};
-        for(const cell of cells){consume();const value=compact(content(cell));const across=Math.max(1,Math.min(30,Number(cell.getAttribute('colspan')||cell.getAttribute('aria-colspan'))||1));const down=Math.max(1,Math.min(1000,Number(cell.getAttribute('rowspan')||cell.getAttribute('aria-rowspan'))||1));for(let j=0;j<across&&col<30;j++,col++){values[col]=j?'':value;if(down>1)spans[col]={left:down-1,value:values[col]};}if(col>=30)break;}consume();width=Math.max(width,values.length);grid.push(values);
+        for(const cell of cells){consume();const value=compact(content(cell));const across=Math.max(1,Math.trunc(Number(cell.getAttribute('colspan')||cell.getAttribute('aria-colspan'))||1));const down=Math.max(1,Math.min(1000,Math.trunc(Number(cell.getAttribute('rowspan')||cell.getAttribute('aria-rowspan'))||1)));if(col+across>30)return asList();for(let j=0;j<across;j++,col++){values[col]=j?'':value;if(down>1)spans[col]={left:down-1,value:values[col]};}}consume();width=Math.max(width,values.length);grid.push(values);
       }
       if(!width)return '';
       const line=cells=>'| '+Array.from({length:width},(_,i)=>cells[i]||'').join(' | ')+' |';
@@ -49,10 +50,21 @@
       if(node.nodeType===3)return esc(node.data.replace(/\u00a0/g,' '));
       if(node.nodeType!==1||hidden(node))return '';
       const t=tag(node),r=role(node);
+      const widgetSelector=root.GeminiEditReplyDOM?.widgetSelector;
+      if(widgetSelector&&node.matches(widgetSelector)&&!node.parentElement?.closest(widgetSelector)){
+        const rendered=content(node).trim();
+        return rendered ? block('<!-- GEMINI_EDIT_EXTRA_BEGIN -->\n'+rendered+'\n<!-- GEMINI_EDIT_EXTRA_END -->') : '';
+      }
+
       if(t==='pre'||t==='code-block'||(node.classList.contains('code-block')&&node.querySelector('pre,code,[data-code]')))return codeBlock(node);
       if(t==='code'){const raw=rawCode(node),ticks=fence(raw,1);return ticks+raw+ticks;}
       if(isTable(node))return table(node);
       if(t==='br')return '\n';
+      if(widgetSelector && node.closest(widgetSelector) && /^(?:weather-forecast-hour|forecast-hour)$/.test(t)){
+        const parts=Array.from(node.childNodes,safeWalk).map(value=>value.trim()).filter(Boolean);
+        return block('- '+parts.join(' · '));
+      }
+
       if(t==='img')return esc(node.getAttribute('alt')||'');
       if(t==='hr')return '\n\n---\n\n';
       if(t==='math'||node.classList.contains('katex')||node.hasAttribute('data-latex')){
@@ -74,7 +86,7 @@
         return safe?'['+text.trim()+'](<'+safe.replace(/\|/g,'\\|')+'>)':text;
       }
       if(t==='blockquote')return block(text.trim().split('\n').map(s=>'> '+s).join('\n'));
-      if(['p','div','section','article','li','paragraph','response-paragraph'].includes(t)||r==='paragraph'||['block','flow-root','flex','grid','list-item'].includes(style(node)?.display))return block(text);
+      if(['p','div','section','article','li','paragraph','response-paragraph','weather-forecast','weather-forecast-hour','forecast-hour'].includes(t)||r==='paragraph'||['block','flow-root','flex','grid','list-item'].includes(style(node)?.display))return block(text);
       return text;
     }
     // Isolate failures to a node, never replace a whole structured answer with textContent.

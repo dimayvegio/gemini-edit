@@ -1,0 +1,65 @@
+'use strict';
+(function(){
+  const $=id=>document.getElementById(id);
+  const results=[];
+  function check(name,assertion){results.push({name,ok:Boolean(assertion)});}
+  const chats=[{id:'a',title:'One'},{id:'b',title:'Two'}];
+  const state=(activeChat,props={})=>window.dispatchEvent(new MessageEvent('message',{data:{
+    type:'state',activeChat,chats,busy:false,jobs:[],files:[],...props
+  }}));
+  const choose=(id,value)=>{$(id).value=value;$(id).dispatchEvent(new Event('change'));};
+  const last=()=>window.composerEvents.at(-1);
+  try {
+    check('webview handshake',last()?.type==='ready');
+    state('a');
+    const mode=$('mode'),model=$('modelPreference');
+    const request='Find a reference';
+    $('message').value=request;
+    choose('modelPreference','neon-medium');
+    choose('mode','deep-search');
+    check('deep search warns it is prompt-only',!$('modeHint').hidden&&/Prompt only/.test($('modeHint').textContent));
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check('Enter binds the chat ID, search mode and chosen model',last().type==='sendDirect'&&last().activeChat==='a'&&last().requestedTool==='deep-search'&&last().requestedModel==='neon-medium');
+    $('message').value='A new draft';
+    const job={id:'x',kind:'chat',instruction:request,status:'completed',requestedTool:'deep-search',files:[],
+      reply:'| Day | Rain |\n| --- | --- |\n| Fri | 20% |',geminiUrl:'https://gemini.google.com/u/2/app/fixture'};
+    state('a',{jobs:[job],lastQueuedId:job.id});
+    check('late acknowledgement preserves newer text',$('message').value==='A new draft');
+    check('table, mode and account slot remain visible',document.querySelector('tbody td')?.textContent==='Fri'&&document.querySelector('.model-label')?.textContent==='Deep search (prompt)'&&document.querySelector('.account-slot')?.textContent==='Account /u/2');
+    document.querySelector('.open-gemini').click();
+    check('original account link opens only on click',last().type==='openLink'&&last().url===job.geminiUrl);
+    $('displayToggle').click();
+    choose('answerFormat','raw');
+    check('Display toggles literal Markdown',!$('displayControls').hidden&&document.querySelector('.raw-markdown')?.textContent===job.reply);
+    $('displayToggle').click();
+    choose('mode','image');
+    check('native image mode does not force an editor model',model.disabled&&model.value==='current'&&$('message').placeholder.includes('image'));
+    $('prepare').click();
+    check('Preview requests the image tool without sending',last().type==='prepare'&&last().kind==='chat'&&last().requestedTool==='image'&&last().requestedModel==='current');
+    const draft={...last(),id:'draft',prompt:'Generate an image'};
+    state('a',{draft});
+    check('preview locks the mode, model and direct send',mode.disabled&&model.disabled&&$('sendDirect').disabled&&$('previewModel').textContent.includes('Create image'));
+    state('b');
+    check('new chat starts with a clean composer',mode.value==='chat'&&model.value==='neon-high'&&!model.disabled&&$('message').value==='');
+    state('a',{draft});
+    check('returning to a preview retains the native tool and draft',mode.value==='image'&&model.disabled&&$('message').value==='A new draft');
+    state('a');
+    choose('mode','deep-research');
+    $('sendDirect').click();
+    check('research leaves plan approval in Gemini',last().requestedTool==='deep-research'&&model.disabled&&/start the research/.test($('modeHint').textContent));
+    choose('mode','agent');
+    $('sendDirect').click();
+    check('editor restores chat model and never combines tool with file edits',!model.disabled&&model.value==='neon-medium'&&last().kind==='agent'&&last().requestedTool==='chat');
+    choose('mode','deep-search');
+    const composer=document.querySelector('.composer'),toolbar=document.querySelector('.toolbar');
+    for(const width of [278,334,527,794]){
+      composer.style.width=(width+26)+'px';
+      const controls=Array.from(toolbar.children);
+      check('composer options align without overflow at '+width+'px',
+        toolbar.clientWidth===width&&toolbar.scrollWidth<=toolbar.clientWidth&&controls.every(control=>control.clientHeight===controls[0].clientHeight));
+    }
+    composer.style.width='';
+  }catch(error){results.push({name:'composer fixture',ok:false,error:error.message});}
+  const report=document.createElement('pre');report.id='test-results';report.hidden=true;
+  report.textContent=JSON.stringify({results});document.body.append(report);
+})();

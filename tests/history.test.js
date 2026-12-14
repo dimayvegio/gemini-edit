@@ -17,3 +17,19 @@ test('applying proposal blocks entire deletion without modifying any record',()=
   const {bridge,add}=setup();add({id:'a',kind:'agent',status:'completed'});const b=add({id:'b',agentParentId:'a',status:'review'});add({id:'c',agentParentId:'a',status:'applying'});assert.throws(()=>removeHistory(bridge,['a']),/finish/);assert.equal(b.status,'review');assert.equal(bridge.jobs.size,3);assert.equal(bridge.revision,0);
 });
 test('history UI exposes clear and individual delete actions',()=>{const page=html('nonce');assert.match(page,/id="clearHistory"/);assert.match(page,/button\('Delete','deleteHistory'/);assert.match(page,/!state.historyCount/);});
+
+test('retention never orphans pending agent diffs, including when multiple children arrive',()=>{
+  const bridge=new Bridge({token:'a'.repeat(43)});
+  const parent=bridge.add({id:'agent',kind:'agent',status:'completed',childIds:['child']});
+  const child=bridge.add({id:'child',agentParentId:parent.id,status:'review'});
+  for(let i=0;i<25;i++) bridge.add({id:'chat'+i,status:'completed',kind:'chat'});
+  assert.equal(bridge.jobs.size,20);
+  bridge.reserveSnapshots(5,'chat24');
+  assert.equal(bridge.jobs.size,15);
+  assert.equal(bridge.jobs.get(parent.id),parent);
+  assert.equal(bridge.jobs.get(child.id),child);
+  child.status='rejected';
+  for(let i=25;i<32;i++) bridge.add({id:'chat'+i,status:'completed',kind:'chat'});
+  assert.equal(bridge.jobs.has(parent.id),false);
+  assert.equal(bridge.jobs.has(child.id),false);
+});

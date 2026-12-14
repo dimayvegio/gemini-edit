@@ -34,6 +34,32 @@
     }
     return el;
   }
+  const WIDGET = 'weather-card, weather-widget, weather-answer, [data-widget-type="weather"], [data-testid="weather-widget"], [data-test-id="weather-widget"], .weather-widget, .weather-card';
+  function responseParts(el) {
+    const body = responseBody(el);
+    if (!body) return [];
+    if (body === el) return [body];
+    const preceding = [], following = [];
+    const section = 'p, ul, ol, blockquote, pre, code-block, table, mat-table, [role="table"], [role="grid"], .markdown, .markdown-main-panel';
+    const artifacts = 'generated-image, image-generation-result, [data-testid="generated-image"], [data-test-id="generated-image"], research-report, deep-research-report, [data-testid="research-report"], [data-test-id="research-report"], [data-research-state="completed"]';
+
+    function siblings(current, direction, accepted) {
+      const parts = [];
+      for (let node = current[direction]; node; node = node[direction]) {
+        if (!visible(node)) continue;
+        if (node.matches(MODEL) || node.querySelector(MODEL + ', .presented-response-container') || !node.matches(accepted)) break;
+        parts.push(node);
+      }
+      return parts;
+    }
+    // Recognize visible rich cards adjacent to the Markdown answer. Do not
+    // collect prompts, other model turns, alternative answers or toolbars.
+    for (let current = body; current !== el; current = current.parentElement) {
+      preceding.unshift(...siblings(current, 'previousElementSibling', WIDGET+', '+artifacts).reverse());
+      following.push(...siblings(current, 'nextElementSibling', section + ', ' + WIDGET + ', ' + artifacts));
+    }
+    return [...preceding, body, ...following];
+  }
   function completion(el) {
     if (!el) return 'unknown';
     const active = '[aria-busy="true"], [data-is-streaming="true"], [data-streaming="true"], [role="progressbar"], .response-streaming, .streaming-response';
@@ -52,5 +78,5 @@
     if (!el) return '';
     return String(el.innerText || el.textContent || '').trim();
   }
-  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseText, completion};
+  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseParts, responseText, widgetSelector: WIDGET, completion};
 })(globalThis);

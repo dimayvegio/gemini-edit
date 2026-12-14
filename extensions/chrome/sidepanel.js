@@ -8,6 +8,64 @@ const isConversation = job => job?.kind === 'chat' || job?.kind === 'agent';
 let conversationObservation = null;
 let conversationProgress = null;
 let modelPreference = 'neon-high';
+let geminiAccountRoute = '', geminiAccountEmail = null;
+const visibleAccounts = new Map();
+const accountChecks = new Map();
+const accountSlot = value => {
+  if (!isGeminiUrl(value)) return '';
+  const u = new URL(value);
+  const route = /^\/u\/([0-9]+)\/app(?:\/|$)/.exec(u.pathname)?.[1];
+  if (route === undefined || u.searchParams.getAll('authuser').some(slot => slot !== route)) return '';
+  return '/u/' + route;
+};
+const emailPattern = /^[^\s<>@]+@[^\s<>@]+\.[A-Za-z]{2,}$/;
+function tabAccount(tab) {
+  const url = tab.url || '';
+  const match = visibleAccounts.get(tab.id);
+  if (match?.url === url) return match.email;
+  return '';
+}
+function renderAccounts() {
+  const menu = $('geminiAccount');
+  const known = new Map();
+  for (const tab of tabs) {
+    const route = accountSlot(tab.url);
+    if (!route) continue;
+    if (!known.has(route)) known.set(route, new Set());
+    const email = tabAccount(tab);
+    if (email) known.get(route).add(email);
+  }
+  if (geminiAccountRoute && !known.has(geminiAccountRoute)) known.set(geminiAccountRoute, new Set());
+  const choices = [["", "Use current Gemini account"], ...[...known].map(([route, emails]) => {
+    const label = route === geminiAccountRoute && geminiAccountEmail ? geminiAccountEmail : emails.size === 1 ? [...emails][0] : 'Google account slot';
+    return [route, label+' ('+route+')'];
+  })];
+  const signature = JSON.stringify(choices);
+  if (menu.dataset.signature !== signature) {
+    menu.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
+    menu.dataset.signature = signature;
+  }
+  menu.value = geminiAccountRoute;
+  const tab = tabs.find(item => item.id === selectedTabId);
+  const activeEmail = tab ? tabAccount(tab) : '';
+  $('accountStatus').textContent = (activeEmail ? 'Selected tab: '+activeEmail+'. ' : '') +
+    (geminiAccountRoute ? 'New chats use slot '+geminiAccountRoute+'. Existing chats keep their saved account slot.' : 'Switch accounts on Gemini’s website to add a specific slot. Existing chats keep their saved account slot.');
+}
+function discoverAccounts(found) {
+  for (const id of visibleAccounts.keys()) if (!found.some(tab => tab.id===id)) visibleAccounts.delete(id);
+  for (const tab of found.filter(t => t.status === 'complete').slice(0,12)) {
+    if (!tab.url || accountChecks.has(tab.id)) continue;
+    const record = visibleAccounts.get(tab.id), url = tab.url;
+    if (record?.url === url && Date.now() - record.at < 15000) continue;
+    const check = page(tab.id,'account').then(r => {
+      if (!tabs.some(t => t.id===tab.id && t.url===url) || r.url!==url) return;
+      const email = typeof r.email === 'string' && r.email.length <= 254 && emailPattern.test(r.email) ? r.email : '';
+      visibleAccounts.set(tab.id,{url,email,at:Date.now()});
+      renderAccounts();
+    }).catch(()=>{}).finally(()=>accountChecks.delete(tab.id));
+    accountChecks.set(tab.id,check);
+  }
+}
 let credentials = null;
 let connected = false;
 let state = null;
@@ -51,6 +109,7 @@ function clearPageReply(tabId, text) {
 }
 chrome.tabs.onUpdated.addListener((tabId, change) => {
   if (change.status === 'loading' || change.url) {
+    visibleAccounts.delete(tabId);
     pages.invalidate(tabId);
     clearPageReply(tabId, 'Gemini is reloading. Waiting for its new page connection.');
   }
@@ -69,8 +128,9 @@ chrome.tabs.onUpdated.addListener((tabId, change) => {
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   pages.invalidate(tabId);
+  visibleAccounts.delete(tabId);
   loadingTabs.delete(tabId);
-  clearPageReply(tabId, 'The Gemini tab was closed. Open Gemini, then use Insert prompt to reconnect this request.');
+  clearPageReply(tabId, 'The Gemini tab was closed. VS Code chats restore their saved conversation; an unsent manual draft is not resent.');
   if (selectedTabId === tabId) selectedTabId = null;
   lastTabsRefresh = 0;
   renderState();
@@ -199,7 +259,7 @@ function renderReply() {
   };
   const source = sourceForReply();
   const alreadyImported = !chooseTarget && (state?.jobs || []).some((item) => ['review', 'applying', 'applied'].includes(item.status) && item.responseKey === blockIdentity() && item.delivery?.tabId === reply?.tabId && chatUrl(item.delivery.url) === chatUrl(reply?.url));
-  $('replyStatus').textContent = (pageNotice?.tabId === selectedTabId ? pageNotice.text : null) || (source?.status === 'review' ? 'Diff sent to VS Code. Accept or reject it there; new Gemini code will keep appearing here.' : alreadyImported ? 'This code was already imported. Ask Gemini a follow-up question to get another replacement.' : reply?.message) || job?.error || job?.progress?.text || statuses[job?.status] || 'Ask Gemini for code in the connected chat.';
+  $('replyStatus').textContent = (pageNotice?.tabId === selectedTabId ? pageNotice.text : null) || ((source?.status === 'review' || job?.status === 'review') ? 'Diff sent to VS Code. Accept or reject it there; new Gemini code will keep appearing here.' : alreadyImported ? 'This code was already imported. Ask Gemini a follow-up question to get another replacement.' : reply?.message) || job?.error || job?.progress?.text || statuses[job?.status] || 'Ask Gemini for code in the connected chat.';
   $('editTarget').textContent = source ? `Target: ${source.filename}${source.status === 'applied' ? ' · continues the last accepted edit' : ''}` : 'Choose a file or selection in VS Code when reviewing this code.';
   $('changeTarget').hidden = isDedicatedReply() || !reply?.blocks?.length || chooseTarget;
   if (isConversation(job)) {
@@ -228,8 +288,8 @@ async function refreshTabs() {
   }
   if (!tabs.some((tab) => tab.id === selectedTabId)) selectedTabId = tabs.length === 1 ? tabs[0].id : null;
   const previous = $('geminiTab').value;
-  const options = [new Option('Choose a Gemini tab…', ''), ...tabs.map((tab) => new Option(tab.title || 'Gemini', String(tab.id)))];
-  const signature = tabs.map((tab) => `${tab.id}:${tab.title}`).join('|');
+  const options = [new Option('Choose a Gemini tab…', ''), ...tabs.map((tab) => new Option((tab.title || 'Gemini') + (accountSlot(tab.url) ? ' · ' + accountSlot(tab.url) : ''), String(tab.id)))];
+  const signature = JSON.stringify(tabs.map((tab) => [tab.id,tab.title,accountSlot(tab.url)]));
   if ($('geminiTab').dataset.signature !== signature) {
     $('geminiTab').replaceChildren(...options);
     $('geminiTab').dataset.signature = signature;
@@ -238,6 +298,8 @@ async function refreshTabs() {
   if (previous !== $('geminiTab').value) await chrome.storage.local.set({ geminiTabId: selectedTabId });
   const target = tabs.find((tab) => tab.id === selectedTabId);
   $('tabStatus').textContent = target && loadingTabs.has(target.id) ? 'Gemini is reloading. Your VS Code connection is still active.' : target ? 'Requests stay in this chat tab.' : tabs.length > 1 ? 'Choose a tab below before inserting.' : 'Open Gemini and sign in to start.';
+  renderAccounts();
+  discoverAccounts(tabs);
   lastTabsRefresh = Date.now();
 }
 async function targetTab(create = false) {
@@ -377,10 +439,20 @@ $('disconnectButton').addEventListener('click', () => void action(async () => {
 $('openGemini').addEventListener('click', () => void action(async () => {
   await refreshTabs();
   const managed = await chrome.storage.session?.get(['managedGeminiTabId']);
-  const tab = tabs.find(item => item.id === managed?.managedGeminiTabId) || tabs.find((item) => item.id === selectedTabId);
+  const tab = geminiAccountRoute
+    ? tabs.find(item => item.id === managed?.managedGeminiTabId && accountSlot(item.url) === geminiAccountRoute) || tabs.find(item => accountSlot(item.url) === geminiAccountRoute)
+    : tabs.find(item => item.id === managed?.managedGeminiTabId) || tabs.find(item => item.id === selectedTabId);
   if (tab) { await chrome.tabs.update(tab.id, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); }
-  else if (tabs.length) { $('geminiTab').focus(); message('notice', 'Choose the Gemini chat tab you want to use.'); }
-  else { const created = await chrome.tabs.create({ url: 'https://gemini.google.com/app' }); selectedTabId = created.id; await refreshTabs(); }
+  else if (!geminiAccountRoute && tabs.length) { $('geminiTab').focus(); message('notice', 'Choose the Gemini chat tab you want to use.'); }
+  else { const created = await chrome.tabs.create({ url: 'https://gemini.google.com' + geminiAccountRoute + '/app' }); selectedTabId = created.id; await refreshTabs(); }
+}));
+$('geminiAccount').addEventListener('change', () => void action(async () => {
+  const value = $('geminiAccount').value;
+  geminiAccountRoute = /^\/u\/[0-9]+$/.test(value) ? value : '';
+  const emails = new Set(tabs.filter(tab=>accountSlot(tab.url)===geminiAccountRoute).map(tabAccount).filter(Boolean));
+  geminiAccountEmail = geminiAccountRoute && emails.size === 1 ? [...emails][0] : null;
+  await chrome.storage.local.set({geminiAccountRoute: geminiAccountRoute || null,geminiAccountEmail});
+  renderAccounts();
 }));
 $('modelPreference').addEventListener('change', () => void action(async () => {
   modelPreference = $('modelPreference').value === 'current' ? 'current' : 'neon-high';
@@ -440,7 +512,9 @@ $('useResponse').addEventListener('click', () => {
 
 async function initialize() {
   if (chrome.storage.local.setAccessLevel) await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  const saved = await chrome.storage.local.get(['connection', 'geminiTabId', 'modelPreference']);
+  const saved = await chrome.storage.local.get(['connection', 'geminiTabId', 'modelPreference', 'geminiAccountRoute', 'geminiAccountEmail']);
+  geminiAccountRoute = /^\/u\/[0-9]+$/.test(saved.geminiAccountRoute || '') ? saved.geminiAccountRoute : '';
+  geminiAccountEmail = geminiAccountRoute && typeof saved.geminiAccountEmail==='string' && emailPattern.test(saved.geminiAccountEmail) ? saved.geminiAccountEmail : null;
   modelPreference = saved.modelPreference === 'current' ? 'current' : 'neon-high';
   $('modelPreference').value = modelPreference;
   $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model' : 'Will verify Neon · High before sending';

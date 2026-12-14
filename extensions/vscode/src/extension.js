@@ -39,6 +39,11 @@ async function activate(context) {
     status.tooltip = bridge?.port ? `Gemini Edit · ${connected ? 'Chrome connected' : 'Pair Chrome once to connect'}\n${attachments.size} context attachment(s) · local port ${bridge.port}` : 'Gemini Edit: bridge unavailable';
     status.command = 'geminiEdit.requests';
     status.show();
+    // Eviction can also happen on chat completion or a browser import.
+    for (const key of snapshots.keys()) {
+      const id = new URLSearchParams(vscode.Uri.parse(key).query).get('id');
+      if (!bridge.jobs.has(id)) snapshots.delete(key);
+    }
     chat.render();
   }
   const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
@@ -57,18 +62,22 @@ async function activate(context) {
   }
   function assertEditTarget(job) {
     const canonical = security.assertFile(vscode.Uri.parse(job.uri));
-    if (job.canonicalPath && job.canonicalPath !== canonical) throw new Error('Agent file path changed. Review again.');
+    if (job.canonicalPath && job.canonicalPath !== canonical) throw new Error('Target file path changed. Capture the request again.');
+  }
+  function assertReviewable(job) {
+    if (!job || bridge.jobs.get(job.id) !== job || job.status !== 'review' || !job.proposal) throw new Error('This proposal is no longer available. Open Gemini Edit: Show Requests.');
+    assertEditTarget(job);
   }
   async function preview(job, notify = true) {
-    assertEditTarget(job);
+    assertReviewable(job);
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
-    assertEditTarget(job);
+    assertReviewable(job);
     assertFresh(job, documentSnapshot(document));
     const uris = previewUris(job);
     snapshots.set(uris.original.toString(), job.fullText);
     snapshots.set(uris.proposed.toString(), replacementDocument(job, job.proposal.text));
     await vscode.commands.executeCommand('vscode.diff', uris.original, uris.proposed, `Gemini Edit: ${job.filename}`, { preview: false });
-    if (notify) {
+    if (notify && bridge.jobs.get(job.id)===job && job.status==='review') {
       void vscode.window.showInformationMessage('Gemini Edit: Review the diff, then accept or reject the edit.', 'Accept', 'Reject').then((choice) => {
         if (choice === 'Accept') return accept(job);
         if (choice === 'Reject') return reject(job);
@@ -76,11 +85,9 @@ async function activate(context) {
     }
   }
   async function accept(job) {
-    if (!job || job.status !== 'review') throw new Error('This proposal is no longer available. Open Gemini Edit: Show Requests.');
-    assertEditTarget(job);
+    assertReviewable(job);
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
-    assertEditTarget(job);
-    if (job.status !== 'review') throw new Error('This proposal is already being handled.');
+    assertReviewable(job);
     try { assertFresh(job, documentSnapshot(document)); }
     catch (error) { job.status = 'stale'; job.error = error.message; bridge.changed(job); throw error; }
     const replacement = replacementDocument(job, job.proposal.text);
@@ -130,7 +137,7 @@ async function activate(context) {
     if (!editor || editor.document.uri.scheme === 'gemini-edit') throw new Error('Focus a source file first.');
     if (editor.selections.length !== 1) throw new Error('Use one selection at a time.');
     const document = editor.document;
-    security.assertFile(document.uri);
+    const canonicalPath = security.assertFile(document.uri);
     security.assertNoDraft();
     const selection = editor.selection;
     const fullText = boundedText(document.getText(), 'Active file', 2 * 1024 * 1024);
@@ -150,7 +157,7 @@ async function activate(context) {
     });
     if (instruction === undefined) return;
     if (document.version !== version || document.getText() !== fullText) throw new Error('The document changed while you entered the instruction. Try again.');
-    const job = makeJob({ uri: document.uri.toString(), filename: vscode.workspace.asRelativePath(document.uri), language: document.languageId,
+    const job = makeJob({ uri: document.uri.toString(), canonicalPath, filename: vscode.workspace.asRelativePath(document.uri), language: document.languageId,
       version, fullText, start, end, selectedText: fullText.slice(start, end), instruction,
       surrounding, attachments: capturedAttachments, sendRequested: true, eol: document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n' });
     return security.stageDraft(job);
@@ -161,12 +168,12 @@ async function activate(context) {
     security.attach(editor.document, editor.selection.isEmpty ? null : editor.selection);
   }
   function captureTarget(document, selection = null) {
-    security.assertFile(document.uri);
+    const canonicalPath = security.assertFile(document.uri);
     const fullText = boundedText(document.getText(), 'Active file', 2 * 1024 * 1024);
     const start = selection ? document.offsetAt(selection.start) : 0;
     const end = selection ? document.offsetAt(selection.end) : fullText.length;
     return {
-      uri: document.uri.toString(), filename: vscode.workspace.asRelativePath(document.uri), language: document.languageId,
+      uri: document.uri.toString(), canonicalPath, filename: vscode.workspace.asRelativePath(document.uri), language: document.languageId,
       fullText, version: document.version, start, end, selectedText: fullText.slice(start, end),
       eol: document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n'
     };
@@ -174,14 +181,17 @@ async function activate(context) {
   async function importTarget({ sourceJob, chatRequestId }) {
     let target;
     if (sourceJob) {
-      security.assertFile(vscode.Uri.parse(sourceJob.uri));
+      assertEditTarget(sourceJob);
       const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(sourceJob.uri));
+      assertEditTarget(sourceJob);
       target = continuationSnapshot(sourceJob, documentSnapshot(document));
     } else if (nextImportTarget) {
-      security.assertFile(vscode.Uri.parse(nextImportTarget.uri));
-      const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(nextImportTarget.uri));
-      assertFresh(nextImportTarget, documentSnapshot(document));
       target = nextImportTarget;
+      assertEditTarget(target);
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(target.uri));
+      if (nextImportTarget !== target) throw new Error('The import target changed. Retry with the new target.');
+      assertEditTarget(target);
+      assertFresh(target, documentSnapshot(document));
       nextImportTarget = null;
     } else {
       const editor = vscode.window.activeTextEditor;
@@ -227,7 +237,10 @@ async function activate(context) {
       if (action === 'Reject edit') return reject(job);
     } else if (['pending', 'delivered'].includes(job.status)) {
       const action = await vscode.window.showQuickPick(['Keep waiting', 'Cancel request']);
-      if (action === 'Cancel request') { job.status = 'cancelled'; bridge.changed(job); }
+      if (action === 'Cancel request') {
+        if (bridge.jobs.get(job.id) !== job || !['pending','delivered'].includes(job.status)) throw new Error('This request is no longer waiting.');
+        job.status = 'cancelled'; job.prompt = ''; job.targets = []; bridge.changed(job);
+      }
     } else {
       void vscode.window.showInformationMessage(`Gemini Edit: ${job.error || `This request was ${job.status}.`}`);
     }
@@ -265,8 +278,11 @@ async function activate(context) {
     if (!bridge) return;
     for (const job of bridge.jobs.values()) {
       const changedUri = event.document.uri.toString();
-      const changedTarget = job.uri === changedUri || (job.kind === 'agent' && job.targets?.some(target => target.uri === changedUri));
-      if (['pending', 'delivered', 'review'].includes(job.status) && changedTarget) {
+      const target = job.uri === changedUri ? job : job.kind === 'agent' && job.targets?.find(item => item.uri === changedUri);
+      if (target && ['pending', 'delivered', 'review'].includes(job.status)) {
+        // Saving a dirty editor can fire an empty change event. A real
+        // revision, including an undo or EOL change, still invalidates it.
+        if (!event.contentChanges?.length && target.version === event.document.version && target.fullText === event.document.getText()) continue;
         job.status = 'stale';
         if (job.kind === 'agent') { job.targets = []; job.prompt = ''; }
         job.error = 'The target document changed. Capture the code again.';

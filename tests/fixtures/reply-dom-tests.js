@@ -26,6 +26,11 @@
     const body=api.responseBody(api.responses()[0]);assert(body.classList.contains('presented-response-container'));const md=GeminiEditReplyFormat.toMarkdown(body);assert(md.includes('First paragraph')&&md.includes('| A | B |')&&md.includes('Final paragraph')&&!md.includes('Copy'));
   });
   test('a single message wrapper retains content after its markdown child',()=>{fixture('<model-response><message-content><div class="markdown">First paragraph</div><p>Last paragraph</p></message-content></model-response>');assert(api.responseText(api.responseBody(api.responses()[0])).includes('Last paragraph'));});
+  test('wide tables fall back to readable rows without dropping data', () => {
+    fixture('<model-response><message-content><table><tbody><tr>' + Array.from({length:31},(_,i)=>'<td>cell '+(i+1)+'</td>').join('') + '</tr><tr><td colspan="31">Last spanning cell</td><td>Tail</td></tr></tbody></table></message-content></model-response>');
+    const md=GeminiEditReplyFormat.toMarkdown(api.responseBody(api.responses()[0]));
+    assert(md.includes('cell 31') && md.includes('Last spanning cell') && md.includes('Tail'));
+  });
   test('streaming marker takes precedence over response controls',()=>{fixture('<model-response><div data-is-streaming="true">First part</div><button aria-label="Good response">Good</button></model-response>');assert(api.completion(api.responses()[0])==='streaming');});
   test('response-local footer is completion evidence; code Copy alone is not',()=>{fixture('<model-response><message-content><code-block><button aria-label="Copy response">Copy</button><pre>code</pre></code-block></message-content></model-response>');const r=api.responses()[0];assert(api.completion(r)==='unknown');r.insertAdjacentHTML('beforeend','<button aria-label="Good response">Good</button>');assert(api.completion(r)==='finished');});
   document.getElementById('test-results').textContent=JSON.stringify({results});

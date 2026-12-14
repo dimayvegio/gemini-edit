@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **v0.1.0:** Restore Gemini chats by saved conversation/account route, select a Google account for new chats, recover more answer sections, and use explicit Deep Research and Create image modes on supported layouts. [Upgrade guide](UPGRADE-0.1.0.md).
+
 > **v0.4.5:** Per-request model and thinking selection; fit-width tables, copyable HTTP links, auto-scroll and display options; concise current-chat/raw-Markdown contract; Clear messages resets the Gemini conversation binding. Update both extensions. [Upgrade guide](UPGRADE-0.4.5.md).
 
 > **Chrome v0.4.4:** Activate newly opened Gemini tabs, retry model verification once on the original foreground tab when background selection fails, and recognize localized Neon menu labels without relying solely on a fixed test ID. VS Code v0.4.3 remains compatible. [Upgrade guide](UPGRADE-0.4.4.md).
@@ -30,7 +32,7 @@ You can also ask directly in Gemini. The Chrome panel detects its latest code re
 
 Requires desktop VS Code 1.85+, Chrome 116+, and a Gemini account. Start with a local workspace. Node 20+ is needed only for repository scripts and packaging; VS Code supplies the extension runtime.
 
-Download the VS Code `.vsix` and Chrome `.zip` from the [latest GitHub release](https://github.com/moikdev/gemini-edit/releases/latest), or build them from source below.
+Build this checkout’s VS Code `.vsix` and Chrome `.zip` from source below.
 
 ### 1. VS Code
 
@@ -40,20 +42,20 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.4.5.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.0.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.4.5.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.1.0.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.
 6. Click **Open Gemini**, sign in normally, and choose that tab in the side panel. If Chrome asks for local network access, allow it so the extension can reach VS Code on your computer.
 
-Keep the side panel open during an edit. Its connection runs in the visible panel, so it does not depend on Chrome keeping a background service worker alive.
+After pairing, the Chrome side panel can close while the background bridge serves VS Code. Keep Chrome and VS Code running. The bridge needs a signed-in Gemini tab, which it may open or restore. Open the side panel for account settings and manual browser-only code imports.
 
 ### Refresh recovery (Chrome 0.1.1)
 
@@ -67,7 +69,7 @@ A sent request reconnects from its marker in the restored chat history. Refreshi
 
 1. Highlight one code selection in VS Code. With no selection, the edit inserts at the captured cursor.
 2. Press **Cmd+K** on macOS or **Ctrl+K** elsewhere, type an instruction, and press **Enter**.
-3. With the Chrome side panel open, Enter inserts the prompt into the selected Gemini tab and triggers Gemini’s **Send** button. If Gemini is already generating, the request waits until it finishes. Another draft is never overwritten or submitted.
+3. Enter inserts the prompt into the selected Gemini tab and triggers Gemini’s **Send** button. If Gemini is already generating, the request waits until it finishes. Another draft is never overwritten or submitted.
 4. **Insert prompt** remains a draft-only action. Use **Send in Gemini** or the website’s Send button when you deliberately want to submit a manually inserted draft.
 5. Continue with follow-up questions in the same chat if needed. Wait for Gemini to finish.
 6. Select the desired code block in the side panel and click **Review diff in VS Code**.

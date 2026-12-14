@@ -33,7 +33,7 @@ chrome.runtime.onInstalled.addListener(setup);
 chrome.runtime.onStartup.addListener(setup);
 chrome.alarms.onAlarm.addListener(alarm=>{if(alarm.name===ALARM)wake();});
 chrome.storage.onChanged.addListener((changes,area)=>{
-  if(area==='local'&&['connection','geminiTabId','modelPreference'].some(key=>key in changes)){bridge.settingsChanged();wake();}
+  if(area==='local'&&['connection','geminiTabId','modelPreference','geminiAccountRoute','geminiAccountEmail'].some(key=>key in changes)){bridge.settingsChanged();wake();}
 });
 chrome.tabs.onUpdated.addListener((id,change)=>{
   if(change.status==='loading'||change.url)bridge.invalidate(id);

@@ -76,3 +76,77 @@ test('create workspace file requires confirmation and never overwrites',async t=
   s.settings.confirm='Create file';await s.security.createFile();assert.equal(fs.readFileSync(newPath,'utf8'),'');fs.writeFileSync(newPath,'preserve');
   await assert.rejects(s.security.createFile(),/EEXIST/);assert.equal(fs.readFileSync(newPath,'utf8'),'preserve');
 });
+
+test('sending an older preview does not clear a new or replaced attachment',async t=>{
+  const s=setup(t), d=s.create('top.sv','A'), x=s.create('x.sv','B'), y=s.create('y.sv','C');
+  s.security.attach(x,null);
+  const job=s.capture(d);
+  await s.security.stageDraft(job);
+  x.text='updated';
+  s.security.attach(x,null);
+  s.security.attach(y,null);
+  await s.security.sendActiveDraft();
+  assert.equal(s.bridge.jobs.get(job.id).attachments[0].text,'B');
+  assert.deepEqual([...s.attachments.values()].map(a=>a.text),['updated','C']);
+});
+test('batch apply rechecks live proposal ownership after confirmation',async t=>{
+  const s=setup(t), d=s.create('a.sv','old'), job=s.capture(d);
+  job.status='review'; job.proposal={text:'new'}; s.bridge.add(job);
+  await s.security.reviewBatch([job]);
+  s.vscode.window.showWarningMessage=async()=>{s.bridge.jobs.delete(job.id);return 'Apply reviewed files';};
+  await assert.rejects(s.security.applyBatch(),/no longer available/);
+  assert.equal(s.settings.applyCalls,0);
+  assert.equal(d.text,'old');
+});
+test('closing an earlier file while a batch loads other files blocks the entire edit',async t=>{
+  const s=setup(t), a=s.create('a.sv','A'), b=s.create('b.sv','B');
+  const jobs=[s.capture(a),s.capture(b)];
+  for(const job of jobs){job.status='review';job.proposal={text:'new'};s.bridge.add(job);}
+  await s.security.reviewBatch(jobs);
+  const open=s.vscode.workspace.openTextDocument;
+  s.vscode.workspace.openTextDocument=async uri=>{if(uri.toString()===b.uri.toString())a.isClosed=true;return open(uri);};
+  s.settings.confirm='Apply reviewed files';
+  await assert.rejects(s.security.applyBatch(),/changed/);
+  assert.equal(s.settings.applyCalls,0);
+});
+
+test('chat Send revalidates all context files after the last asynchronous open',async t=>{
+  const {createChatPanel}=require('../extensions/vscode/src/chat-panel');
+  const s=setup(t), a=s.create('a.sv','A'), b=s.create('b.sv','B');
+  const errors=[];let receive,current;
+  s.settings.selection=[a.uri.toString(),b.uri.toString()];
+  s.vscode.ViewColumn={Beside:2};
+  s.vscode.window.createWebviewPanel=()=>({
+    webview:{postMessage:state=>{current=state;},onDidReceiveMessage:fn=>{receive=fn;}},
+    onDidDispose(){},onDidChangeViewState(){}
+  });
+  const chat=createChatPanel({
+    vscode:s.vscode,security:s.security,requireBridge:()=>s.bridge,captureTarget:d=>s.capture(d),
+    documentSnapshot:d=>({uri:d.uri.toString(),version:d.version,text:d.text}),
+    report:e=>errors.push(e.message)
+  });
+  async function call(message) {
+    receive({activeChat:current?.activeChat,...message});
+    for(let i=0;i<100;i++){
+      await new Promise(resolve=>setImmediate(resolve));
+      if(!current.busy)return;
+    }
+    throw Error('Panel busy');
+  }
+  chat.open();
+  await call({type:'ready'});await call({type:'files'});
+  await call({type:'prepare',kind:'agent',instruction:'Coordinate changes'});
+  assert.ok(current.draft);
+  const open=s.vscode.workspace.openTextDocument;
+  s.vscode.workspace.openTextDocument=async uri=>{
+    if(uri.toString()===b.uri.toString()){
+      await new Promise(resolve=>setImmediate(resolve));
+      a.text='newer A';a.version++;
+    }
+    return open(uri);
+  };
+  await call({type:'send',id:current.draft.id});
+  assert.equal(s.bridge.jobs.size,0);
+  assert.match(errors.at(-1),/document changed/);
+  assert.ok(current.draft);
+});

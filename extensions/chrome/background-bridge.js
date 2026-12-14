@@ -11,9 +11,31 @@
     const fetcher = deps.fetch || root.fetch.bind(root);
     const now = deps.now || Date.now;
     const isChat = job => job?.kind === 'chat' || job?.kind === 'agent';
-    const conversationUrl=value=>{try{const u=new URL(value);return u.origin==='https://gemini.google.com'&&!u.username&&!u.password&&/^\/(?:u\/\d+\/)?app\/[A-Za-z0-9_-]{1,128}\/?$/.test(u.pathname)?u.origin+u.pathname.replace(/\/$/,''):null;}catch{return null;}};
-    const freshUrl='https://gemini.google.com/app';
-    const freshRoute=value=>{const route=pageRoute(value);return /^https:\/\/gemini\.google\.com\/u\/\d+\/app(?:\/|$)/.test(route)?route.replace(/(\/app)(?:\/.*)?$/,'$1'):freshUrl;};
+    const origin = 'https://gemini.google.com';
+    // /app is the unqualified default. It is not proof of account /u/0.
+    function chatRoute(value) {
+      try {
+        const u = new URL(value);
+        const match = /^\/(?:u\/(\d+)\/)?app(?:\/([A-Za-z0-9_-]{1,128}))?\/?$/.exec(u.pathname);
+        if (u.origin !== origin || u.username || u.password || !match ||
+            u.searchParams.getAll('authuser').some(id => id !== match[1])) return null;
+        const fresh = origin + (match[1] === undefined ? '' : '/u/' + match[1]) + '/app';
+        return {fresh, url: match[2] ? fresh + '/' + match[2] : fresh};
+      } catch { return null; }
+    }
+    const conversationUrl = value => {
+      const route = chatRoute(value);
+      return route && route.url !== route.fresh ? route.url : null;
+    };
+    const freshRoute = (c, tab) => c.account !== null ? origin + c.account + '/app' :
+      chatRoute(tab?.url || tab?.pendingUrl)?.fresh || origin + '/app';
+    const managedStorage = browser.storage.session || browser.storage.local;
+    const sentOrUncertain = job => ['attempted','sent','uncertain'].includes(job.send?.state);
+    async function optionalTab(id) {
+      if (!Number.isInteger(id)) return null;
+      try { return await pages.getTab(id); }
+      catch (e) { if (/no tab|invalid tab id/i.test(e.message)) return null; throw e; }
+    }
     const deliveryRoute=job=>job.sessionUrl||pageRoute(job.delivery?.url);
     const freshReloaded=new Set();
     const maxSendAttempts=3;
@@ -24,13 +46,16 @@
     let lastConfig = '', lastError = '', retryBlocked = false;
     const serialize = fn => { const result = tail.then(fn, fn); tail = result.catch(() => {}); return result; };
     async function config() {
-      const stored = await browser.storage.local.get(['connection','geminiTabId','modelPreference']);
+      const stored = await browser.storage.local.get(['connection','geminiTabId','modelPreference','geminiAccountRoute','geminiAccountEmail']);
       const c = stored.connection;
       if (c?.protocol !== 2 || !Number.isInteger(c.port) || c.port < 1024 || c.port > 65535 || !/^[A-Za-z0-9_-]{43}$/.test(c.token || '')) return null;
-      return {connection:c, tabId:Number.isInteger(stored.geminiTabId)?stored.geminiTabId:null, model:stored.modelPreference==='current'?'current':'neon-high'};
+      const account = stored.geminiAccountRoute ?? null;
+      if (account !== null && (typeof account !== 'string' || !/^\/u\/\d+$/.test(account))) throw failure('Choose a valid Gemini account in Chrome settings.');
+      const accountEmail = account !== null && typeof stored.geminiAccountEmail==='string' ? stored.geminiAccountEmail.trim().toLowerCase() : '';
+      return {connection:c, account, accountEmail, tabId:Number.isInteger(stored.geminiTabId)?stored.geminiTabId:null, model:stored.modelPreference==='current'?'current':'neon-high'};
     }
     const key = c => c.connection.port + ':' + c.connection.token;
-    const signature = c => `${key(c)}:${c.tabId}:${c.model}`;
+    const signature = c => `${key(c)}:${c.tabId}:${c.model}:${c.account}:${c.accountEmail}`;
     async function guard(c) {
       const current = await config();
       if (!current || signature(current)!==signature(c)) throw failure('Connection or Gemini settings changed. Check the original request before retrying.','CONFIG_CHANGED');
@@ -63,28 +88,34 @@
     async function managedTarget(c,job) {
       if(job.sessionUrl&&conversationUrl(job.sessionUrl)!==job.sessionUrl)throw failure('Invalid Gemini conversation URL.');
       // The extension owns one managed tab; never navigate a user's existing tab.
-      const storage=browser.storage.session||browser.storage.local;
-      const saved=await storage.get(['managedGeminiTabId']);
-      let tab;
-      if(Number.isInteger(saved.managedGeminiTabId))try{tab=await pages.getTab(saved.managedGeminiTabId);}catch(error){if(!/no tab|invalid tab id/i.test(error.message))throw error;}
-      const wanted=job.sessionUrl||freshRoute(tab?.url||tab?.pendingUrl);
+      const saved = await managedStorage.get(['managedGeminiTabId','managedNavigation']);
+      let tab = await optionalTab(saved.managedGeminiTabId);
+      const navigating = saved.managedNavigation?.jobId===job.id && !(job.retryRequested && !job.progress);
+      const retained = navigating && c.account===null && chatRoute(saved.managedNavigation.wanted)?.fresh;
+      const wanted = job.sessionUrl || retained || freshRoute(c,tab);
+      const navigation = {jobId: job.id, wanted};
       if(!tab){
         if(job.status==='delivered')throw failure('Original delivery tab is unavailable. Cancel this request before starting another.');
+        if(navigating)throw failure('The managed tab closed while opening. Retry the unsent request to reopen it.');
         await guard(c);tab=await browser.tabs.create({url:wanted,active:true});
-        await storage.set({managedGeminiTabId:tab.id});
+        await managedStorage.set({managedGeminiTabId:tab.id, managedNavigation:navigation});
         throw failure('Opening the managed Gemini tab…','PAGE_LOADING');
       }
       if(job.status==='delivered'&&job.delivery?.tabId!==tab.id)throw failure('Original delivery tab is unavailable. Cancel this request.');
-      if(tab.discarded){await guard(c);await browser.tabs.reload(tab.id);throw failure('Restoring the sleeping Gemini tab…','PAGE_LOADING');}
-      if(tab.status==='loading')throw failure('Waiting for the managed Gemini tab to load.','PAGE_LOADING');
+      if(tab.status==='loading'||tab.pendingUrl)throw failure('Waiting for the managed Gemini tab to load.','PAGE_LOADING');
       if(!protocol.isGeminiUrl(tab.url))throw failure('The managed Gemini tab needs sign-in or was navigated away. Open that tab and return to Gemini.','PAGE_NOT_READY');
+      if(tab.discarded){await guard(c);await browser.tabs.reload(tab.id);throw failure('Restoring the sleeping Gemini tab…','PAGE_LOADING');}
       if(tab.autoDiscardable===true){try{await browser.tabs.update(tab.id,{autoDiscardable:false});}catch{}}
-      if(pageRoute(tab.url)!==wanted){
+      if(chatRoute(tab.url)?.url!==wanted){
         if(job.status==='delivered')throw failure('Gemini moved to another conversation; do not resend this delivery.');
+        if(navigating && saved.managedNavigation.wanted===wanted) {
+          throw failure('Gemini redirected away from the selected account or chat. Check the account and chat, then retry the unsent request.');
+        }
         const current=await pages.request(tab.id,'ping');
         if(current.busy)throw failure('Waiting for the previous Gemini generation to finish.','GEMINI_BUSY');
         if(current.hasDraft)throw failure('The managed Gemini tab contains an unsent draft. Clear it manually before switching chats.');
         await guard(c);await browser.tabs.update(tab.id,{url:wanted});
+        await managedStorage.set({managedNavigation:navigation});
         throw failure('Opening the selected Gemini conversation…','PAGE_LOADING');
       }
       return tab;
@@ -129,38 +160,69 @@
         await verify();
       }
     }
+    function sessionExpectation(c,job,url) {
+      if (!job.sessionId) return {};
+      const expectedUrl = job.sessionUrl || pageRoute(url);
+      const checkEmail = c.accountEmail && chatRoute(expectedUrl)?.fresh===freshRoute(c);
+      return {expectedUrl, freshChat:!job.sessionUrl, toolPreference:job.requestedTool||'chat',
+        ...(checkEmail ? {expectedAccountEmail:c.accountEmail} : {})};
+    }
+    function verifyAccount(expected,ready) {
+      if (expected.expectedAccountEmail && String(ready.accountEmail || '').trim().toLowerCase()!==expected.expectedAccountEmail) {
+        throw failure('Cannot verify the selected Google account. Check the account shown in Gemini and select it again in Chrome settings.','ACCOUNT_CHANGED');
+      }
+    }
+    async function ensureTool(c,job,tabId,url) {
+      if(!job.sessionId)return;
+      await guard(c);
+      const {toolPreference:preference,...expected}=sessionExpectation(c,job,url);
+      if (expected.expectedAccountEmail) verifyAccount(expected,await pages.request(tabId,'ping'));
+      const result=await pages.request(tabId,'ensureTool',{preference,...expected});
+      if(!result.verified || result.tool!==preference)throw failure('Cannot verify the selected Gemini tool. Check the original chat and retry.','TOOL_NOT_READY');
+      const current=await pages.getTab(tabId);
+      if(current.status!=='complete' || current.pendingUrl || chatRoute(current.url)?.url!==expected.expectedUrl)throw failure('Gemini changed accounts or chats while selecting the tool. Check the intended chat and retry.');
+    }
     async function insert(c,job) {
       if(!['pending','delivered'].includes(job.status)||job.send&&job.send.state!=='not-sent')throw failure('This request was already sent or its result is uncertain.');
       const tab=await target(c,job);
       if(job.status==='delivered'&&job.delivery?.tabId!==tab.id)throw failure('Select the original delivery tab or cancel and create a new request.');
+      const targetUrl=tab.url;
       const ready=await pages.request(tab.id,'ping',{requestId:job.id});
+      verifyAccount(sessionExpectation(c,job,targetUrl),ready);
+      if(job.sessionId && chatRoute(ready.url)?.url!==(job.sessionUrl || freshRoute(c,tab)))throw failure('Gemini changed accounts or chats while loading. Check the intended chat and retry.');
+      if(job.sessionId && job.sessionUrl && !ready.hasConversation)throw failure('Waiting for Gemini to load the selected chat history. Check that the chat still exists in this account.','PAGE_NOT_READY');
+      if(job.sessionId && job.status==='pending' && ready.hasDraft)throw failure('The managed Gemini tab contains an unsent draft. Clear it manually before sending.');
       if(!ready.composerFound)throw failure('Gemini needs sign-in or its composer is not loaded.','PAGE_NOT_READY');
       if(ready.busy)throw failure('Gemini is still generating.','GEMINI_BUSY');
       if(job.sessionId&&!job.sessionUrl&&ready.hasConversation){
         if(!ready.hasDraft&&!freshReloaded.has(job.id)){freshReloaded.add(job.id);await guard(c);await browser.tabs.reload(tab.id);throw failure('Refreshing a fresh Gemini chat…','PAGE_LOADING');}
         throw failure('New chat still has existing turns. Use a fresh Gemini chat before sending.');
       }
-      await ensure(c,tab.id,job);await guard(c);
-      const r=await api(c,`/v1/jobs/${job.id}/delivery`,{tabId:tab.id,url:tab.url,requestedModel:job.requestedModel||null});
+      await ensure(c,tab.id,job);await ensureTool(c,job,tab.id,targetUrl);await guard(c);
+      const r=await api(c,`/v1/jobs/${job.id}/delivery`,{tabId:tab.id,url:targetUrl,requestedModel:job.requestedModel||null,requestedTool:job.requestedTool||'chat'});
       job.delivery=r.delivery;job.status='delivered';
-      await guard(c);await pages.request(tab.id,'prepare',{requestId:job.id,prompt:job.prompt,...(job.sessionId?{expectedUrl:job.sessionUrl||pageRoute(tab.url),freshChat:!job.sessionUrl}:{})});
+      await guard(c);await pages.request(tab.id,'prepare',{requestId:job.id,prompt:job.prompt,...sessionExpectation(c,job,targetUrl)});
       await progress(c,job,'prepared','Prompt inserted in the original Gemini tab.');
     }
     async function send(c,job,prepared=false) {
       if(job.status==='pending'){await insert(c,job);prepared=true;}
+      if(sentOrUncertain(job))throw failure('Send was already attempted. Check the original Gemini response.');
       if(job.status!=='delivered'||!job.delivery)throw failure('Request no longer has an active delivery.');
       // Recheck before an explicit Send; the automatically prepared turn was
       // just verified. The server claim, not this worker, grants permission.
+      if(job.sessionId && (await managedStorage.get(['managedGeminiTabId'])).managedGeminiTabId!==job.delivery.tabId)throw failure('The original delivery tab is no longer managed. Check Gemini before retrying.');
+      if(job.sessionId && !job.sessionUrl && c.account!==null && deliveryRoute(job)!==freshRoute(c))throw failure('The selected Gemini account changed. Cancel the original draft or switch back before sending.');
       if(!prepared)await ensure(c,job.delivery.tabId,job);
+      await ensureTool(c,job,job.delivery.tabId,job.delivery.url);
       await guard(c);
       const base={deliveryId:job.delivery.id,tabId:job.delivery.tabId};
-      const claim=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'claim',requestedModel:job.requestedModel||null});
+      const claim=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'claim',requestedModel:job.requestedModel||null,requestedTool:job.requestedTool||'chat'});
       job.send=claim.send;
       try {
         await guard(c);
-        await pages.request(base.tabId,'submit',{requestId:job.id,prompt:job.prompt,...(job.sessionId?{expectedUrl:deliveryRoute(job),freshChat:!job.sessionUrl}:{})});
+        await pages.request(base.tabId,'submit',{requestId:job.id,prompt:job.prompt,...sessionExpectation(c,job,job.delivery.url)});
       }catch(e){
-        const notSent=['DRAFT_CHANGED','SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','CONFIG_CHANGED','SESSION_CHANGED'].includes(e.code);
+        const notSent=['DRAFT_CHANGED','SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','CONFIG_CHANGED','SESSION_CHANGED','ACCOUNT_CHANGED','TOOL_NOT_READY'].includes(e.code);
         job.send={...claim.send,state:notSent?'not-sent':'uncertain',error:e.message,reason:notSent?e.code:null};
         try{const r=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'failed',claimId:claim.claimId,notSent,reason:notSent?e.code:null,error:String(e.message).slice(0,400)});job.send=r.send;}catch{job.send={state:'uncertain'};}
         throw e;
@@ -173,7 +235,7 @@
       if(!job.sendRequested || (job.send && job.send.state!=='not-sent'))return false;
       const ready=await pages.request(job.delivery.tabId,'ping',{requestId:job.id,prompt:job.prompt});
       if(ready.posted||ready.busy||!ready.composerFound)return false;
-      if(pageRoute(ready.url)!==deliveryRoute(job)||(job.sessionId&&!job.sessionUrl&&ready.hasConversation)){await progress(c,job,'blocked','Original unsent chat is not open. Open its Gemini conversation or cancel; no prompt was resent.');return true;}
+      if((job.sessionId?chatRoute(ready.url)?.url:pageRoute(ready.url))!==deliveryRoute(job)||(job.sessionId&&!job.sessionUrl&&ready.hasConversation)){await progress(c,job,'blocked','Original unsent chat is not open. Open its Gemini conversation or cancel; no prompt was resent.');return true;}
       const retry=job.retryRequested===true;
       const automatic=canAutoRetry(job)&&job.progress?.phase!=='blocked';
       if(job.progress?.phase==='blocked'&&!retry)return true;
@@ -185,26 +247,83 @@
       if(retry&&ready.composerFound&&!ready.hasDraft){await insert(c,job);await send(c,job,true);return true;}
       await progress(c,job,'blocked','Unsent request was interrupted. Retry it explicitly or cancel it; no duplicate Send was attempted.');return true;
     }
-    async function collect(c,job) {
+    async function readTarget(c,job,manual) {
+      const d=job.delivery;
+      const saved=await managedStorage.get(['managedGeminiTabId','managedRecovery']);
+      const known=job.sessionUrl || d.observedUrl;
+      const recovery=saved.managedRecovery?.deliveryId===d.id ? saved.managedRecovery : null;
+      const id=d.readTabId!==undefined && d.readTabId!==d.tabId ? d.readTabId : recovery?.tabId ?? d.tabId;
+      let tab=await optionalTab(id);
+      if(!tab && (!cache.supportsReconnect || !sentOrUncertain(job))) {
+        throw failure('Original delivery tab closed. Check Gemini and cancel this request before retrying. No prompt was resent.');
+      }
+      // If a new chat closed before its first URL was observed, only an
+      // explicit Refresh of a selected Gemini tab may supply that route.
+      if(!tab && manual)tab=await optionalTab(c.tabId);
+      if(!tab) {
+        if(!known || recovery || id!==d.tabId)throw failure('Open the original chat from Gemini history, select that tab in Chrome settings and click Refresh. No prompt was resent.');
+        if(conversationUrl(known)!==known || chatRoute(known).fresh!==chatRoute(d.url)?.fresh)throw failure('Cannot verify the original Gemini account and conversation.');
+        await guard(c);
+        const opened=await browser.tabs.create({url:known,active:false});
+        await managedStorage.set({managedGeminiTabId:opened.id, managedRecovery:{deliveryId:d.id,tabId:opened.id}});
+        throw failure('Reopening the original conversation to read its answer. No prompt was resent.','PAGE_LOADING');
+      }
+      if(tab.status==='loading'||tab.pendingUrl)throw failure('Waiting for the original Gemini chat to load.','PAGE_LOADING');
+      const route=chatRoute(tab.url);
+      if(!route || route.fresh!==chatRoute(d.url)?.fresh || (known && route.url!==known) ||
+          (tab.id!==d.tabId && route.url===route.fresh))throw failure('Return to the original Gemini account and conversation. No prompt was resent.');
+      if(tab.discarded) {
+        if(tab.id!==saved.managedGeminiTabId)throw failure('Open the selected Gemini tab to restore it.');
+        await guard(c);await browser.tabs.reload(tab.id);
+        throw failure('Restoring the original sleeping Gemini tab…','PAGE_LOADING');
+      }
+      const expected=sessionExpectation(c,job,tab.url);
+      if(expected.expectedAccountEmail)verifyAccount(expected,await pages.request(tab.id,'ping'));
+      return tab.id;
+    }
+    async function collect(c,job,manual=false) {
       if(!job.delivery)return;
       const delivery=job.delivery;
-      let r;
+      let r, tabId=delivery.tabId;
       try{
-        if(job.sessionId){const tab=await pages.getTab(delivery.tabId);if(tab.discarded){await guard(c);await browser.tabs.reload(delivery.tabId);observation=null;await progress(c,job,'waiting','Restoring the original sleeping Gemini tab…');return;}}
-        r=await pages.request(delivery.tabId,'exactReply',{requestId:job.id});
+        if(job.sessionId)tabId=await readTarget(c,job,manual);
+        r=await pages.request(tabId,'exactReply',{requestId:job.id});
+        if(job.sessionId && r.exact && r.anchorId===job.id) {
+          const url=conversationUrl(r.url), known=job.sessionUrl || delivery.observedUrl;
+          if(!url || chatRoute(url).fresh!==chatRoute(delivery.url)?.fresh || (known && url!==known))throw failure('Waiting for the exact Gemini account and conversation URL.');
+          // Record the route as soon as the unique user turn appears, even
+          // while Gemini is still streaming. No prompt or reply is stored.
+          if(cache.supportsReconnect && sentOrUncertain(job) && (!known || tabId!==(delivery.readTabId ?? delivery.tabId))) {
+            await guard(c);
+            const bound=await api(c,'/v1/jobs/'+job.id+'/reconnect',{deliveryId:delivery.id,originalTabId:delivery.tabId,tabId,url,anchorId:r.anchorId});
+            job.delivery=bound.delivery;
+          }
+        }
       }
       catch(e){observation=null;await progress(c,job,'waiting','Read response: '+e.message);return;}
       if(!r.found||r.busy||r.completion==='streaming'||!r.exact||r.anchorId!==job.id||!r.responseKey||!protocol.isGeminiUrl(r.url)){
         observation=null;
-        if(!r.busy&&r.completion!=='streaming'){try{if(await recoverUnsent(c,job))return;}catch(e){await progress(c,job,canAutoRetry(job)&&['SEND_NOT_READY','SEND_BLOCKED'].includes(e.code)?'waiting':'blocked',e.message);return;}}
+        if(tabId===delivery.tabId&&!r.busy&&r.completion!=='streaming'){try{if(await recoverUnsent(c,job))return;}catch(e){await progress(c,job,canAutoRetry(job)&&['SEND_NOT_READY','SEND_BLOCKED'].includes(e.code)?'waiting':'blocked',e.message);return;}}
         await progress(c,job,'waiting',(r.busy||r.completion==='streaming')?'Gemini is thinking…':r.message||'Waiting for the original response.');return;
       }
-      if(job.sessionId&&(!conversationUrl(r.url)||job.sessionUrl&&conversationUrl(r.url)!==job.sessionUrl)){observation=null;await progress(c,job,'waiting','Waiting for the exact Gemini conversation URL.');return;}
+      // Text describing an image or a research plan is not the requested
+      // deliverable. Never press Start/Continue on Gemini on the user's behalf.
+      if(job.kind==='chat' && job.sessionId && ['image','deep-research'].includes(job.requestedTool)) {
+        const image=job.requestedTool==='image';
+        if(image ? r.imageReady!==true : r.researchReady!==true) {
+          observation=null;
+          await progress(c,job,'waiting',image
+            ? 'Waiting for a generated image. Open this chat in Gemini to check it, or cancel to free the queue.'
+            : 'Waiting for a final research report. Open this chat in Gemini to review the plan and start it yourself, or cancel to free the queue.');
+          return;
+        }
+        if(!r.textOversized&&!r.text?.trim())r={...r,text:'['+(image?'View or download the image in Gemini':'View the research report in Gemini')+']('+conversationUrl(r.url)+')'};
+      }
       if(!r.textOversized&&!r.text?.trim()&&!r.blocks?.length){observation=null;await progress(c,job,'waiting','Waiting for readable answer content.');return;}
       let format='invalid',text='';
       if(job.kind==='chat'&&!r.textOversized&&typeof r.text==='string'&&r.text.trim()){format='text';text=r.text;}
       else if(job.kind!=='chat'&&r.blocks?.length===1&&!r.blocks[0].oversized&&typeof r.blocks[0].text==='string'){format='json';text=r.blocks[0].text;}
-      const payload={requestId:job.id,deliveryId:delivery.id,tabId:delivery.tabId,url:r.url,responseKey:r.responseKey,format,text};
+      const payload={requestId:job.id,deliveryId:delivery.id,tabId,url:r.url,responseKey:r.responseKey,format,text};
       const serialized=JSON.stringify(payload);
       const completion=r.completion==='finished'?'finished':'unknown';
       // Gemini can pause between paragraphs or mount a trailing widget later.
@@ -221,7 +340,7 @@
     async function execute(c,op,id) {
       const s=await state(c,true);
       const job=s.jobs.find(j=>j.id===id);
-      if(op==='refresh'){const pending=job?.status==='delivered'?job:s.jobs.find(j=>j.status==='delivered');if(pending)await collect(c,pending);return {ok:true};}
+      if(op==='refresh'){const pending=job?.status==='delivered'?job:s.jobs.find(j=>j.status==='delivered');if(pending)await collect(c,pending,true);return {ok:true};}
       if(!job)throw failure('Request no longer exists.');
       try{if(op==='insert')await insert(c,job);else if(op==='send')await send(c,job);else throw failure('Unknown background action.');return {ok:true};}
       catch(e){await progress(c,job,job.status==='pending'?'blocked':'waiting',e.message);throw e;}

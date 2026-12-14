@@ -235,3 +235,15 @@ test('Send claims reject stale requests, wrong tabs, and obsolete deliveries', a
   item.status = 'stale';
   assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', tabId: 43, deliveryId: current.id })).status, 409);
 });
+
+test('a late preview error never rolls back an already handled review', async (t) => {
+  const { bridge, request } = await setup(t, { onResponse: async item => {
+    item.status = 'rejected';
+    throw new Error('Diff closed.');
+  } });
+  const item = bridge.add(job());
+  const delivery = await deliver(request, item);
+  const response = await request('/v1/jobs/'+item.id+'/response', { deliveryId: delivery.id, tabId: 42, url: delivery.url, text: 'new' });
+  assert.equal(response.status, 409);
+  assert.equal(item.status, 'rejected');
+});

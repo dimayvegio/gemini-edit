@@ -91,6 +91,8 @@ async function run() {
     const end = document.positionAt(document.getText().length);
     editor.selection = new vscode.Selection(end, end);
     const insertId = await captureAndSend('Add a comment.');
+    await document.save();
+    assert.equal(api.getStatus().jobs.find(job => job.id === insertId).status, 'pending', 'Saving identical editor contents must not cancel the request.');
     await stage(insertId, '// inserted\n');
     await vscode.commands.executeCommand('geminiEdit.accept');
     assert.equal(document.getText(), '// newer work\n' + original + '// inserted\n');

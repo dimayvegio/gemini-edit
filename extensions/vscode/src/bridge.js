@@ -11,6 +11,18 @@ const {route:sessionRoute}=require('./sessions');
 const MAX_BODY = 1024 * 1024;
 const ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 
+// A bare /app route means the default account, not necessarily /u/0.
+// Do not silently drop a conflicting account override when normalizing URLs.
+function routeAccount(value) {
+  try {
+    const u = new URL(value);
+    const match = /^\/(?:u\/(\d+)\/)?app(?:\/[A-Za-z0-9_-]{1,128})?\/?$/.exec(u.pathname);
+    if (u.origin !== 'https://gemini.google.com' || u.username || u.password || !match ||
+        u.searchParams.getAll('authuser').some(id => id !== match[1])) return null;
+    return match[1] ?? 'default';
+  } catch { return null; }
+}
+
 class Bridge extends EventEmitter {
   constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null }) {
     super();
@@ -69,6 +81,19 @@ class Bridge extends EventEmitter {
     this.emit('change');
   }
 
+  reserveSnapshots(count, completingId = null) {
+    // A completed agent turn is still the only route to its pending diffs
+    // in Chat. Keep the parent while any child can be reviewed or applied.
+    const keep = new Set([completingId]);
+    for (const job of this.jobs.values()) {
+      if (job.agentParentId && !TERMINAL.has(job.status)) keep.add(job.agentParentId);
+    }
+    for (const [id, item] of this.jobs) {
+      if (this.jobs.size + count <= 20) break;
+      if (!keep.has(id) && TERMINAL.has(item.status)) this.jobs.delete(id);
+    }
+  }
+
   add(job) {
     if(isConversation(job)&&job.sessionId){
       const bound=this.sessionRoutes.get(job.sessionId);
@@ -77,11 +102,7 @@ class Bridge extends EventEmitter {
       if(job.sessionUrl)this.sessionRoutes.set(job.sessionId,job.sessionUrl);
     }
     if ([...this.jobs.values()].filter((item) => !TERMINAL.has(item.status)).length >= 10) throw new Error('Finish or cancel an existing request first (maximum 10).');
-    // Retain at most 20 snapshots, discarding completed requests first.
-    for (const [id, item] of this.jobs) {
-      if (this.jobs.size < 20) break;
-      if (TERMINAL.has(item.status)) this.jobs.delete(id);
-    }
+    this.reserveSnapshots(1);
     this.jobs.set(job.id, job);
     this.changed(job);
     return job;
@@ -144,7 +165,7 @@ class Bridge extends EventEmitter {
       }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
         if(url.searchParams.get('client')==='background')this.lastBackgroundSeen=Date.now();
-        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true };
+        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });
       }
@@ -182,12 +203,12 @@ class Bridge extends EventEmitter {
           job.status = 'review';
           this.changed(job);
           try { await this.onResponse(job); }
-          catch (error) { job.status = 'stale'; job.error = error.message; this.changed(job); return reply(409, { error: error.message }); }
+          catch (error) { if (job.status === 'review') { job.status = 'stale'; job.error = error.message; this.changed(job); } return reply(409, { error: error.message }); }
           return reply(200, { job: publicJob(job) });
         } catch (error) { return reply(409, { error: error.message }); }
         finally { this.importing = false; }
       }
-      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress)$/.exec(req.url);
+      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress|reconnect)$/.exec(req.url);
       if (req.method !== 'POST' || !match) return reply(404, { error: 'Unknown route.' });
       const job = this.jobs.get(match[1]);
       if (!job) return reply(404, { error: 'Request no longer exists.' });
@@ -200,16 +221,39 @@ class Bridge extends EventEmitter {
         if (job.progress?.phase !== body.phase || job.progress?.text !== body.text || (body.phase==='blocked'&&job.retryRequested)) { job.progress={phase:body.phase,text:body.text};if(body.phase==='blocked')job.retryRequested=false;this.changed(job); }
         return reply(200,{ok:true});
       }
+      if (match[2] === 'reconnect') {
+        // This only records where the exact posted marker was observed. It
+        // must never replace the delivery, grant a Send claim or reset one.
+        const d = job.delivery;
+        if (!isConversation(job) || !job.sessionId || !d || job.status !== 'delivered' || job.completing ||
+            !['sent','attempted','uncertain'].includes(job.send?.state) || body.deliveryId !== d.id ||
+            body.originalTabId !== d.tabId || body.anchorId !== job.id || !Number.isInteger(body.tabId) || body.tabId < 0) {
+          return reply(409, { error: 'Cannot reconnect this conversation delivery.' });
+        }
+        const url = sessionRoute(body.url);
+        const bound = job.sessionUrl || d.observedUrl;
+        if (!url || url !== body.url || (bound && bound !== url) || routeAccount(d.url)!==routeAccount(url) ||
+            [...this.sessionRoutes].some(([id,other]) => id !== job.sessionId && other === url)) {
+          return reply(409, {error:'Gemini conversation or account does not match this delivery.'});
+        }
+        if (d.observedUrl !== url || d.readTabId !== body.tabId) {
+          d.observedUrl = url;
+          d.readTabId = body.tabId;
+          this.changed(job);
+        }
+        return reply(200, {delivery:d});
+      }
       if (match[2] === 'complete') {
         if (!this.onConversation || !isConversation(job)) return reply(409, { error: 'Not a conversation request.' });
-        if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId || body.requestId !== job.id) return reply(409, { error: 'Response does not match the exact conversation delivery.' });
+        if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== (job.delivery.readTabId ?? job.delivery.tabId) || body.requestId !== job.id) return reply(409, { error: 'Response does not match the exact conversation delivery.' });
         if (['completed', 'failed'].includes(job.status)) return reply(200, { status: job.status });
         if (job.status !== 'delivered' || job.completing) return reply(409, { error: 'Conversation is not ready to complete.' });
         if (!['text', 'json', 'invalid'].includes(body.format) || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Invalid conversation response.' });
         try { boundedText(body.text, 'Conversation reply'); boundedText(body.responseKey, 'Response identity', 512); if (!body.responseKey) throw new Error('Missing response identity.'); }
         catch (error) { return reply(400, { error: error.message }); }
         const conversationUrl = job.sessionId ? sessionRoute(body.url) : null;
-        if(job.sessionId && (!conversationUrl || job.sessionUrl && conversationUrl!==job.sessionUrl))return reply(409,{error:'Response does not match the selected chat session URL.'});
+        const boundUrl = job.sessionUrl || job.delivery.observedUrl;
+        if(job.sessionId && (!conversationUrl || routeAccount(job.delivery.url)!==routeAccount(body.url) || boundUrl && conversationUrl!==boundUrl))return reply(409,{error:'Response does not match the selected chat session URL.'});
         if(conversationUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===conversationUrl)){job.status='failed';job.error='Gemini returned a conversation already bound to a different local chat. Start a new chat.';job.prompt='';job.targets=[];this.changed(job);return reply(200,{status:job.status});}
         const delivery = job.delivery;
         const valid = () => this.auth.token === signing.token && this.jobs.get(job.id) === job && job.status === 'delivered' && job.delivery === delivery;
@@ -223,10 +267,7 @@ class Bridge extends EventEmitter {
           // Commit the result and all children together, only after validation.
           if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
           job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
-          for (const [id, item] of this.jobs) {
-            if (this.jobs.size + children.length <= 20) break;
-            if (id !== job.id && TERMINAL.has(item.status)) this.jobs.delete(id);
-          }
+          this.reserveSnapshots(children.length, job.id);
           for (const child of children) this.jobs.set(child.id, child);
           this.changed(job);
           return reply(200, { status: job.status });
@@ -237,6 +278,10 @@ class Bridge extends EventEmitter {
           this.changed(job);
           return reply(200, { status: job.status });
         } finally { job.completing = false; }
+      }
+      if ((match[2] === 'delivery' || (match[2] === 'send' && body.action === 'claim')) &&
+          job.requestedTool && job.requestedTool !== 'chat' && body.requestedTool !== job.requestedTool) {
+        return reply(409, {error:'Tool preference not verified. Update both Gemini Edit extensions.'});
       }
       if (match[2] === 'send') {
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Send does not match the current Gemini delivery.' });
@@ -256,7 +301,7 @@ class Bridge extends EventEmitter {
           catch (error) { return reply(400, { error: error.message }); }
           job.send.state = body.notSent === true ? 'not-sent' : 'uncertain';
           job.send.error = body.error || 'Check Gemini before trying again.';
-          job.send.reason = body.notSent === true && ['SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','DRAFT_CHANGED','CONFIG_CHANGED','SESSION_CHANGED'].includes(body.reason) ? body.reason : null;
+          job.send.reason = body.notSent === true && ['SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','DRAFT_CHANGED','CONFIG_CHANGED','SESSION_CHANGED','ACCOUNT_CHANGED','TOOL_NOT_READY'].includes(body.reason) ? body.reason : null;
         } else return reply(400, { error: 'Unknown Send action.' });
         this.changed(job);
         return reply(200, { send: publicJob(job).send });
@@ -266,6 +311,10 @@ class Bridge extends EventEmitter {
         if (!['pending', 'delivered'].includes(job.status)) return reply(409, { error: 'This request is no longer waiting for Gemini.' });
         if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'This request was already sent or its Send result is uncertain. Check Gemini before creating another request.' });
         if (!Number.isInteger(body.tabId) || body.tabId < 0 || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Expected a Gemini tab.' });
+        if (isConversation(job) && job.sessionId && (!routeAccount(body.url) ||
+            (job.sessionUrl ? sessionRoute(body.url) !== job.sessionUrl : sessionRoute(body.url)))) {
+          return reply(409, {error:'Delivery does not match the selected Gemini conversation.'});
+        }
         job.delivery = { id: randomUUID(), tabId: body.tabId, url: body.url };
         job.progress = null;
         job.status = 'delivered';
@@ -283,9 +332,7 @@ class Bridge extends EventEmitter {
       // A response only stages a proposal. The browser has no apply-edit endpoint.
       try { await this.onResponse(job); }
       catch (error) {
-        job.status = 'stale';
-        job.error = error.message;
-        this.changed(job);
+        if (job.status === 'review') { job.status = 'stale'; job.error = error.message; this.changed(job); }
         return reply(409, { error: error.message });
       }
       return reply(200, { status: job.status });

@@ -1,7 +1,7 @@
 'use strict';
 
 globalThis.panelFixture = {
-  prepared: [], submitted: 0, proposals: [],
+  prepared: [], submitted: 0, proposals: [], accountTabs: [], accountPreference: null,
   queryFailures: globalThis.panelFixtureOptions?.queryFailures || 0,
   queries: 0, injections: 0, deliveries: 0,
   tabStatus: 'complete', receiverPresent: true, composerReady: true,
@@ -21,18 +21,24 @@ function fixtureEvent() {
 }
 globalThis.chrome = {
   storage: { local: {
-    async get() { return { connection: panelFixture.connection, geminiTabId: 7, autoInsert: false, modelPreference: 'current' }; },
-    async set() {}, async remove() {}
+    async get() { return { connection: panelFixture.connection, geminiTabId: 7, autoInsert: false, modelPreference: 'current', geminiAccountRoute: panelFixture.accountPreference }; },
+    async set(values) { if('geminiAccountRoute' in values) panelFixture.accountPreference=values.geminiAccountRoute; }, async remove() {}
   } },
   tabs: {
     onUpdated: fixtureEvent(), onRemoved: fixtureEvent(),
     async query() {
       panelFixture.queries++;
       if (panelFixture.queryFailures > 0) { panelFixture.queryFailures--; throw new Error('Tab unavailable during reload'); }
+      if(panelFixture.accountTabs.length) return panelFixture.accountTabs;
       return panelFixture.hideSelected ? [{ id: 8, title: 'Another Gemini chat', url: 'https://gemini.google.com/app/other', status: 'complete' }] : [{ id: 7, windowId: 1, title: 'Gemini fixture', url: 'https://gemini.google.com/app/fixture', status: panelFixture.tabStatus }];
     },
-    async get(id) { if (id !== 7) throw new Error('No tab with id: ' + id); return { id, title: 'Gemini fixture', windowId: 1, status: panelFixture.tabStatus, ...(panelFixture.hideSelected ? {} : { url: 'https://gemini.google.com/app/fixture' }) }; },
+    async get(id) { const account=panelFixture.accountTabs.find(t=>t.id===id);if(account)return account; if (id !== 7) throw new Error('No tab with id: ' + id); return { id, title: 'Gemini fixture', windowId: 1, status: panelFixture.tabStatus, ...(panelFixture.hideSelected ? {} : { url: 'https://gemini.google.com/app/fixture' }) }; },
     async sendMessage(id, payload) {
+      if (payload.type==='account') {
+        const tab=panelFixture.accountTabs.find(t=>t.id===id);
+        if(tab) return {ok:true,url:tab.url,email:tab.email};
+        return {ok:true,url:'https://gemini.google.com/app/fixture',email:null};
+      }
       if (id !== 7) throw new Error('Wrong tab');
       if ('token' in payload || JSON.stringify(payload).includes(panelFixture.connection.token)) throw new Error('Token leaked to the content script.');
       if (!panelFixture.receiverPresent) throw new Error('Could not establish connection. Receiving end does not exist.');

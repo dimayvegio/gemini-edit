@@ -28,9 +28,9 @@
         if (tab.status === 'loading') throw pageError('PAGE_LOADING', 'Gemini is reloading. Its page connection will recover automatically.');
         if (!isGeminiUrl(tab.url)) throw pageError('WRONG_PAGE', 'The connected tab is no longer on Gemini.');
         const payload = { source: 'gemini-edit', type, ...data };
-        if (type === 'ensureModel') payload.deadline = Date.now()+10000;
+        if (type === 'ensureModel' || type === 'ensureTool') payload.deadline = Date.now()+10000;
         if (type === 'submit') payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
-        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), type === 'ensureModel' ? 12000 : type === 'submit' ? submitTimeoutMs : timeoutMs);
+        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), ['ensureModel','ensureTool'].includes(type) ? 12000 : type === 'submit' ? submitTimeoutMs : timeoutMs);
         let response;
         try { response = await send(); }
         catch (error) {
@@ -40,7 +40,7 @@
           const missingReceiver = /receiving end does not exist|could not establish connection/i.test(error.message);
           if (type === 'submit' || !missingReceiver) throw error;
           if (!injections.has(tabId)) {
-            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'reply-format.js', 'gemini-adapter.js'] }));
+            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'tool-picker.js', 'reply-format.js', 'gemini-adapter.js'] }));
             injections.set(tabId, injection);
             void injection.finally(() => { if (injections.get(tabId) === injection) injections.delete(tabId); }).catch(() => {});
           }

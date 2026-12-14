@@ -1,0 +1,11 @@
+# Gemini Edit 0.1.0 (fork)
+
+This fork build contains changes newer than 0.4.5 despite its lower version number. Install the VSIX explicitly (for example, `code --install-extension gemini-edit-0.1.0.vsix --force`). Update Chrome and VS Code together. Reload the existing unpacked Chrome folder (replace its contents in place if using the ZIP); removing and reinstalling is unnecessary and can reset pairing.
+
+- **Continue a chat:** The Chrome bridge reopens the saved Gemini conversation and checks the original turn before reading the reply. It does not repost a prompt whose Send may have already happened. If no conversation was confirmed before the tab closed, open the original thread in Gemini yourself rather than retrying Send. The VS Code chat store remains session-only; reload/restart of VS Code is not the same as closing the Gemini tab.
+- **Multiple Google accounts:** In Gemini on Chrome, switch to the account you want and then choose its account slot under **Google account for new chats** in the Chrome side panel. When Gemini exposes an unambiguous email in its visible account control, the panel can display and locally pin it; otherwise it shows the slot, not a guessed email. A slot alone is not a permanent account identity. Existing chats keep their own routes. This does not read Gmail, Drive, passwords or cookies.
+- **Markdown:** Preserve readable answer sections and supported visible widget text alongside the model’s Markdown. Interactive controls, plots without readable text, cross-origin widgets and image previews are not reproduced in Markdown. Open the original for these.
+- **Deep search** is a prompt style, not the Gemini Deep Research tool. **Deep Research** and **Create image** require a recognizable Gemini tool in the current chat; if it cannot be verified, the extension stops rather than sending as plain chat. Review and start a research plan in Gemini yourself. View images and full research reports in the original Gemini chat. No source permissions are changed.
+- **Edits:** Multi-file proposals remain review-only until you approve an edit in VS Code.
+
+Test with an ordinary chat, an existing second-account chat after closing its tab, and a visible rich answer. A browser fixture can prove the extension’s logic, but not which controls are offered for a given Gemini account.

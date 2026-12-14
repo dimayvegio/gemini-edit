@@ -86,6 +86,17 @@
     assert(panelFixture.prepared.length === 1, 'Import sent a new prompt to Gemini.');
     assert(panelFixture.submitted === 1, 'Import sent a new Gemini message.');
   });
+  await test('selects a non-default account for new chats without changing the selected edit tab', async () => {
+    panelFixture.accountTabs = [{id:7,title:'Personal',status:'complete',url:'https://gemini.google.com/u/0/app/personal',email:'personal@example.com'},
+      {id:8,title:'Work',status:'complete',url:'https://gemini.google.com/u/1/app/work',email:'work@example.com'}];
+    await refreshTabs();
+    await waitFor(() => element('geminiAccount').textContent.includes('work@example.com (/u/1)'));
+    element('geminiAccount').value = '/u/1';
+    element('geminiAccount').dispatchEvent(new Event('change'));
+    await waitFor(() => panelFixture.accountPreference === '/u/1');
+    assert(element('geminiTab').value === '7');
+    assert(element('accountStatus').textContent.includes('/u/1'));
+  });
   const output = document.createElement('pre');
   output.id = 'test-results';
   output.textContent = JSON.stringify({ results, viewport: { width: innerWidth, client: document.documentElement.clientWidth, scroll: document.documentElement.scrollWidth } });

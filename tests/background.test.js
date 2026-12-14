@@ -11,12 +11,18 @@ const protocol={isGeminiUrl:value=>typeof value==='string'&&/^https:\/\/gemini\.
 async function setup(t){
  const token=freshToken(), bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected context');})}).start(0);t.after(()=>bridge.close());
  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:7,modelPreference:'neon-high'};
- const calls=[],tabs=[{id:7,url:'https://gemini.google.com/app/test',status:'complete',active:true}];let clock=1000;const flags={modelReady:true,posted:false,uncertain:false,wrongMarker:false,blocks:[],busy:false};
- const browser={storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},tabs:{query:async()=>tabs.slice(),create:async opt=>{calls.push(['create',opt]);const tab={id:8,url:opt.url,status:'loading',active:opt.active};tabs.push(tab);return tab;},update:async(id,opt)=>{calls.push(['navigate',id,opt]);const tab=tabs.find(t=>t.id===id);Object.assign(tab,opt,opt.url?{status:'loading'}:{});return tab;},reload:async id=>{calls.push(['reload',id]);const tab=tabs.find(t=>t.id===id);tab.discarded=false;tab.status='loading';}}};
+ const calls=[],tabs=[{id:7,url:'https://gemini.google.com/app/test',status:'complete',active:true}];let clock=1000,nextTabId=8;const flags={modelReady:true,posted:false,uncertain:false,wrongMarker:false,blocks:[],busy:false};
+ const browser={storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},tabs:{query:async()=>tabs.slice(),create:async opt=>{calls.push(['create',opt]);const tab={id:nextTabId++,url:opt.url,status:'loading',active:opt.active};tabs.push(tab);return tab;},update:async(id,opt)=>{calls.push(['navigate',id,opt]);const tab=tabs.find(t=>t.id===id);Object.assign(tab,opt,opt.url?{status:'loading'}:{});return tab;},reload:async id=>{calls.push(['reload',id]);const tab=tabs.find(t=>t.id===id);tab.discarded=false;tab.status='loading';}}};
  const pages={getTab:async id=>{const tab=tabs.find(t=>t.id===id);if(!tab)throw Error('No tab');return tab;},invalidate:()=>{},request:async(id,type,data)=>{
-  calls.push([type,id,data]);if(type==='ping')return {url:tabs.find(t=>t.id===id).url,composerFound:true,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:!!flags.hasConversation,posted:!!flags.posted,draftMatches:!!flags.draftMatches};if(type==='ensureModel'){if(!flags.modelReady||(flags.requiresActive&&!tabs.find(t=>t.id===id).active))throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});const [model,thinking]=({'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],auto:['Auto',null],hydrogen:['Hydrogen',null]})[data?.preference||'neon-high'];return {verified:true,model,thinking:flags.wrongLevel?'High':thinking};}
+  calls.push([type,id,data]);if(type==='ping')return {url:tabs.find(t=>t.id===id).url,composerFound:true,accountEmail:flags.accountEmail,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:flags.hasConversation??/\/app\/\w/.test(tabs.find(t=>t.id===id).url),posted:!!flags.posted,draftMatches:!!flags.draftMatches};if(type==='ensureModel'){if(!flags.modelReady||(flags.requiresActive&&!tabs.find(t=>t.id===id).active))throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});const [model,thinking]=({'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],auto:['Auto',null],hydrogen:['Hydrogen',null]})[data?.preference||'neon-high'];return {verified:true,model,thinking:flags.wrongLevel?'High':thinking};}
+  if(type==='ensureTool'){
+    if(flags.switchDuringTool)flags.accountEmail='other@example.test';
+    if(flags.toolRedirect)tabs.find(t=>t.id===id).url=flags.toolRedirect;
+    return {verified:!flags.toolError,tool:flags.wrongTool||data.preference};
+  }
   if(type==='prepare'){flags.posted=false;if(flags.prepareError)throw Error('Interrupted before filling');flags.draftMatches=true;flags.hasDraft=true;return {ok:true};}if(type==='submit'){if(flags.sendError)throw Object.assign(Error('Send button not ready'),{code:flags.sendError===true?'SEND_NOT_READY':flags.sendError});flags.posted=true;flags.draftMatches=false;flags.hasDraft=false;if(data?.freshChat){const tab=tabs.find(t=>t.id===id);tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);}if(flags.uncertain)throw Object.assign(Error('message port lost'),{code:'PAGE_TIMEOUT'});return {ok:true};}
-  if(type==='exactReply')return flags.posted?{found:true,exact:true,busy:false,anchorId:flags.wrongMarker?'wrong':data.requestId,responseKey:'turn:1',text:flags.text??'Hello from Gemini',completion:flags.completion??'finished',blocks:flags.blocks,url:tabs.find(t=>t.id===id).url}:{found:false,busy:false,message:'Waiting for original request'};
+  if(type==='exactReply' && flags.waitingMarker)return {found:false,busy:true,exact:true,anchorId:data.requestId,url:tabs.find(t=>t.id===id).url};
+  if(type==='exactReply')return flags.posted?{found:true,exact:true,busy:false,anchorId:flags.wrongMarker?'wrong':data.requestId,responseKey:'turn:1',text:flags.text??'Hello from Gemini',imageReady:flags.imageReady,researchReady:flags.researchReady,completion:flags.completion??'finished',blocks:flags.blocks,url:tabs.find(t=>t.id===id).url}:{found:false,busy:false,message:'Waiting for original request'};
   throw Error('Unexpected '+type);
  }};
  const make=()=>createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock});let worker=make();
@@ -98,3 +104,246 @@ test('per-request model preference overrides Chrome default and remains attached
 });
 test('per-request current mode does not touch model picker',async t=>{const s=await setup(t),job=s.bridge.add(makeConversation({kind:'chat',instruction:'Hello',requestedModel:'current'}));s.flags.modelReady=false;await s.step();assert.equal(job.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').length,0);});
 test('wrong thinking level is blocked before delivery',async t=>{const s=await setup(t),job=s.bridge.add(makeConversation({kind:'chat',instruction:'Hello',requestedModel:'neon-low'}));s.flags.wrongLevel=true;await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');assert.equal(s.calls.filter(c=>c[0]==='submit').length,0);});
+
+const submits = s => s.calls.filter(([type])=>type==='submit');
+const creates = s => s.calls.filter(([type])=>type==='create');
+const accountOne = 'https://gemini.google.com/u/1/app';
+const loaded = s => { s.tabs.at(-1).status='complete'; };
+const startManaged = async (s,job=managed(),url=accountOne) => {
+  s.stored.managedGeminiTabId=7;
+  s.tabs[0].url=url;
+  s.bridge.add(job);
+  await s.step();
+  return job;
+};
+
+test('follow-up after closing a completed managed tab waits for the original account and history before filling', async t=>{
+  const s=await setup(t), first=await startManaged(s);
+  await s.step();await s.step();
+  assert.equal(first.status,'completed');
+  const url=first.conversationUrl;
+  s.tabs.length=0;
+  s.stored.geminiAccountRoute='/u/0';
+  s.stored.geminiAccountEmail='other@example.test';
+  s.restart();
+  const next=s.bridge.add(managed(sessionA,url));
+  await s.step();
+  assert.deepEqual(creates(s),[['create',{active:true,url}]]);
+  loaded(s);s.flags.hasConversation=false;
+  await s.step();
+  assert.equal(next.status,'pending');assert.equal(submits(s).length,1);
+  s.flags.hasConversation=true;await s.step();
+  assert.equal(submits(s).at(-1)[2].expectedUrl,url);
+  assert.equal(submits(s).at(-1)[2].expectedAccountEmail,undefined);
+  await s.step();await s.step();assert.equal(next.status,'completed');
+});
+
+test('closing a first turn during generation restores its exact marker-confirmed route read-only across worker restarts',async t=>{
+  const s=await setup(t),job=await startManaged(s);
+  const firstTab=s.tabs[0], id=job.delivery.id;
+  s.flags.waitingMarker=true;
+  await s.step();
+  assert.equal(job.delivery.observedUrl,firstTab.url);
+  s.tabs.length=0;s.restart();await s.step();
+  assert.deepEqual(creates(s),[['create',{active:false,url:firstTab.url}]]);
+  s.restart();await s.step();loaded(s);
+  s.flags.waitingMarker=false;s.flags.wrongMarker=true;
+  await s.step();await s.step();assert.equal(job.status,'delivered');
+  assert.equal(job.delivery.readTabId,7);
+  s.flags.wrongMarker=false;
+  await s.step();await s.step();
+  assert.equal(job.status,'completed');
+  assert.equal(job.delivery.id,id);assert.equal(job.delivery.tabId,7);assert.equal(job.delivery.readTabId,8);
+  assert.equal(job.conversationUrl,firstTab.url);
+  assert.equal(creates(s).length,1);assert.equal(submits(s).length,1);
+  assert.equal(s.calls.filter(([type])=>type==='prepare').length,1);
+});
+
+test('uncertain Send on an existing conversation reconnects without repeated popups or resending',async t=>{
+  const s=await setup(t), url=accountOne+'/original';
+  s.flags.uncertain=true;
+  const job=await startManaged(s,managed(sessionA,url),url);
+  assert.equal(job.send.state,'uncertain');
+  s.tabs.length=0;s.restart();await s.step();loaded(s);
+  s.tabs[0].url='https://gemini.google.com/u/0/app/original';
+  await s.step();await s.step();assert.equal(job.status,'delivered');
+  assert.equal(s.calls.filter(([name])=>name==='exactReply').length,0);
+  s.tabs.length=0;
+  for(let i=0;i<3;i++){s.restart();await s.step();}
+  assert.equal(creates(s).length,1);
+  s.tabs.push({id:10,url,status:'complete'});s.stored.geminiTabId=10;
+  await s.execute('refresh',job.id);await s.step();assert.equal(job.status,'completed');
+  assert.equal(job.send.state,'uncertain');assert.equal(submits(s).length,1);
+});
+
+test('before a first Gemini URL is known only an explicitly selected tab with the exact marker can recover',async t=>{
+  const s=await setup(t),job=await startManaged(s);
+  const url=s.tabs[0].url;
+  s.tabs.splice(0,1,{id:11,url,status:'complete'});s.stored.geminiTabId=11;
+  await s.step();await s.step();
+  assert.equal(job.status,'delivered');assert.equal(creates(s).length,0);
+  assert.match(job.progress.text,/select that tab/i);
+  s.flags.wrongMarker=true;await s.execute('refresh',job.id);
+  assert.equal(job.delivery.observedUrl,undefined);
+  s.flags.wrongMarker=false;await s.execute('refresh',job.id);await s.step();
+  assert.equal(job.status,'completed');assert.equal(job.conversationUrl,url);
+  assert.equal(submits(s).length,1);
+});
+
+test('a known unsent draft is never recreated or sent after the original tab closes',async t=>{
+  const s=await setup(t);s.flags.sendError='SEND_NOT_READY';
+  const job=await startManaged(s);
+  s.tabs.length=0;s.restart();await s.step();await s.step();
+  assert.equal(job.send.state,'not-sent');assert.equal(creates(s).length,0);assert.equal(submits(s).length,1);
+});
+
+test('explicit slot /u/0 is not the default, and an off-account redirect does not loop',async t=>{
+  const s=await setup(t);
+  s.stored.geminiAccountRoute='/u/0';
+  const job=s.bridge.add(managed());
+  await s.step();loaded(s);
+  assert.equal(s.tabs[1].url,'https://gemini.google.com/u/0/app');
+  s.tabs[1].url='https://gemini.google.com/app';
+  await s.step();s.restart();await s.step();
+  assert.equal(job.progress.phase,'blocked');assert.equal(job.status,'pending');
+  assert.equal(creates(s).length,1);assert.equal(submits(s).length,0);
+  assert.equal(s.calls.filter(([name])=>name==='navigate').length,0);
+});
+
+test('a verified account label is required only in its selected slot, including immediately before Send',async t=>{
+  for(const email of [undefined,'another@example.test','USER@EXAMPLE.TEST']){
+    const s=await setup(t);
+    s.stored.geminiAccountRoute='/u/1';s.stored.geminiAccountEmail='user@example.test';
+    s.flags.accountEmail=email;
+    const job=await startManaged(s);
+    if(email==='USER@EXAMPLE.TEST'){
+      assert.equal(job.send.state,'sent');
+      assert.equal(submits(s)[0][2].expectedAccountEmail,'user@example.test');
+    }else{
+      assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
+      assert.equal(s.calls.some(([name])=>name==='prepare'),false);
+    }
+  }
+  const s=await setup(t);
+  s.stored.geminiAccountRoute='/u/1';s.stored.geminiAccountEmail=s.flags.accountEmail='me@example.test';
+  s.flags.switchDuringTool=true;
+  await startManaged(s);assert.equal(submits(s).length,0);
+});
+
+test('a fresh account hint conflict, tool failure or a tool-induced chat switch cannot silently send',async t=>{
+  for(const overrides of [{wrongTool:'image'},{toolError:true},{toolRedirect:'https://gemini.google.com/u/0/app'},{toolRedirect:accountOne+'?authuser=2'}]){
+    const s=await setup(t);Object.assign(s.flags,overrides);
+    const job=await startManaged(s);
+    assert.equal(job.progress.phase,'blocked');assert.equal(job.status,'pending');
+    assert.equal(submits(s).length,0);
+  }
+});
+
+test('image and deep research require presented results, not a plan; native tool keeps Gemini current model and is verified before Prepare and Send',async t=>{
+  for(const requestedTool of ['image','deep-research']){
+    const s=await setup(t);
+    const job=await startManaged(s,makeConversation({kind:'chat',instruction:'Please help',sessionId:sessionA,requestedTool}));
+    assert.equal(job.send.state,'sent');
+    assert.deepEqual(s.calls.map(([type])=>type),['ping','ensureTool','prepare','ensureTool','submit']);
+    for(const [name,,data] of s.calls.filter(([name])=>['ensureTool','prepare','submit'].includes(name))){
+      assert.equal(name==='ensureTool'?data.preference:data.toolPreference,requestedTool);
+      assert.equal(data.expectedUrl,accountOne);
+    }
+    s.flags.text='Here is the proposed plan';
+    for(let i=0;i<8;i++)await s.step();
+    assert.equal(job.status,'delivered');assert.equal(submits(s).length,1);
+    s.flags.text='';s.flags[requestedTool==='image'?'imageReady':'researchReady']=true;
+    await s.step();await s.step();
+    assert.equal(job.status,'completed');assert.ok(job.reply.includes(job.conversationUrl));
+  }
+});
+
+test('signed bridge rejects old workers for explicit tools, route substitutions and reconnect attempts without the right delivery',async t=>{
+  const s=await setup(t),token=s.stored.connection.token;
+  const job=s.bridge.add(makeConversation({kind:'chat',instruction:'Please help',sessionId:sessionA,requestedTool:'image'}));
+  const post=async (op,body)=>{
+    const route='/v1/jobs/'+job.id+'/'+op,raw=JSON.stringify(body);
+    const signed=await auth.authorize(token,'POST',route,raw);
+    const response=await fetch('http://127.0.0.1:'+s.bridge.port+route,{method:'POST',headers:{Authorization:signed.header,'Content-Type':'application/json'},body:raw});
+    await auth.readSignedResponse(response,token,signed.nonce);
+    return response.status;
+  };
+  const base={tabId:7,url:accountOne,requestedModel:'current'};
+  assert.equal(await post('delivery',base),409);
+  assert.equal(await post('delivery',{...base,requestedTool:'image',url:accountOne+'?authuser=2'}),409);
+  assert.equal(await post('delivery',{...base,requestedTool:'image'}),200);
+  const deliveryId=job.delivery.id;
+  const claim={action:'claim',tabId:7,deliveryId,requestedModel:'current'};
+  const reconnect={originalTabId:7,tabId:8,anchorId:job.id,url:accountOne+'/confirmed',deliveryId};
+  assert.equal(await post('reconnect',reconnect),409);
+  assert.equal(await post('send',claim),409);
+  assert.equal(await post('send',{...claim,requestedTool:'image'}),200);
+  for(const invalid of [{originalTabId:6},{deliveryId:'old'},{anchorId:'other'},{url:'https://gemini.google.com/u/0/app/confirmed'},{url:'https://gemini.google.com/app/confirmed'}]){
+    assert.equal(await post('reconnect',{...reconnect,...invalid}),409);
+  }
+  assert.equal(await post('reconnect',reconnect),200);
+  assert.equal(await post('reconnect',{...reconnect,url:accountOne+'/different'}),409);
+  assert.equal(await post('send',{...claim,requestedTool:'image',tabId:8}),409);
+  const complete={requestId:job.id,deliveryId,url:reconnect.url,tabId:8,responseKey:'turn:7',format:'text',text:'Answer'};
+  assert.equal(await post('complete',{...complete,tabId:7}),409);
+  assert.equal(await post('complete',{...complete,url:accountOne+'/different'}),409);
+  assert.equal(await post('complete',complete),200);
+  assert.equal(await post('reconnect',reconnect),409);
+});
+
+test('VS Code sendDirect to signed bridge reopens the same chat and reads the answer after a second closure', async t=>{
+  const s=await setup(t);
+  const {createChatPanel}=require('../extensions/vscode/src/chat-panel');
+  let receive, state;
+  const errors=[];
+  const webview={postMessage(message){state=message;},onDidReceiveMessage(listener){receive=listener;}};
+  const owner={webview,onDidDispose(){},onDidChangeViewState(){}};
+  const vscode={ViewColumn:{Beside:2},window:{createWebviewPanel:()=>owner}};
+  const panel=createChatPanel({vscode,security:{},requireBridge:()=>s.bridge,report:error=>errors.push(error.message)});
+  s.bridge.onConversation=panel.onConversation;
+  s.bridge.on('change',panel.render);
+  panel.open();receive({type:'ready'});
+  async function send(instruction) {
+    receive({type:'sendDirect',activeChat:state.activeChat,kind:'chat',instruction,requestedTool:'chat'});
+    for(let i=0;i<100 && state.busy;i++)await new Promise(resolve=>setImmediate(resolve));
+    assert.deepEqual(errors,[]);
+    assert.equal(state.jobs.at(-1).status,'pending');
+  }
+  s.stored.geminiAccountRoute='/u/1';
+  await send('Explain APB');
+  await s.step();loaded(s);await s.step();await s.step();await s.step();
+  assert.equal(state.jobs[0].status,'completed');
+  const url=s.tabs.pop().url;
+  assert.ok(url.startsWith(accountOne+'/'));
+  s.restart();await send('What about wait states?');
+  await s.step();assert.equal(s.tabs.at(-1).url,url);
+  loaded(s);await s.step();
+  s.tabs.pop();s.restart();await s.step();
+  assert.equal(s.tabs.at(-1).url,url);
+  loaded(s);s.flags.text='Wait states explained';await s.step();await s.step();
+  assert.deepEqual(state.jobs.map(job=>job.status),['completed','completed']);
+  assert.equal(state.jobs[1].reply,'Wait states explained');
+  assert.equal(submits(s).length,2);
+});
+
+test('account or tool changed immediately before click leaves only an explicit retry',async t=>{
+  for(const reason of ['ACCOUNT_CHANGED','TOOL_NOT_READY']){
+    const s=await setup(t);s.flags.sendError=reason;
+    const job=await startManaged(s);
+    assert.equal(job.send.state,'not-sent');assert.equal(job.send.reason,reason);
+    s.flags.sendError=false;s.restart();await s.step();await s.step();
+    assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,1);
+  }
+});
+
+test('a managed chat being opened cannot cross accounts or repeatedly reopen when closed',async t=>{
+  for(const close of [true,false]){
+    const s=await setup(t);
+    const job=await startManaged(s,managed(),accountOne+'/old');
+    assert.equal(s.tabs[0].url,accountOne);
+    if(close)s.tabs.length=0;
+    else {s.tabs[0].url='https://gemini.google.com/app';loaded(s);}
+    s.restart();await s.step();await s.step();
+    assert.equal(job.progress.phase,'blocked');assert.equal(creates(s).length,0);assert.equal(submits(s).length,0);
+  }
+});

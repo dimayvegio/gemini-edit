@@ -89,6 +89,69 @@
     const reply = api.replyFor(other);
     assert(reply.blocks[0].oversized && reply.blocks[0].text === '');
   });
+  test('reports the exact posted marker before a reply exists but not for duplicates', () => {
+    const key = '55555555-5555-4555-a555-555555555555';
+    user(`[Gemini Edit request: ${key}]\nA new question`);
+    const waiting = api.replyFor(key, true);
+    assert(!waiting.found && waiting.exact && waiting.anchorId === key && waiting.url === location.href);
+    user(`[Gemini Edit request: ${key}]\nDuplicate question`);
+    const duplicate = api.replyFor(key, true);
+    assert(!duplicate.found && !duplicate.anchorId && !duplicate.url);
+  });
+  test('collects trailing presented answer sections without crossing the response footer or next turn', () => {
+    const key = '44444444-4444-4444-a444-444444444444';
+    user(`[Gemini Edit request: ${key}]\nShow output`);
+    const turn = document.createElement('model-response');
+    turn.innerHTML = '<div class="presented-response-container"><p>First section</p></div><p hidden>Hidden alternative</p><p>Final section</p><pre><code class="language-sv">logic ready;</code></pre><response-footer><button aria-label="Good response">Good</button></response-footer><p>Unrelated widget</p>';
+    conversation.append(turn);
+    user('Another question'); response('another answer');
+    const result = api.replyFor(key, true);
+    assert(result.found && result.text.includes('First section') && result.text.includes('Final section'));
+    assert(!/Hidden alternative|Unrelated widget|another answer/.test(result.text));
+    assert(result.blocks.length === 1 && result.blocks[0].text === 'logic ready;');
+  });
+  test('captures visible weather card content next to raw Markdown without exposing hidden rows', () => {
+    const key = '66666666-6666-4666-a666-666666666666';
+    user(`[Gemini Edit request: ${key}]\nWeather`);
+    const turn = document.createElement('model-response');
+    turn.innerHTML = '<weather-card style="display:block"><p>Current temperature 32°C</p><weather-forecast-hour><span>4 PM</span><span>31°C</span><span>60%</span></weather-forecast-hour><p hidden>Hidden setting</p></weather-card><div class="presented-response-container"><p>Brief summary</p></div>';
+    conversation.append(turn);
+    const result = api.replyFor(key, true);
+    assert(result.found && result.text.includes('GEMINI_EDIT_EXTRA_BEGIN') && result.text.includes('32°C') && result.text.includes('4 PM · 31°C · 60%') && result.text.includes('Brief summary'));
+    assert(!result.text.includes('Hidden setting'));
+  });
+  test('reads only an unambiguous visible Google Account email', () => {
+    const button = document.createElement('button');
+    button.setAttribute('aria-label','Tài khoản Google: Work (work@example.com)');
+    button.textContent = 'Account';
+    document.body.append(button);
+    const read = () => { let r; globalThis.messageListener({source:'gemini-edit',type:'account'},{id:'test-extension'},value=>r=value);return r.email; };
+    try {
+      assert(read() === 'work@example.com');
+      let refused;
+      globalThis.messageListener({source:'gemini-edit',type:'prepare',requestId:id,prompt,expectedUrl:location.origin+location.pathname,expectedAccountEmail:'personal@example.com'},{id:'test-extension'},value=>refused=value);
+      assert(!refused.ok && refused.code==='ACCOUNT_CHANGED');
+
+      const other=button.cloneNode(true);
+      other.setAttribute('aria-label','Google Account: Personal (personal@example.com)');
+      document.body.append(other);
+      try {assert(read()===null, 'A competing email should not be guessed.');} finally {other.remove();}
+      button.hidden=true;
+      assert(read()===null, 'Hidden account picker data should not be returned.');
+    } finally {button.remove();}
+  });
+  test('research plan is not a report, and actual completion is scoped to the exact answer', () => {
+    const key = 'bbbbbbbb-bbbb-4bbb-abbb-bbbbbbbbbbbb';
+    user(`[Gemini Edit request: ${key}]\nResearch topic`);
+    const turn = document.createElement('model-response');
+    turn.innerHTML = '<message-content><p>Research plan</p><button>Start research</button><img alt="Decoration"></message-content>';
+    conversation.append(turn);
+    let result = api.replyFor(key,true);
+    assert(result.found && !result.researchReady && !result.imageReady);
+    turn.querySelector('message-content').insertAdjacentHTML('beforeend','<research-report data-research-state="completed"><h2>Report</h2></research-report>');
+    result = api.replyFor(key,true);
+    assert(result.researchReady && !result.imageReady);
+  });
   test('a missing unsent draft after refresh can be restored without resubmission', () => {
     const fresh = '33333333-3333-4333-a333-333333333333';
     api.composer().textContent = '';
@@ -144,5 +207,16 @@
     assert(result.ok && result.submitted && clicked === 1, 'The delayed Send button was not clicked exactly once.');
     results.push({ name: 'automatic Send waits briefly for Gemini’s button to become enabled', ok: true });
   } catch (error) { results.push({ name: 'automatic Send waits briefly for Gemini’s button to become enabled', ok: false, error: error.message }); }
+  try {
+    const key='cccccccc-cccc-4ccc-accc-cccccccccccc';
+    user(`[Gemini Edit request: ${key}]\nCreate an image`);
+    const turn=document.createElement('model-response');
+    turn.innerHTML='<message-content><generated-image><img alt="Generated sample" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"></generated-image></message-content>';
+    conversation.append(turn);
+    await turn.querySelector('img').decode();
+    const answer=api.replyFor(key,true);
+    assert(answer.imageReady && !answer.researchReady && answer.text.includes('Generated sample'));
+    results.push({name:'matches a loaded generated image without treating it as a research report',ok:true});
+  } catch (error) { results.push({name:'matches a loaded generated image without treating it as a research report',ok:false,error:error.message}); }
   document.getElementById('test-results').textContent = JSON.stringify({ results });
 })();

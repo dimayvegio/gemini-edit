@@ -13,8 +13,9 @@ function boundedText(value, name = 'Text', max = MAX_TEXT) {
 
 function buildPrompt(job) {
   const fence = (text) => {
-    const runs = text.match(/`+/g) || [];
-    return '`'.repeat(Math.max(3, ...runs.map((run) => run.length + 1)));
+    let length = 3;
+    for (const run of text.matchAll(/`+/g)) length = Math.max(length, run[0].length + 1);
+    return '`'.repeat(length);
   };
   const block = (text, language = '') => {
     const ticks = fence(text);
@@ -64,7 +65,7 @@ function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
     language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
-    kind: job.kind || 'edit', requestedModel:job.requestedModel||null, sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null,
+    kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null,
     operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
@@ -79,7 +80,7 @@ function continuationSnapshot(job, current) {
   if (!baseline) throw new Error('This edit has no saved continuation target. Choose a new target in VS Code.');
   assertFresh(baseline, current);
   return {
-    uri: baseline.uri, filename: job.filename, language: job.language,
+    uri: baseline.uri, canonicalPath: job.canonicalPath, filename: job.filename, language: job.language,
     fullText: baseline.fullText, version: baseline.version,
     start: baseline.start, end: baseline.end,
     selectedText: baseline.fullText.slice(baseline.start, baseline.end), eol: job.eol,

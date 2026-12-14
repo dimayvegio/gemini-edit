@@ -49,6 +49,19 @@
     return null;
   }
 
+  function accountEmail() {
+    // Read only the visible Google Account control, never cookies or page globals.
+    const values = new Set();
+    for (const control of document.querySelectorAll('button[aria-label], a[aria-label], [role="button"][aria-label]')) {
+      if (!visible(control)) continue;
+      const label = control.getAttribute('aria-label') || '';
+      if (!/^(?:Google Account|Tài khoản Google)(?=[:(\s]|$)/i.test(label)) continue;
+      const addresses = label.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
+      if (addresses.length === 1 && addresses[0].length <= 254) values.add(addresses[0]);
+    }
+    return values.size === 1 ? [...values][0] : null;
+  }
+
   function generating() { return GeminiEditSendControls.generating(composer()); }
 
   function fillPrompt(requestId, prompt) {
@@ -89,6 +102,21 @@
     submittedRequests
   });
 
+  const assertTool = message => {
+    if (message.toolPreference !== undefined) GeminiEditToolPicker.assertSelected({composer, preference:message.toolPreference});
+  };
+  function readyArtifacts(parts) {
+    const within = selector => parts.flatMap(part => [
+      ...(part.matches(selector) ? [part] : []), ...part.querySelectorAll(selector)
+    ]).filter(node => visible(node) && !node.closest('[hidden], [aria-hidden="true"], [inert], thinking-panel, model-thoughts, .thoughts-container'));
+    const images = within('generated-image img, image-generation-result img, [data-test-id="generated-image"] img, img[data-testid="generated-image"], img[data-test-id="generated-image"]');
+    const reports = within('research-report, deep-research-report, [data-testid="research-report"], [data-test-id="research-report"], [data-research-state="completed"]');
+    return {
+      imageReady: images.some(image => image.complete && image.naturalWidth > 0),
+      researchReady: reports.some(report => report.getAttribute('aria-busy') !== 'true' && report.getAttribute('data-research-state') !== 'running' && (report.getAttribute('data-research-state') === 'completed' || report.querySelector('article, h1, h2, [role="document"]')))
+    };
+  }
+
   const after = (node, other) => Boolean(node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
 
   function replyFor(requestId = null, exact = false) {
@@ -107,23 +135,25 @@
       return { found: false, busy, blocks: [], canRestore,
         message: !editor ? 'Gemini’s chat is still loading or needs sign-in. Waiting for its message box.' : prepared ? 'Prompt ready. Send it in Gemini to begin.' : canRestore ? 'This request is not in the loaded chat. Refreshing may have cleared its unsent draft. Use Restore prompt, or open the original conversation if you already sent it.' : requestId === null ? 'Ask Gemini for code in this chat. Replacement code will appear here when it finishes.' : 'This request is not in the loaded chat. Your current Gemini draft has been kept.' };
     }
+    const matched = exact && requestId !== null ? { exact: true, anchorId: requestId, url: location.href } : {};
     const nextRequest = users.find((element) => after(anchor, element) && (exact || dom.markerId(element)));
     const latestUser = exact ? anchor : users.filter((element) => (element === anchor || after(anchor, element)) && (!nextRequest || after(element, nextRequest))).at(-1);
     const turn = exact ? anchor.closest('.conversation-container') : null;
     const candidates = dom.responses().filter(element => after(latestUser, element) && (!nextRequest || after(element, nextRequest)));
     const scoped = turn ? candidates.filter(element => turn.contains(element)) : [];
     const matchingResponses = scoped.length ? scoped : candidates;
-    if (exact && matchingResponses.length > 1) return { found: false, busy, blocks: [], message: 'Multiple response containers match this request. Waiting for a unique presented answer.' };
+    if (exact && matchingResponses.length > 1) return { found: false, busy, blocks: [], ...matched, message: 'Multiple response containers match this request. Waiting for a unique presented answer.' };
     const response = matchingResponses.at(-1);
-    if (!response) return { found: false, busy, blocks: [], message: 'Request found. Waiting for its response container.' };
+    if (!response) return { found: false, busy, blocks: [], ...matched, message: 'Request found. Waiting for its response container.' };
     const completion = dom.completion(response);
-    if (busy || completion === 'streaming') return { found: true, busy: true, completion:'streaming', blocks: [], message: 'Gemini is generating. The full answer will be collected when it finishes.' };
+    if (busy || completion === 'streaming') return { found: true, busy: true, completion:'streaming', blocks: [], ...matched, message: 'Gemini is generating. The full answer will be collected when it finishes.' };
     // Read only the presented answer, not accessibility headings or hidden drafts.
-    const body = dom.responseBody(response);
-    if (!body) return { found: false, busy, blocks: [], message: 'Waiting for a unique visible response body.' };
-    const codeNodes = [...body.querySelectorAll('pre code')].filter(el => !el.closest('[hidden], [aria-hidden="true"]') && el.getClientRects().length);
-    const plainPres = [...body.querySelectorAll('pre')].filter(el => !el.querySelector('code') && !el.closest('[hidden], [aria-hidden="true"]') && el.getClientRects().length);
-    const combined = [...codeNodes, ...plainPres].sort((a, b) => after(a, b) ? -1 : 1);
+    const parts = dom.responseParts(response);
+    if (!parts.length) return { found: false, busy, blocks: [], ...matched, message: 'Waiting for a unique visible response body.' };
+    const combined = parts.flatMap(part => [
+      ...(part.matches('pre') ? [part.querySelector('code') || part] : []),
+      ...[...part.querySelectorAll('pre')].map(pre => pre.querySelector('code') || pre)
+    ].filter(el => visible(el) && !el.closest('model-thoughts, thinking-panel, .thoughts-container, response-footer, .response-footer, ' + dom.widgetSelector)));
     let total = 0;
     const blocks = combined.slice(0, 20).map((element, index) => {
       const source = element.textContent || '';
@@ -138,13 +168,13 @@
     // Identifies the response across reloads, so already-reviewed code is not
     // offered again while a genuinely new turn (even identical code) is.
     let hash = 2166136261;
-    const responseText = exact ? GeminiEditReplyFormat.toMarkdown(body) : '';
+    const responseText = exact ? parts.map(GeminiEditReplyFormat.toMarkdown).filter(Boolean).join('\n\n') : '';
     const textOversized = bytes(responseText) > MAX_TEXT;
     const identity = dom.userText(latestUser) + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n') + (exact ? '\n' + responseText : '');
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
     const responseKey = `${users.indexOf(latestUser)}:${identity.length}:${hash >>> 0}`;
     return { found: true, busy: false, completion, blocks, url: location.href, anchorId, responseKey,
-      ...(exact ? { exact: true, text: textOversized ? '' : responseText, textOversized } : {}),
+      ...(exact ? { exact: true, ...readyArtifacts(parts), text: textOversized ? '' : responseText, textOversized } : {}),
       message: exact && responseText ? 'Matching answer found.' : blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }
 
@@ -153,7 +183,11 @@
     if (message.expectedUrl === undefined) return;
     const u = new URL(location.href);
     const route = u.origin + u.pathname.replace(/\/$/, '');
-    if (route !== message.expectedUrl || (message.freshChat && dom.users().length)) {
+    if (message.expectedAccountEmail && accountEmail()?.toLowerCase() !== message.expectedAccountEmail.toLowerCase()) {
+      throw Object.assign(new Error('The selected Google account could not be verified. Open Gemini and select the correct account before retrying.'), {code:'ACCOUNT_CHANGED'});
+    }
+    const accountSlot = /^\/u\/(\d+)\//.exec(u.pathname)?.[1];
+    if (u.searchParams.getAll('authuser').some(value => value !== accountSlot) || route !== message.expectedUrl || (message.freshChat && dom.users().length)) {
       throw Object.assign(new Error('Gemini conversation changed. Start a new chat or recover the original conversation before sending.'), {code:'SESSION_CHANGED'});
     }
   }
@@ -166,17 +200,22 @@
         case 'ping': {
           const draft=api.draftText(), users=dom.users();
           const valid=REQUEST_ID.test(message.requestId||'');
-          result={url:location.href,composerFound:Boolean(composer()),busy:generating(),hasDraft:Boolean(draft.trim()),hasConversation:Boolean(users.length),
+          result={url:location.href,accountEmail:accountEmail(),composerFound:Boolean(composer()),busy:generating(),hasDraft:Boolean(draft.trim()),hasConversation:Boolean(users.length),
             draftMatches:valid&&typeof message.prompt==='string'&&draft.replace(/\n$/,'')===message.prompt.replace(/\n$/,''),
             posted:valid&&(submittedRequests.has(message.requestId)||users.some(el=>dom.markerId(el)===message.requestId))};
           break;
         }
-        case 'prepare': assertSession(message); result = fillPrompt(message.requestId, message.prompt); break;
+        case 'account': result = { url: location.href, email: accountEmail() }; break;
+        case 'prepare': assertSession(message); assertTool(message); result = fillPrompt(message.requestId, message.prompt); break;
         case 'ensureModel':
           void GeminiEditModelPicker.ensure({composer,generating,preference:message.preference??'neon-high',deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
+        case 'ensureTool':
+          assertSession(message);
+          void GeminiEditToolPicker.ensure({composer,generating,preference:message.preference,guard:()=>assertSession(message),deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          return true;
         case 'submit':
-          void submitWhenReady(message.requestId, message.prompt, message.deadline, () => assertSession(message)).then(
+          void submitWhenReady(message.requestId, message.prompt, message.deadline, () => {assertSession(message);assertTool(message);}).then(
             (value) => sendResponse({ ok: true, ...value }),
             (error) => sendResponse({ ok: false, error: error.message, code: error.code })
           );

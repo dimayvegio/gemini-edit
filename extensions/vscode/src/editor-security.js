@@ -7,6 +7,7 @@ const { assertWorkspacePath, assertSafeText, assertDistinctJobs } = require('./s
 function createEditorSecurity({vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview}) {
   let draft = null;
   let batch = null;
+  let reviewSequence = 0;
   function assertFile(uri, create = false) {
     if (!vscode.workspace.isTrusted || uri.scheme !== 'file') throw new Error('Use a trusted, local workspace and a saved file. Remote and unsaved files are not supported.');
     const folder = vscode.workspace.getWorkspaceFolder(uri);
@@ -16,12 +17,12 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
   function isAllowed(uri) { try { assertFile(uri); return true; } catch { return false; } }
   function assertNoDraft() { if (draft) throw new Error('Send or discard the existing prompt preview before capturing another request.'); }
   function attach(document, selection) {
-    assertFile(document.uri);
+    const canonicalPath=assertFile(document.uri);
     const text = boundedText(selection ? document.getText(selection) : document.getText(), 'Context attachment', 64 * 1024);
     assertSafeText(text);
     const uri = document.uri.toString();
     if (!attachments.has(uri) && attachments.size >= 5) throw new Error('Attach at most five files. Clear context to start again.');
-    attachments.set(uri, {uri, filename:vscode.workspace.asRelativePath(document.uri), language:document.languageId, text});
+    attachments.set(uri, {uri, canonicalPath, filename:vscode.workspace.asRelativePath(document.uri), language:document.languageId, text});
     updateStatus();
     void vscode.window.showInformationMessage(`Gemini Edit: Attached ${vscode.workspace.asRelativePath(document.uri)} (${attachments.size}/5). Nothing has been sent.`);
   }
@@ -44,10 +45,12 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     for(const doc of docs) attach(doc,null);
   }
   function validateDraft(job) {
-    assertFile(vscode.Uri.parse(job.uri));
+    const targetPath=assertFile(vscode.Uri.parse(job.uri));
+    if(job.canonicalPath && targetPath!==job.canonicalPath)throw new Error('Target path changed. Capture the request again.');
     for(const item of job.attachments || []) {
       if (!item.uri) throw new Error('Attachment has no workspace identity. Reattach it.');
-      assertFile(vscode.Uri.parse(item.uri));
+      const attachmentPath=assertFile(vscode.Uri.parse(item.uri));
+      if(item.canonicalPath && attachmentPath!==item.canonicalPath)throw new Error('Attachment path changed. Reattach it.');
     }
     assertSafeText(job.prompt);
   }
@@ -93,9 +96,13 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
       const bridge=requireBridge();
       bridge.add(item.job);
       clearDraft(item);
-      if(vscode.workspace.getConfiguration('geminiEdit').get('clearContextAfterSend',true)) attachments.clear();
-      // Prune only diff snapshots; prompt preview state is independent.
-      for(const key of snapshots.keys()) if(!bridge.jobs.has(new URLSearchParams(vscode.Uri.parse(key).query).get('id'))) snapshots.delete(key);
+      if(vscode.workspace.getConfiguration('geminiEdit').get('clearContextAfterSend',true)) {
+        // Do not drop a new attachment added while the preview was open.
+        for (const sent of item.job.attachments || []) {
+          const current=attachments.get(sent.uri);
+          if(current && current.text===sent.text && current.canonicalPath===sent.canonicalPath) attachments.delete(sent.uri);
+        }
+      }
       updateStatus();
       await vscode.window.showTextDocument(doc,{preview:false});
       void vscode.window.showInformationMessage('Gemini Edit: Reviewed prompt queued. Chrome can send in the background after pairing.');
@@ -107,7 +114,12 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     if(!draft) throw new Error('No pending prompt preview.');
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(draft.uri),{preview:false});
   }
+  function checkBatch(bridge,jobs) {
+    assertDistinctJobs(jobs);
+    if(requireBridge()!==bridge || jobs.some(job=>bridge.jobs.get(job.id)!==job))throw new Error('A proposal is no longer available.');
+  }
   async function reviewBatch(preselected = null) {
+    const sequence=++reviewSequence;
     const bridge=requireBridge();
     const pending=[...bridge.jobs.values()].filter(job=>job.status==='review');
     if(!pending.length) throw new Error('No pending proposals to review.');
@@ -117,11 +129,14 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
       if(!choices?.length) return;
       jobs=choices.map(choice=>choice.job);
     }
-    assertDistinctJobs(jobs);
-    if(jobs.some(job=>bridge.jobs.get(job.id)!==job))throw new Error('A proposal is no longer available.');
-    // Two-step approval: users can inspect every diff before the modal.
+    function checkCurrent() {
+      if(sequence!==reviewSequence) throw new Error('A newer batch review has started.');
+      checkBatch(bridge,jobs);
+    }
+    // Opening a diff can yield to another review, rejection or history clear.
+    checkCurrent();
     batch=null;
-    for(const job of jobs) await preview(job,false);
+    for(const job of jobs) { await preview(job,false); checkCurrent(); }
     batch={jobs,bridge};
     void vscode.window.showInformationMessage('Gemini Edit: Inspect every diff, then run Apply Reviewed Batch. No file has changed.');
   }
@@ -130,12 +145,11 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     const captured=batch;
     const {jobs,bridge}=captured;
     if(expectedParentId && jobs.some(job=>job.agentParentId!==expectedParentId))throw new Error('Review this agent group before applying it.');
-    if(requireBridge()!==bridge) throw new Error('The bridge session changed.');
-    assertDistinctJobs(jobs);
+    checkBatch(bridge,jobs);
     const confirm=await vscode.window.showWarningMessage(`Apply ${jobs.length} reviewed file edit(s)?`,{modal:true,detail:jobs.map(j=>j.filename).join('\n')},'Apply reviewed files');
     if(confirm!=='Apply reviewed files') return;
     if(batch!==captured) throw new Error('Batch selection changed. Review again.');
-    assertDistinctJobs(jobs);
+    checkBatch(bridge,jobs);
     const records=[];const paths=new Set();
     for(const job of jobs) {
       const uri=vscode.Uri.parse(job.uri);
@@ -146,11 +160,11 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
       records.push({job,document,canonical});
     }
     // No awaits between final freshness checks and dispatch of the text-only edit.
-    assertDistinctJobs(jobs);
+    checkBatch(bridge,jobs);
     const edit=new vscode.WorkspaceEdit();
     for(const record of records) {
       const {job,document,canonical}=record;
-      if(assertFile(document.uri)!==canonical) throw new Error('A target path changed. Review again.');
+      if(document.isClosed || assertFile(document.uri)!==canonical) throw new Error('A target path changed. Review again.');
       assertFresh(job,documentSnapshot(document));
       record.replacement=replacementDocument(job,job.proposal.text);
       const text=record.replacement.slice(job.start,record.replacement.length-(job.fullText.length-job.end));

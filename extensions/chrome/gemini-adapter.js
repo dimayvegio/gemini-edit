@@ -173,7 +173,7 @@
         }
         case 'prepare': assertSession(message); result = fillPrompt(message.requestId, message.prompt); break;
         case 'ensureModel':
-          void GeminiEditModelPicker.ensure({composer,generating,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          void GeminiEditModelPicker.ensure({composer,generating,preference:message.preference??'neon-high',deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
         case 'submit':
           void submitWhenReady(message.requestId, message.prompt, message.deadline, () => assertSession(message)).then(

@@ -102,13 +102,16 @@
       if(tab.discarded||tab.status==='loading'||!protocol.isGeminiUrl(tab.url))throw failure('Waiting for the Gemini tab to load. Sign in if necessary.','PAGE_LOADING');
       return tab;
     }
-    async function ensure(c,tabId) {
-      if(c.model==='current')return;
+    async function ensure(c,tabId,job) {
+      const preference=job?.requestedModel||c.model;
+      if(preference==='current')return;
+      const expected={'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]}[preference];
+      if(!Array.isArray(expected))throw failure('Unsupported model preference. Update both extensions.','MODEL_NOT_READY');
       await guard(c);
       const original=await pages.getTab(tabId);
       const verify=async()=>{
-        const r=await pages.request(tabId,'ensureModel');
-        if(!r.verified||r.model!=='Neon'||r.thinking!=='High')throw failure('Cannot verify Neon High. Select it manually or use current model.','MODEL_NOT_READY');
+        const r=await pages.request(tabId,'ensureModel',{preference});
+        if(!r.verified||r.model!==expected[0]||(expected[1]&&r.thinking!==expected[1]))throw failure('Cannot verify '+expected.filter(Boolean).join(' ')+'. Select it manually or use current model.','MODEL_NOT_READY');
       };
       try{await verify();}
       catch(error){
@@ -137,8 +140,8 @@
         if(!ready.hasDraft&&!freshReloaded.has(job.id)){freshReloaded.add(job.id);await guard(c);await browser.tabs.reload(tab.id);throw failure('Refreshing a fresh Gemini chat…','PAGE_LOADING');}
         throw failure('New chat still has existing turns. Use a fresh Gemini chat before sending.');
       }
-      await ensure(c,tab.id);await guard(c);
-      const r=await api(c,`/v1/jobs/${job.id}/delivery`,{tabId:tab.id,url:tab.url});
+      await ensure(c,tab.id,job);await guard(c);
+      const r=await api(c,`/v1/jobs/${job.id}/delivery`,{tabId:tab.id,url:tab.url,requestedModel:job.requestedModel||null});
       job.delivery=r.delivery;job.status='delivered';
       await guard(c);await pages.request(tab.id,'prepare',{requestId:job.id,prompt:job.prompt,...(job.sessionId?{expectedUrl:job.sessionUrl||pageRoute(tab.url),freshChat:!job.sessionUrl}:{})});
       await progress(c,job,'prepared','Prompt inserted in the original Gemini tab.');
@@ -148,10 +151,10 @@
       if(job.status!=='delivered'||!job.delivery)throw failure('Request no longer has an active delivery.');
       // Recheck before an explicit Send; the automatically prepared turn was
       // just verified. The server claim, not this worker, grants permission.
-      if(!prepared)await ensure(c,job.delivery.tabId);
+      if(!prepared)await ensure(c,job.delivery.tabId,job);
       await guard(c);
       const base={deliveryId:job.delivery.id,tabId:job.delivery.tabId};
-      const claim=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'claim'});
+      const claim=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'claim',requestedModel:job.requestedModel||null});
       job.send=claim.send;
       try {
         await guard(c);

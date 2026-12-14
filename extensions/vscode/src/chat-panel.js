@@ -17,10 +17,10 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     sessions.sync(bridge.jobs);
     if (!panel) return;
     const jobs = [...bridge.jobs.values()].filter(job=>isConversation(job)&&job.sessionId===sessions.active).map(job => ({
-      id: job.id, kind: job.kind, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
+      id: job.id, kind: job.kind, requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
       files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename, status:child.status}))
     }));
-    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind}:null, jobs});
+    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedModel:draft.requestedModel}:null, jobs});
   }
   async function checkTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -56,7 +56,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       if(security.assertFile(item.uri)!==canonicalPath) throw new Error('A selected file path changed.');
       targets.push({...captureTarget(doc),canonicalPath});
     }
-    draft=makeConversation({kind:message.kind,instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url});
+    draft=makeConversation({kind:message.kind,instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedModel:message.requestedModel??null});
     notice='Review the exact prompt below. It has not been queued or sent.';
   }
   async function send(id, owner, direct = false) {
@@ -74,11 +74,30 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
   async function handle(message, owner) {
     if(panel!==owner||!message||typeof message.type!=='string') return;
     if(message.type==='ready'){render();return;}
+    // Clipboard and explicit external navigation do not mutate conversation state.
+    // Allow them while a prompt preview/send/review is busy, and acknowledge the result.
+    if(message.type==='copyText'||message.type==='openLink'){
+      let result;
+      try{
+        if(message.type==='copyText'){
+          await vscode.env.clipboard.writeText(boundedText(message.text,'Clipboard text'));
+          result='Copied to clipboard';
+        }else{
+          const raw=boundedText(message.url,'Link',16384);
+          if(!/^https?:\/\//i.test(raw)||/[\u0000-\u0020\u007f<>\\]/.test(raw))throw Error('Only valid HTTP/HTTPS links can be opened.');
+          const url=new URL(raw);
+          if(!['http:','https:'].includes(url.protocol)||!url.hostname||url.username||url.password)throw Error('Only valid HTTP/HTTPS links without credentials can be opened.');
+          if(!await vscode.env.openExternal(vscode.Uri.parse(url.href)))throw Error('Could not open the link. Use Copy link instead.');
+          result='Opened in browser';
+        }
+      }catch(error){result=error.message;report(error);}
+      if(panel===owner)void owner.webview.postMessage({type:'actionResult',message:result});
+      return;
+    }
     if(busy)return;
     busy=true; notice='';render();
     try {
       switch(message.type){
-        case 'copyText': await vscode.env.clipboard.writeText(boundedText(message.text,'Clipboard text'));break;
         case 'newChat':
         case 'switchChat': {
           chatContexts.set(sessions.active,{selected,draft,lastQueuedId});
@@ -131,14 +150,14 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           if(message.type==='deleteHistory'&&bridge.jobs.get(message.id)?.sessionId!==sessions.active)throw Error('Select the original chat first.');
           const entries=historyEntries(bridge.jobs,parents).filter(job=>job.sessionId===sessions.active);
           if(entries.some(job=>isConversation(job)&&job.delivery&&!job.conversationUrl&&!sessions.get().url&&job.status==='delivered'&&job.send?.state!=='not-sent'))throw Error('Cancel this uncertain first send before clearing its local history.');
-          if(!entries.length)throw new Error('No conversation history to remove.');
+          if(!entries.length&&message.type!=='clearHistory')throw new Error('No conversation history to remove.');
           const active=entries.some(job=>['pending','delivered','review','applying'].includes(job.status));
           if(active||message.type==='clearHistory') {
-            const confirm=await vscode.window.showWarningMessage(message.type==='clearHistory'?'Clear all local conversation history?':'Delete this local conversation?',{modal:true,detail:'Pending requests and unapproved proposals will be discarded. Already applied changes and Gemini Web history are not affected.'},'Delete history');
+            const confirm=await vscode.window.showWarningMessage(message.type==='clearHistory'?'Clear messages and start a fresh Gemini context?':'Delete this local conversation?',{modal:true,detail:message.type==='clearHistory'?'Local messages, drafts and unapproved proposals will be discarded. This chat will use a new Gemini conversation. Applied changes and Gemini Web history are not deleted.':'This removes the selected local message only. Gemini Web context and applied changes are not affected.'},'Delete history');
             if(confirm!=='Delete history'||panel!==owner||requireBridge()!==bridge)break;
           }
           const removed=removeHistory(bridge,parents,security.forgetJobs);
-          notice=removed?'Local messages removed. Gemini Web context and applied changes are unchanged. Use New chat for a fresh context.':'No conversation history remains.';
+          if(message.type==='clearHistory'){const old=sessions.active; sessions.reset(old);chatContexts.delete(old);selected=[];draft=null;lastQueuedId=null;notice='Local messages cleared. This chat now starts with a fresh Gemini context.';}else notice=removed?'Local message removed. Gemini Web still retains its context. Clear messages to start fresh.':'No conversation history remains.';
           break;
         }
         case 'review': {

@@ -66,22 +66,37 @@ test('queue capacity rejects an oversized group without inserting partial childr
   assert.equal((await request(`/v1/jobs/${job.id}/complete`,body)).data.status,'failed');assert.equal(bridge.jobs.size,10);assert.match(job.error,/Too many/);
 });
 
-test('chat requests require self-contained supported Markdown, including widget data',()=>{
+test('chat prompts follow the existing conversation and request complete raw Markdown',()=>{
   const chat=makeConversation({kind:'chat',instruction:'Show an interactive weather forecast widget'});
   assert.match(chat.prompt,/^\[Gemini Edit request: [0-9a-f-]{36}\]/);
-  for(const rule of [/REQUIRED OUTPUT FORMAT/,/standard Markdown pipe tables/,/--- separator row/,/one line per data row/,/fenced code blocks with a language identifier/,/interactive weather, finance, maps, charts/,/even if Gemini automatically displays a widget/,/Never invent missing values/])assert.match(chat.prompt,rule);
+  for(const rule of [/Continue the current conversation/,/previous messages and the latest user request/,/complete answer as raw Markdown/,/outer fence longer than any inner fence/,/GEMINI_EDIT_MD_BEGIN/,/GEMINI_EDIT_MD_END/,/standard Markdown tables/,/language-tagged code blocks/,/Convert widgets and charts/,/do not omit relevant content or invent missing facts/])assert.match(chat.prompt,rule);
   assert.match(chat.prompt,/User request:\nShow an interactive weather forecast widget/);
-  assert.match(chat.prompt,/do not depend on the widget\.$/);
 });
-test('every follow-up receives the same formatting contract, after context as well',()=>{
+test('every follow-up receives the same concise formatting contract',()=>{
   const sessionId='11111111-1111-4111-a111-111111111111';
   const chat=makeConversation({kind:'chat',instruction:'And tomorrow?',sessionId,sessionUrl:'https://gemini.google.com/app/example',targets:[target('rtl.sv','module m; endmodule')]});
-  assert.match(chat.prompt,/REQUIRED OUTPUT FORMAT/);
+  assert.match(chat.prompt,/Continue the current conversation/);
   assert.ok(chat.prompt.indexOf('Final response:')>chat.prompt.indexOf('Selected file snapshots (JSON):'));
-  assert.equal(chat.instruction,'And tomorrow?');
-  assert.equal(chat.sessionId,sessionId);
+  assert.equal(chat.instruction,'And tomorrow?');assert.equal(chat.sessionId,sessionId);
 });
 test('strict multi-file agent JSON contract is not replaced by chat formatting rules',()=>{
   const job=agent();assert.match(job.prompt,/Return exactly one fenced JSON block/);
-  assert.doesNotMatch(job.prompt,/REQUIRED OUTPUT FORMAT|Final response: use the supported Markdown/);
+  assert.doesNotMatch(job.prompt,/GEMINI_EDIT_MD_BEGIN|raw Markdown/);
+});
+test('raw Markdown source envelope preserves table, nested code and final paragraph',async()=>{
+  const job=makeConversation({kind:'chat',instruction:'Explain a FIFO'});
+  const expected=['## FIFO','','| Name | Value |','| --- | --- |','| `ready` | 1 |','','```systemverilog','  assign ready = req;','```','','Final paragraph.'].join('\n');
+  const wire=['Weather widget text','', '````markdown','<!-- GEMINI_EDIT_MD_BEGIN -->',expected,'<!-- GEMINI_EDIT_MD_END -->','````','', 'Copy'].join('\n');
+  const answer=await prepareResult(job,{format:'text',text:wire},fresh);assert.equal(answer.reply,expected);
+});
+test('ordinary Markdown is retained and incomplete or duplicate source markers fail safely',async()=>{
+  const job=makeConversation({kind:'chat',instruction:'Explain'});
+  const ordinary='Here is an example:\n\n```markdown\n# Title\n```\n\nFinal paragraph.';
+  assert.equal((await prepareResult(job,{format:'text',text:ordinary},fresh)).reply,ordinary);
+  for(const text of ['```markdown\n<!-- GEMINI_EDIT_MD_BEGIN -->\n# partial', '```markdown\n<!-- GEMINI_EDIT_MD_BEGIN -->\n<!-- GEMINI_EDIT_MD_BEGIN -->\n# content\n<!-- GEMINI_EDIT_MD_END -->\n```','```markdown\n<!-- GEMINI_EDIT_MD_BEGIN -->\n# content\n<!-- GEMINI_EDIT_MD_END -->'])await assert.rejects(prepareResult(job,{format:'text',text},fresh),/Incomplete or ambiguous Markdown source|Incomplete Markdown source block/);
+});
+
+test('model preference is validated and old workers cannot reserve or claim an explicit model request',async t=>{
+ const {bridge,request}=await setup(t);assert.throws(()=>makeConversation({kind:'chat',instruction:'Hi',requestedModel:'__proto__'}),/Invalid Gemini model/);const job=bridge.add(makeConversation({kind:'chat',instruction:'Hi',requestedModel:'neon-low'}));const path=`/v1/jobs/${job.id}`;
+ const base={tabId:7,url:'https://gemini.google.com/app/chat'};assert.equal((await request(path+'/delivery',base)).status,409);assert.equal(job.status,'pending');const result=await request(path+'/delivery',{...base,requestedModel:'neon-low'});assert.equal(result.status,200);const claim={action:'claim',tabId:7,deliveryId:result.data.delivery.id};assert.equal((await request(path+'/send',claim)).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-high'})).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-low'})).status,200);
 });

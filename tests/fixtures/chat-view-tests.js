@@ -24,3 +24,14 @@
  test('TSV export neutralizes spreadsheet formulas',()=>{render('<table><tr><th>Cell</th></tr><tr><td>=1+1</td></tr><tr><td>-3</td></tr></table>');Array.from(out.querySelectorAll('button')).find(b=>b.textContent==='Copy TSV').click();assert(copied==="Cell\n'=1+1\n-3");});
  status.textContent=JSON.stringify({results});
 })();
+
+;(function(){
+ const out=document.getElementById('rendered'),fixture=document.getElementById('fixture'),status=document.getElementById('test-results'),results=JSON.parse(status.textContent).results;
+ const assert=(v,m='Assertion failed')=>{if(!v)throw Error(m);};
+ function test(name,fn){out.replaceChildren();fixture.replaceChildren();try{fn();results.push({name,ok:true});}catch(e){results.push({name,ok:false,error:e.message});}}
+ test('plain and Markdown HTTP links have separate copy and open controls',()=>{let opened,copied;renderMarkdown(out,'See https://example.com/a?q=1. [docs](<https://example.com/file(a)>)',t=>copied=t,u=>opened=u);const links=out.querySelectorAll('.md-link'),copies=out.querySelectorAll('.link-copy');assert(links.length===2&&copies.length===2);copies[0].click();assert(copied==='https://example.com/a?q=1');links[1].click();assert(opened==='https://example.com/file(a)');});
+ test('HTML hyperlink with parentheses survives formatting and Copy',()=>{fixture.innerHTML='<p><a href="https://example.com/wiki/A_(B)">Docs</a></p>';let copied;renderMarkdown(out,GeminiEditReplyFormat.toMarkdown(fixture),t=>copied=t);out.querySelector('.link-copy').click();assert(copied==='https://example.com/wiki/A_(B)');});
+ test('unsafe links cannot be opened',()=>{renderMarkdown(out,'[x](command:evil) [x](file:///a) https://user:pass@example.com/x <https://example.com\\evil>',()=>{},()=>{throw Error('unexpected open');});assert(!out.querySelector('.md-link'));});
+ test('default fit table and display preferences initialize the right controls',()=>{const md='| A | B |\n| --- | --- |\n| 1 | 2 |\n\n```python\nprint(1)\n```';renderMarkdown(out,md,()=>{},null,{wideTables:false,wrapCode:true});assert(!out.querySelector('.wide-table')&&out.querySelector('.wrap-code'));Array.from(out.querySelectorAll('button')).find(b=>b.textContent==='Wide table').click();assert(out.querySelector('.wide-table'));out.replaceChildren();renderMarkdown(out,md,()=>{},null,{wideTables:true,wrapCode:false});assert(out.querySelector('.wide-table')&&!out.querySelector('.wrap-code'));});
+ status.textContent=JSON.stringify({results});
+})();

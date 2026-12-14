@@ -13,9 +13,14 @@
   const enabled = el => visible(el) && !el.matches(':disabled, [disabled]') && !el.closest('[aria-disabled="true"], [data-disabled="true"]');
   const unique = list => list.length === 1 ? list[0] : null;
   const error = message => Object.assign(new Error(message), {code:'MODEL_NOT_READY'});
-  const neon = value => /(?:^|\s)(?:gemini\s+)?(?:4\s+)?neon(?:\s|$|[(),])/i.test(norm(value));
-  const high = value => /^(?:cao|high)(?:\s|$|[():,.-])|^cực kỳ kỹ lưỡng(?:\s|$)/i.test(norm(value));
-  const low = value => /(?:^|\s)(?:low|medium|thấp|trung bình)(?:\s|$|[(),])/i.test(norm(value));
+  const choices={'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]};
+  const modelName=(value,model)=>{
+    const text=norm(value);
+    if(model==='Auto')return /^(?:auto|automatic|tự động)(?:\s|$)/i.test(text);
+    return new RegExp('^(?:gemini\\s+)?(?:4\\s+)?'+model+'(?:\\s|$|[(),])','i').test(text);
+  };
+  const levelName=(value,level)=>({High:/^(?:cao|high)(?:\s|$|[():,.-])|^cực kỳ kỹ lưỡng(?:\s|$)/i,Medium:/^(?:medium|trung bình)(?:\s|$|[():,.-])|^độ sâu cân bằng(?:\s|$)/i,Low:/^(?:low|thấp)(?:\s|$|[():,.-])|^nhanh và hiệu quả(?:\s|$)/i}[level]||/$a/).test(norm(value));
+  const exactLevel=(value,level)=>({High:/(?:^|\s)(?:high|cao)(?:\s|$|[(),])/i,Medium:/(?:^|\s)(?:medium|trung bình)(?:\s|$|[(),])/i,Low:/(?:^|\s)(?:low|thấp)(?:\s|$|[(),])/i}[level]||/$a/).test(norm(value));
   const triggerLabel = el => norm([label(el),el?.getAttribute('aria-label'),el?.getAttribute('title')].filter(Boolean).join(' '));
   function trigger(doc = document) {
     const candidates = [...doc.querySelectorAll(TRIGGER)].filter(visible);
@@ -37,78 +42,37 @@
     // A tick in a visible menu item, not the radio's unchecked outline.
     return [...el.querySelectorAll('mat-icon, [data-mat-icon-name], [data-icon], [fonticon], .material-icons, .material-symbols-outlined')].some(icon => icon.getClientRects().length && getComputedStyle(icon).visibility !== 'hidden' && !icon.closest('[hidden], [inert]') && [icon.getAttribute('data-mat-icon-name'),icon.getAttribute('data-icon'),icon.getAttribute('fonticon'),icon.textContent].some(v => /^(?:check|check_circle|done|done_all|radio_button_checked|check_small)$/i.test(norm(v))));
   }
-  function modeItem(doc = document) {
-    const all = items(doc);
-    const known = all.filter(el => el.getAttribute('data-test-id')==='bard-mode-option-e6fa609c3fa255c0' || el.getAttribute('data-testid')==='bard-mode-option-e6fa609c3fa255c0');
-    const name=/^(?:gemini\s+)?(?:4\s+)?neon$/i;
-    const matches=all.filter(el=>name.test(label(el))||/^(?:phân tích sâu hơn|deep(?:er)? analysis|deep(?:er)? thinking)\s*(?:gemini\s+)?4\s+neon$/i.test(label(el))||[...el.querySelectorAll('*')].some(child=>!child.children.length&&visible(child)&&name.test(label(child))));
-    // Do not trust an old model id that now labels a different model.
-    const preferred=known.filter(el=>matches.includes(el));
-    return unique(preferred.length ? preferred : matches);
+  function modeItem(doc = document, model='Neon') {
+    const all=items(doc);
+    const name=model==='Auto'?/^(?:auto|automatic|tự động)$/i:new RegExp('^(?:gemini\\s+)?(?:4\\s+)?'+model+'$','i');
+    const descriptions={Neon:/^(?:phân tích sâu hơn|deep(?:er)? analysis|deep(?:er)? thinking)\s*(?:gemini\s+)?4\s+neon$/i,Hydrogen:/^(?:trợ giúp hàng ngày|everyday help|daily help)\s*(?:gemini\s+)?4\s+hydrogen$/i,Auto:/^(?:auto|automatic|tự động)\s+(?:thích ứng với nhu cầu của bạn|adapts to your needs)$/i};
+    const matches=all.filter(el=>name.test(label(el))||descriptions[model]?.test(label(el))||[...el.querySelectorAll('*')].some(child=>!child.children.length&&visible(child)&&name.test(label(child))));
+    return unique(matches);
   }
   function thinkingItem(doc = document) { return unique(items(doc).filter(el => /^(?:thinking level|cấp độ tư duy|mức suy nghĩ|mức độ suy nghĩ|mức độ tư duy|mức tư duy)(?:\s|$|[:])/i.test(label(el)))); }
-  function highItem(doc = document) { return unique(items(doc).filter(el => high(label(el)))); }
-  async function ensure({composer, generating, deadline = Date.now()+9000, doc = document} = {}) {
-    const guard = () => {
-      if (Date.now() >= deadline) throw error('Timed out verifying Neon High. Prompt was not sent.');
-      if (!composer() || generating()) throw error('Gemini is not ready to change its model. Wait until it finishes.');
-    };
-    const wait = async (fn, message, limit=3200) => {
-      const until=Math.min(deadline, Date.now()+limit);
-      do { guard(); const result=fn(); if(result)return result; await sleep(100); } while(Date.now()<until);
-      throw error(message);
-    };
-    const click = el => { guard(); if(!enabled(el))throw error('The requested Gemini control is disabled. Prompt was not sent.'); el.click(); };
-    const getTrigger = () => { const el=trigger(doc); if(!el)throw error('Cannot identify the Gemini model picker. Select Neon High manually or choose Use current Gemini model.'); return el; };
-    const open = async () => {
-      if (!menus(doc).length) click(getTrigger());
-      await wait(()=>menus(doc).length, 'Cannot open the Gemini model menu. Prompt was not sent.');
-    };
-    let touched = false;
-    try {
-      guard(); let btn=await wait(()=>trigger(doc),'Cannot identify the Gemini model picker. Open Gemini and retry, or choose Use current Gemini model.');
-      if (!neon(triggerLabel(btn))) {
-        touched=true; await open();
-        const model=await wait(()=>modeItem(doc),'Neon is not available in this account or menu. Prompt was not sent.');
-        if(!checked(model))click(model);
-        await wait(()=>neon(triggerLabel(trigger(doc))),'Could not verify Neon was selected. Prompt was not sent.');
+  function levelItem(doc=document,level='High'){return unique(items(doc).filter(el=>levelName(label(el),level)));}
+  function highItem(doc=document){return levelItem(doc,'High');}
+  async function ensure({composer, generating, deadline = Date.now()+9000, doc = document, preference='neon-high'} = {}) {
+    const choice=Object.hasOwn(choices,preference)?choices[preference]:null;if(!choice)throw error('Unsupported Gemini model preference.');
+    const [model,level]=choice, requested=choice.filter(Boolean).join(' ');
+    const guard=()=>{if(Date.now()>=deadline)throw error('Timed out verifying '+requested+'. Prompt was not sent.');if(!composer()||generating())throw error('Gemini is not ready to change its model. Wait until it finishes.');};
+    const wait=async(fn,message,limit=3200)=>{const until=Math.min(deadline,Date.now()+limit);do{guard();const result=fn();if(result)return result;await sleep(100);}while(Date.now()<until);throw error(message);};
+    const click=el=>{guard();if(!enabled(el))throw error('The requested Gemini control is disabled. Prompt was not sent.');el.click();};
+    const getTrigger=()=>{const el=trigger(doc);if(!el)throw error('Cannot identify the Gemini model picker. Open Gemini and retry.');return el;};
+    const modelSelected=()=>modelName(label(trigger(doc)),model);
+    const levelSelected=()=>{const value=triggerLabel(trigger(doc));return modelSelected()&&exactLevel(value,level)&&!['High','Medium','Low'].some(other=>other!==level&&exactLevel(value,other));};
+    const open=async()=>{if(!menus(doc).length)click(getTrigger());await wait(()=>menus(doc).length,'Cannot open the Gemini model menu.');};
+    const findLevel=async()=>{await open();let option=levelItem(doc,level);if(!option){const row=await wait(()=>thinkingItem(doc),'Thinking level is unavailable.');guard();const rect=row.getBoundingClientRect();for(const type of ['pointerover','mouseover','mouseenter','mousemove'])row.dispatchEvent(new (type.startsWith('pointer')?PointerEvent:MouseEvent)(type,{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));await sleep(300);if(!levelItem(doc,level))click(row);option=await wait(()=>levelItem(doc,level),level+' thinking option was not found.');}return option;};
+    let touched=false;
+    try{
+      guard();await wait(()=>trigger(doc),'Cannot identify the Gemini model picker. Open Gemini and retry.');
+      if(!modelSelected()){touched=true;await open();const option=await wait(()=>modeItem(doc,model),model+' is not available in this account or menu.');if(!checked(option))click(option);await wait(modelSelected,'Could not verify '+model+' was selected.');}
+      if(level&&!levelSelected()){
+        touched=true;const option=await findLevel();if(!checked(option)){click(option);await sleep(300);if(!levelSelected()){await findLevel();await wait(()=>checked(levelItem(doc,level)),level+' thinking could not be verified.');}}
       }
-      // Some layouts show only "Neon" in the trigger even when High is selected.
-      // Verify the submenu's actual radio/check indicator; do not infer High.
-      btn=getTrigger(); const initial=triggerLabel(btn);
-      if (!(neon(initial) && /(?:^|\s)(?:high|cao)(?:\s|$|[(),])/i.test(initial) && !low(initial))) {
-        touched=true; await open();
-        let option=highItem(doc);
-        if(!option) {
-          const row=await wait(()=>thinkingItem(doc),'Thinking level is unavailable. Select Neon High manually or use current model.');
-          guard();
-          const rect=row.getBoundingClientRect();
-          for(const type of ['pointerover','mouseover','mouseenter','mousemove']) row.dispatchEvent(new (type.startsWith('pointer')?PointerEvent:MouseEvent)(type,{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
-          await sleep(300);
-          if(!highItem(doc))click(row);
-          option=await wait(()=>highItem(doc),'High / Cao option was not found. Prompt was not sent.');
-        }
-        if(!checked(option)) {
-          click(option); await sleep(300);
-          const current=triggerLabel(trigger(doc));
-          if (!(neon(current)&&/(?:^|\s)(?:high|cao)(?:\s|$|[(),])/i.test(current)&&!low(current))) {
-            await open();
-            if(!highItem(doc)) {
-              const row=await wait(()=>thinkingItem(doc),'Cannot reopen thinking level to verify High.');
-              const rect=row.getBoundingClientRect();
-              row.dispatchEvent(new PointerEvent('pointerover',{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
-              row.dispatchEvent(new MouseEvent('mouseover',{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
-              await sleep(300); if(!highItem(doc))click(row);
-            }
-            await wait(()=>checked(highItem(doc)), 'High / Cao could not be verified. Prompt was not sent.');
-          }
-        }
-      }
-      guard(); if(!neon(triggerLabel(getTrigger())))throw error('Neon selection changed. Prompt was not sent.');
-      return {verified:true,model:'Neon',thinking:'High'};
-    } finally {
-      if(touched && Date.now()<deadline && menus(doc).length) { const btn=trigger(doc); if(enabled(btn))btn.click(); }
-    }
+      guard();if(!modelSelected())throw error(model+' selection changed. Prompt was not sent.');
+      return {verified:true,model,thinking:level};
+    }finally{if(touched&&Date.now()<deadline&&menus(doc).length){const btn=trigger(doc);if(enabled(btn))btn.click();}}
   }
   root.GeminiEditModelPicker={ensure,trigger,checked,modeItem,thinkingItem,highItem};
 })(globalThis);

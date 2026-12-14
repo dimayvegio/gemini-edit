@@ -69,8 +69,9 @@
       if(t==='strong'||t==='b')return '**'+text.trim()+'**';
       if(t==='em'||t==='i')return '*'+text.trim()+'*';
       if(t==='a'){
-        const href=node.getAttribute('href')||'';let safe='';try{const u=new URL(href);if(['https:','http:'].includes(u.protocol)&&!u.username&&!u.password&&!/[\s()<>]/.test(href))safe=href;}catch{}
-        return safe?'['+text.trim()+']('+safe+')':text;
+        const href=node.getAttribute('href')||'';let safe='';try{const u=new URL(href);if(/^https?:\/\//i.test(href)&&['https:','http:'].includes(u.protocol)&&u.hostname&&!u.username&&!u.password&&!/[\u0000-\u0020\u007f<>\\]/.test(href))safe=href;}catch{}
+        // Angle-wrapped Markdown destinations preserve parentheses; escape pipes for tables.
+        return safe?'['+text.trim()+'](<'+safe.replace(/\|/g,'\\|')+'>)':text;
       }
       if(t==='blockquote')return block(text.trim().split('\n').map(s=>'> '+s).join('\n'));
       if(['p','div','section','article','li','paragraph','response-paragraph'].includes(t)||r==='paragraph'||['block','flow-root','flex','grid','list-item'].includes(style(node)?.display))return block(text);

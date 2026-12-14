@@ -241,6 +241,7 @@ class Bridge extends EventEmitter {
       if (match[2] === 'send') {
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Send does not match the current Gemini delivery.' });
         if (body.action === 'claim') {
+          if(job.requestedModel&&body.requestedModel!==job.requestedModel)return reply(409,{error:'Model preference not verified. Update both Gemini Edit extensions.'});
           if (job.status !== 'delivered') return reply(409, { error: 'This request is no longer waiting to be sent.' });
           if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'Send was already attempted for this request. Check Gemini before creating another request.' });
           job.retryRequested=false;
@@ -261,6 +262,7 @@ class Bridge extends EventEmitter {
         return reply(200, { send: publicJob(job).send });
       }
       if (match[2] === 'delivery') {
+        if(job.requestedModel&&body.requestedModel!==job.requestedModel)return reply(409,{error:'Model preference not verified. Update both Gemini Edit extensions.'});
         if (!['pending', 'delivered'].includes(job.status)) return reply(409, { error: 'This request is no longer waiting for Gemini.' });
         if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'This request was already sent or its Send result is uncertain. Check Gemini before creating another request.' });
         if (!Number.isInteger(body.tabId) || body.tabId < 0 || typeof body.url !== 'string' || !/^https:\/\/gemini\.google\.com\//.test(body.url)) return reply(400, { error: 'Expected a Gemini tab.' });

@@ -14,7 +14,8 @@ function createSessions(){
     }}}
   function titleFrom(id,instruction){const item=get(id);if(item.title==='New chat')rename(id,String(instruction).replace(/\s+/g,' ').trim().slice(0,54)||'Chat');}
   function remove(id){get(id);items.delete(id);if(active===id){active=[...items.keys()].at(-1)||null;if(!active)create();}}
+  function reset(id=active){const previous=get(id),replacement={id:randomUUID(),title:previous.title,url:null,uncertain:false};items.delete(id);items.set(replacement.id,replacement);if(active===id)active=replacement.id;return replacement;}
   function list(jobs){return [...items.values()].reverse().map(item=>({id:item.id,title:item.title,uncertain:item.uncertain,active:[...jobs.values()].some(j=>j.sessionId===item.id&&['pending','delivered'].includes(j.status))}));}
-  create();return {create,get,select,rename,sync,titleFrom,remove,list,get active(){return active;}};
+  create();return {create,get,select,rename,sync,titleFrom,remove,reset,list,get active(){return active;}};
 }
 module.exports={createSessions,route,isId};

@@ -73,3 +73,61 @@ test('unsupported or combined tools cannot queue a request',async()=>{
     assert.match(s.errors[0],/Gemini tool/);
   }
 });
+
+test('direct and reviewed queue notices expire on progress, delivery and terminal outcomes',async()=>{
+  for(const outcome of ['progress','delivered','completed','failed','cancelled','deleted']){
+    const s=setup();
+    const request={kind:'chat',instruction:'Explain FIFO'};
+    if(outcome==='completed'){
+      await s.call({type:'prepare',...request});
+      await s.call({type:'send',id:s.state().draft.id});
+      assert.match(s.state().notice,/Reviewed prompt queued/);
+    }else await s.call({type:'sendDirect',...request});
+    const job=s.bridge.jobs.get(s.state().lastQueuedId);
+    assert.match(s.state().notice,/queued/);
+    if(outcome==='progress')job.progress={phase:'blocked',text:'Choose account'};
+    else if(outcome==='deleted')s.bridge.jobs.delete(job.id);
+    else job.status=outcome;
+    await s.call({type:'ready'});
+    assert.equal(s.state().notice,'',outcome);
+    assert.equal(s.state().lastQueuedId,job.id);
+  }
+});
+test('an older job completing does not clear a newer error or preview notice',async()=>{
+  const s=setup();
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Question'});
+  const job=s.bridge.jobs.get(s.state().lastQueuedId);
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Too early'});
+  job.status='completed';
+  await s.call({type:'ready'});
+  assert.match(s.state().notice,/Finish or cancel/);
+  await s.call({type:'prepare',kind:'chat',instruction:'Another question'});
+  await s.call({type:'ready'});
+  assert.match(s.state().notice,/Review the exact prompt/);
+});
+test('Open original uses the latest verified account-bound route and rejects stale clicks',async()=>{
+  const s=setup();
+  const activeChat=s.state().activeChat;
+  await s.call({type:'sendDirect',kind:'chat',instruction:'A'});
+  const job=s.bridge.jobs.get(s.state().lastQueuedId);
+  assert.equal(s.state().sourceUrl,null);
+  const url='https://gemini.google.com/u/4/app/apb';
+  for(const invalid of ['https://gemini.google.com.evil/app/b','https://gemini.google.com/app',url+'?authuser=2']){
+    job.delivery={observedUrl:invalid};
+    await s.call({type:'ready'});
+    assert.equal(s.state().sourceUrl,null);
+  }
+  job.delivery={observedUrl:url};
+  await s.call({type:'ready'});
+  assert.equal(s.state().sourceUrl,url);
+  await s.call({type:'openOriginal',url});
+  job.status='completed';job.conversationUrl=url;job.delivery=null;
+  await s.call({type:'ready'});
+  assert.equal(s.state().sourceUrl,url);
+  await s.call({type:'openOriginal',url:url.replace('/u/4','/u/1')});
+  await s.call({type:'newChat'});
+  assert.equal(s.state().sourceUrl,null);
+  await s.call({type:'openOriginal',activeChat,url});
+  assert.deepEqual(s.opened,[url]);
+  assert.match(s.errors.at(-1),/chat changed/);
+});

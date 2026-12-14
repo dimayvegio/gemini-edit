@@ -150,3 +150,57 @@ test('chat Send revalidates all context files after the last asynchronous open',
   assert.match(errors.at(-1),/document changed/);
   assert.ok(current.draft);
 });
+
+test('chat Markdown export saves only visible turns in a new local workspace file',async t=>{
+  const {createChatPanel}=require('../extensions/vscode/src/chat-panel');
+  const s=setup(t),errors=[];
+  let receive,current,disposed;
+  s.vscode.ViewColumn={Beside:2};
+  s.vscode.window.createWebviewPanel=()=>({
+    webview:{postMessage:state=>{if(state.type==='state')current=state;},onDidReceiveMessage:fn=>{receive=fn;}},
+    onDidDispose(fn){disposed=fn;},onDidChangeViewState(){}
+  });
+  const panel=createChatPanel({
+    vscode:s.vscode,security:s.security,requireBridge:()=>s.bridge,report:e=>errors.push(e.message)
+  });
+  panel.open();
+  receive({type:'ready'});
+  const chat=current.activeChat;
+  const run=async (extra={})=>{
+    receive({type:'exportMarkdown',activeChat:chat,...extra});
+    for(let i=0;i<100;i++){
+      await new Promise(resolve=>setTimeout(resolve,1));
+      if(!current.busy||extra.close)return;
+    }
+    throw Error('Export timed out');
+  };
+  const first={id:'one',sessionId:chat,kind:'chat',status:'completed',instruction:'Xin chào',reply:'**Hello**',prompt:'Hidden prompt',targets:[{fullText:'Hidden source'}]};
+  s.bridge.add(first);
+  s.bridge.add({...first,id:'other',sessionId:'other',instruction:'Other chat'});
+  s.bridge.add({...first,id:'edit',kind:'edit',instruction:'Hidden proposal'});
+  s.bridge.add({...first,id:'two',kind:'agent',instruction:'Explain FIFO',reply:'```sv\nlogic full;\n```'});
+  const file=path.join(s.root,'chat.md');
+  s.settings.save=null;
+  await run();
+  assert.equal(fs.existsSync(file),false);
+  s.settings.save=fileUri(file);
+  await run({activeChat:'other'});
+  assert.equal(fs.existsSync(file),false);
+  await run({text:'Forged export'});
+  const text=fs.readFileSync(file,'utf8');
+  assert.equal(text,'## You\n\nXin chào\n\n## Gemini\n\n**Hello**\n\n---\n\n## You\n\nExplain FIFO\n\n## Gemini\n\n```sv\nlogic full;\n```\n');
+  first.reply='Do not overwrite';
+  await run();
+  assert.match(errors.at(-1),/already exists/);
+  assert.equal(fs.readFileSync(file,'utf8'),text);
+  for(const name of ['other.js','.env.md']){
+    const pathName=path.join(s.root,name);
+    s.settings.save=fileUri(pathName);
+    await run();
+    assert.equal(fs.existsSync(pathName),false);
+  }
+  const late=path.join(s.root,'closed.md');
+  s.vscode.window.showSaveDialog=async()=>{disposed();return fileUri(late);};
+  await run({close:true});
+  assert.equal(fs.existsSync(late),false);
+});

@@ -82,51 +82,72 @@ function parseAgentReply(text, targets) {
 // converter may change the outer fence length or drop its language label.
 // Only unwrap an unambiguous, complete transport envelope; ordinary Markdown
 // (including example code blocks) remains a compatible fallback.
-const EXTRA_BEGIN='<!-- GEMINI_EDIT_EXTRA_BEGIN -->';
-const EXTRA_END='<!-- GEMINI_EDIT_EXTRA_END -->';
+// Handle padding, direction marks and Markdown escaping from Gemini's
+// converter only on standalone transport lines. Never rewrite the answer.
+function transportLine(line) {
+  return line.replace(/[\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,'').trim();
+}
+function marker(line) {
+  const token=transportLine(line).replace(/\\([<>_])/g,'$1');
+  return /^(?:<!--|&lt;!--)\s*GEMINI_EDIT_(MD_BEGIN|MD_END|EXTRA_BEGIN|EXTRA_END)\s*(?:-->|--&gt;)$/.exec(token)?.[1];
+}
 function supplementalBlocks(lines, keepPlain) {
   const blocks=[];
-  let extra=false,chunk=[];
+  let extra=false,hasPlain=false,chunk=[];
   function flush() {
     const block=chunk.join('\n').trim();
-    if (block && (extra || (keepPlain && !/^(?:copy(?: code)?|sao chép(?: mã)?)$/i.test(block)))) blocks.push(block);
+    if (transportLine(block) && (extra || (keepPlain && !/^(?:copy(?: code)?|sao chép(?: mã)?)$/i.test(block)))) {
+      if (!extra) hasPlain=true;
+      blocks.push(block);
+    }
     chunk=[];
   }
   for (const line of lines) {
-    const marker=line.trim();
-    if (marker===EXTRA_BEGIN || marker===EXTRA_END) {
+    const tag=marker(line);
+    if (tag==='EXTRA_BEGIN' || tag==='EXTRA_END') {
+      if (extra===(tag==='EXTRA_BEGIN')) throw Error('Incomplete or ambiguous widget content. Check the original Gemini answer.');
       flush();
-      extra=marker===EXTRA_BEGIN;
+      extra=tag==='EXTRA_BEGIN';
     } else chunk.push(line);
   }
+  if (extra) throw Error('Incomplete widget content. Check the original Gemini answer.');
   flush();
-  return blocks;
+  return {blocks,hasPlain};
 }
 function unwrapMarkdown(text) {
   const lines = text.replace(/\r\n?/g,'\n').split('\n');
   const begin = [], end = [];
+  let hasExtra=false;
   for (let i=0;i<lines.length;i++) {
-    if (lines[i].trim()==='<!-- GEMINI_EDIT_MD_BEGIN -->') begin.push(i);
-    if (lines[i].trim()==='<!-- GEMINI_EDIT_MD_END -->') end.push(i);
+    const tag=marker(lines[i]);
+    if (tag==='MD_BEGIN') begin.push(i);
+    if (tag==='MD_END') end.push(i);
+    if (tag==='EXTRA_BEGIN' || tag==='EXTRA_END') hasExtra=true;
   }
   if (!begin.length && !end.length) {
-    // No transport envelope: preserve ordinary converted Markdown verbatim.
-    if (!lines.some(line=>line.trim()===EXTRA_BEGIN || line.trim()===EXTRA_END)) return text;
-    const plain=lines.filter(line=>line.trim()!==EXTRA_BEGIN && line.trim()!==EXTRA_END).join('\n').trim();
-    if (!plain) throw Error('Gemini returned an empty Markdown answer.');
-    return plain;
+    // A real widget can arrive on its own, or before ordinary Markdown.
+    // Only the former is missing a separate textual answer.
+    if (!hasExtra) return text;
+    const {blocks,hasPlain}=supplementalBlocks(lines,true);
+    if (!blocks.length) throw Error('Gemini returned an empty Markdown answer.');
+    if (!hasPlain) blocks.unshift('> Widget only. No text answer captured. **Open in Gemini**.');
+    return blocks.join('\n\n');
   }
   if (begin.length!==1 || end.length!==1 || end[0]<=begin[0]) throw Error('Incomplete or ambiguous Markdown source. Check the original Gemini answer.');
-  const open = /^\s*(`{3,}|~{3,})[ \t]*(?:markdown|md)?\s*$/i.exec(lines[begin[0]-1]||'');
-  const close = (lines[end[0]+1]||'').trim();
+  let first=begin[0]-1,last=end[0]+1;
+  while (first>=0 && !transportLine(lines[first])) first--;
+  while (last<lines.length && !transportLine(lines[last])) last++;
+  const fence=line=>transportLine(line||'').replace(/\\([`~])/g,'$1');
+  const open=/^(`{3,}|~{3,})[ \t]*(?:markdown|md|text|plaintext|txt)?$/i.exec(fence(lines[first]));
+  const close=fence(lines[last]);
   if (!open || close.length<open[1].length || !close.split('').every(c=>c===open[1][0])) throw Error('Incomplete Markdown source block. Check the original Gemini answer.');
   const value=lines.slice(begin[0]+1,end[0]).join('\n');
-  if (!value.trim()) throw Error('Gemini returned an empty Markdown answer.');
+  if (!transportLine(value)) throw Error('Gemini returned an empty Markdown answer.');
   // Gemini can present an actual widget before the model's Markdown
   // and/or append prose below it. Include only tagged prefix blocks, never
   // scrape headers; retain trailing answer text. Do not modify fenced code.
-  const before=supplementalBlocks(lines.slice(0,begin[0]-1),false);
-  const after=supplementalBlocks(lines.slice(end[0]+2),true);
+  const before=supplementalBlocks(lines.slice(0,first),false).blocks;
+  const after=supplementalBlocks(lines.slice(last+1),true).blocks;
   const key=block=>block.replace(/\s+/g,' ').trim();
   const seen=new Set([key(value)]);
   function unique(block) {

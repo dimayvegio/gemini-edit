@@ -128,12 +128,13 @@ function client(renderMarkdown){
   const post=(type,extra={})=>vscode.postMessage({type,activeChat:state.activeChat,...extra});
   const copyText=text=>post('copyText',{text});
   const openLink=url=>post('openLink',{url});
+  $('openOriginal').addEventListener('click',()=>{if(state.sourceUrl)post('openOriginal',{url:state.sourceUrl});});
   const position=()=>{const scroll=$('scroll');return {top:scroll.scrollTop,pinned:scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<100};};
   const updateJump=()=>{$('jumpLatest').hidden=position().pinned;};
   const restoreScroll=(pos,force=false)=>{const scroll=$('scroll');scroll.scrollTop=force||pos.pinned?scroll.scrollHeight:pos.top;updateJump();};
   $('scroll').addEventListener('scroll',updateJump,{passive:true});
   $('jumpLatest').addEventListener('click',()=>restoreScroll(position(),true));
-  for(const type of ['pair','files','clear','clearHistory','newChat'])$(type).addEventListener('click',()=>post(type));
+  for(const type of ['pair','files','clear','clearHistory','newChat','exportMarkdown'])$(type).addEventListener('click',()=>post(type));
   if(window.innerWidth<421){$('layout').classList.add('sidebar-hidden');$('toggleChats').setAttribute('aria-expanded','false');}
   $('toggleChats').addEventListener('click',()=>{const closed=$('layout').classList.toggle('sidebar-hidden');$('toggleChats').setAttribute('aria-expanded',String(!closed));});
   $('chatSearch').addEventListener('input',()=>{lastChats='';showChats();});
@@ -192,6 +193,10 @@ function client(renderMarkdown){
     if(event.data?.type!=='state')return;const pos=position(),previous=state.draft,previousQueued=state.lastQueuedId,previousChat=state.activeChat;state=event.data;
     const switching=previousChat!==state.activeChat;if(switching){if(previousChat)inputs.set(previousChat,{text:$('message').value,mode:$('mode').value,model:chatModel,scroll:pos});const saved=inputs.get(state.activeChat);$('message').value=saved?.text||'';$('mode').value=saved?.mode||'chat';chatModel=Object.hasOwn(models,saved?.model)?saved.model:'neon-high';$('message').style.height='auto';}for(const key of inputs.keys())if(!state.chats?.some(chat=>chat.id===key))inputs.delete(key);
     $('chatTitle').textContent=state.chatTitle||'New chat';$('newChat').disabled=state.busy;showChats();
+    const source=$('openOriginal');
+    source.hidden=!state.sourceUrl;source.disabled=state.busy||!state.sourceUrl;
+    source.title=state.sourceUrl||'';
+    $('exportMarkdown').disabled=state.busy||!state.jobs.length;
     const bg=Number.isFinite(state.backgroundAge)&&state.backgroundAge<=75;$('connection').textContent=bg?'Background active · '+state.backgroundAge+'s ago':state.connected?'Side panel connected · waiting for worker':'Pair Chrome / waiting for worker';$('connection').classList.toggle('online',bg);
     $('fileList').replaceChildren();for(const name of state.files)el('span',name,$('fileList')).className='chip';$('context').hidden=!state.files.length;
     $('notice').textContent=state.notice||'';$('notice').hidden=!state.notice;$('draft').hidden=!state.draft;$('preview').textContent=state.draft?.prompt||'';
@@ -220,7 +225,7 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
 /* Measure the conversation rather than the window: the chat sidebar may be
    docked or hidden. The composer keeps one tab order at every width. */
 .assistant-head{flex-wrap:wrap;gap:5px 8px}
-.open-gemini{color:var(--blue)}
+.open-gemini,#openOriginal{color:var(--blue)}
 .composer{container:composer / inline-size;border-radius:16px}
 .composer:focus-within{border-color:var(--vscode-focusBorder,var(--blue))}
 .composer textarea{color:var(--vscode-input-foreground,var(--fg))}
@@ -256,7 +261,7 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
   .toolbar{grid-template-columns:minmax(0,1fr)}
   .toolbar select{grid-column:span 1}
 }
-</style></head><body><header class="header"><button id="toggleChats" aria-label="Toggle chats" aria-expanded="true">☰</button><span class="title" id="chatTitle">Gemini Edit</span><span id="connection" class="connection"></span><button id="pair">Pair</button><button id="clearHistory" title="Delete local messages and reset Gemini context">Clear messages</button></header><div id="layout"><aside class="sidebar" aria-label="Chats"><button id="newChat">＋ New chat</button><div class="sidebar-top">Recent chats</div><input id="chatSearch" placeholder="Search chats" aria-label="Search chats"><nav id="chatList"></nav></aside><section class="conversation"><main id="scroll" aria-label="Conversation and proposals"><div id="history"></div></main><button id="jumpLatest" class="jump-latest" hidden aria-label="Jump to latest message">↓ Latest message</button><div id="actionStatus" class="action-status" role="status" aria-live="polite" hidden></div><footer class="composer-area"><section id="draft" hidden><strong>Review outgoing prompt</strong><div id="previewModel" class="muted"></div><pre id="preview"></pre><div class="actions"><button id="send" class="send">Send reviewed prompt</button><button id="discard">Discard</button></div></section><p id="notice" role="status" hidden></p><section class="composer">
+</style></head><body><header class="header"><button id="toggleChats" aria-label="Toggle chats" aria-expanded="true">☰</button><span class="title" id="chatTitle">Gemini Edit</span><span id="connection" class="connection"></span><button id="openOriginal" aria-label="Open original chat in Gemini" hidden>Open in Gemini</button><button id="pair">Pair</button><button id="clearHistory" title="Delete local messages and reset Gemini context">Clear messages</button></header><div id="layout"><aside class="sidebar" aria-label="Chats"><button id="newChat">＋ New chat</button><div class="sidebar-top">Recent chats</div><input id="chatSearch" placeholder="Search chats" aria-label="Search chats"><nav id="chatList"></nav></aside><section class="conversation"><main id="scroll" aria-label="Conversation and proposals"><div id="history"></div></main><button id="jumpLatest" class="jump-latest" hidden aria-label="Jump to latest message">↓ Latest message</button><div id="actionStatus" class="action-status" role="status" aria-live="polite" hidden></div><footer class="composer-area"><section id="draft" hidden><strong>Review outgoing prompt</strong><div id="previewModel" class="muted"></div><pre id="preview"></pre><div class="actions"><button id="send" class="send">Send reviewed prompt</button><button id="discard">Discard</button></div></section><p id="notice" role="status" hidden></p><section class="composer">
   <div id="context" hidden><div id="fileList"></div><button id="clear" hidden>Clear files</button></div>
   <textarea id="message" rows="2" placeholder="Ask Gemini…" aria-label="Message" aria-describedby="modeHint"></textarea>
   <p id="modeHint" role="status" hidden></p>
@@ -280,6 +285,7 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
     <label>Answer <select id="answerFormat"><option value="rendered">Rendered</option><option value="raw">Markdown</option></select></label>
     <label>Tables <select id="tableLayout"><option value="fit">Fit width</option><option value="wide">Wide</option></select></label>
     <label><input id="codeWrap" type="checkbox"> Wrap code</label>
+    <button id="exportMarkdown" class="icon-button" title="Save the local messages in this chat to a new workspace file" disabled>Export chat (.md)</button>
   </div>
 </section><p class="hint">Enter to send · Shift+Enter for a new line · Selected files are sent to Gemini · Review changes before applying</p></footer></section></div><script nonce="${nonce}">(${client.toString()})(${renderMarkdown.toString()});</script></body></html>`;}
 module.exports={html,renderMarkdown};

@@ -39,6 +39,62 @@
       const walkCode=node=>{if(node.nodeType===3)return node.data;if(node.nodeType!==1||hidden(node))return '';if(tag(node)==='br')return '\n';const value=Array.from(node.childNodes,walkCode).join('');return ['div','p','code-line'].includes(tag(node))||node.classList.contains('code-line')?value+(value.endsWith('\n')?'':'\n'):value;};
       return Array.from(el.childNodes,walkCode).join('');
     }
+    function weatherCard(node, rendered) {
+      const unitText = el => String(el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim();
+      const controls = [...node.querySelectorAll('button,[role="tab"],[role="radio"],[role="button"]')]
+        .filter(el => !el.closest('[hidden], [aria-hidden="true"]') && el.getClientRects().length && style(el)?.visibility !== 'hidden');
+      const chosen = controls.filter(el => ['aria-pressed','aria-selected','aria-checked','data-selected','data-active'].some(key => el.getAttribute(key)==='true') ||
+        el.matches('.selected,.active,[aria-current="true"]'));
+      const units = new Set(chosen.flatMap(el=>[...unitText(el).matchAll(/°\s*([CF])\b|\b(Celsius|Fahrenheit)\b/gi)].map(match=>'°'+(match[1]||match[2][0]).toUpperCase())));
+      const valueUnits = new Set([...rendered.matchAll(/\d\s*°\s*([CF])\b/gi)].map(match=>'°'+match[1].toUpperCase()));
+      // If the temperature values themselves carry one consistent explicit
+      // suffix, use that. Never infer units from numerical magnitudes.
+      const observed=new Set([...units,...valueUnits]);
+      const unit = observed.size===1 ? [...observed][0] : null;
+      // Visual day strips often expose day, rain, and temperatures as three
+      // adjacent block elements. Compact only a contiguous lossless match.
+      const lines=rendered.split('\n').map(s=>s.trim()).filter(Boolean);
+      const day=/^(?:- )?(?:CN|T[2-7]|(?:Thứ [2-7]|Chủ Nhật)|Sun(?:day)?|Mon(?:day)?|Tue(?:sday)?|Wed(?:nesday)?|Thu(?:rsday)?|Fri(?:day)?|Sat(?:urday)?)$/iu;
+      const temperatures=/^([+-]?\d+(?:[.,]\d+)?\s*°(?:[CF])?)\s*\/\s*([+-]?\d+(?:[.,]\d+)?\s*°(?:[CF])?)$/i;
+      let start=-1,end=-1;
+      const rows=[];
+      for(let i=0;i+2<lines.length;i++){
+        const temp=temperatures.exec(lines[i+2]);
+        if(day.test(lines[i]) && /^\d{1,3}%$/.test(lines[i+1]) && temp){
+          if(start<0)start=i;
+          else if(i!==end)break;
+          const format = t => unit && /°$/.test(t) ? t+unit.at(-1) : t;
+          rows.push([lines[i].replace(/^- /,''),format(temp[1]),format(temp[2]),lines[i+1]]);
+          end=i+3;i+=2;
+        } else if(start>=0)break;
+      }
+      const status = unit ? 'Weather widget · '+unit : 'Weather widget · temperature unit not verified';
+      if(rows.length<2)return '**'+status+'**\n\n'+rendered;
+      const md = ['| Day | Low | High | Rain |','| --- | --- | --- | --- |',...rows.map(cols=>'| '+cols.join(' | ')+' |')].join('\n');
+      return ['**'+status+'**',lines.slice(0,start).join('\n\n'),md,lines.slice(end).join('\n\n')].filter(Boolean).join('\n\n');
+    }
+    function transport(el){
+      if(!root.GeminiEditReplyDOM?.transportSelector || !el.matches(root.GeminiEditReplyDOM.transportSelector))return '';
+      const begin='<!-- GEMINI_EDIT_MD_BEGIN -->', end='<!-- GEMINI_EDIT_MD_END -->';
+      const content=el.textContent || '';
+      if(!content.includes(begin) || !content.includes(end))return '';
+      // Prefer the narrow source node to a surrounding layout container.
+      if((root.GeminiEditReplyDOM.widgetSelector && el.querySelector(root.GeminiEditReplyDOM.widgetSelector)) || [...el.querySelectorAll(root.GeminiEditReplyDOM.transportSelector)].some(child=>!hidden(child) &&
+        (child.textContent||'').includes(begin) && (child.textContent||'').includes(end)))return '';
+      const clean=s=>String(s||'').replace(/\r\n?/g,'\n').split('\n');
+      // Do not fall back to textContent: it can contain hidden drafts and
+      // alternate lines. innerText is only safe here if no descendants were
+      // excluded from the Markdown walk by accessibility/style rules.
+      const canUseRendered = ![...el.querySelectorAll('*')].some(hidden);
+      for(const value of [rawCode(el),canUseRendered && el.innerText]){
+        const rows=clean(value), starts=rows.flatMap((s,i)=>s.trim()===begin?[i]:[]), stops=rows.flatMap((s,i)=>s.trim()===end?[i]:[]);
+        if(starts.length!==1 || stops.length!==1 || starts[0]>=stops[0]-1)continue;
+        const raw=rows.slice(starts[0],stops[0]+1).join('\n');
+        const ticks=fence(raw);
+        return '\n\n'+ticks+'markdown\n'+raw+'\n'+ticks+'\n\n';
+      }
+      return '';
+    }
     function codeBlock(el){
       const code=el.querySelector('pre code, code')||el.querySelector('pre, .code-container, [data-code]')||el;
       const raw=rawCode(code),ticks=fence(raw);
@@ -53,9 +109,11 @@
       const widgetSelector=root.GeminiEditReplyDOM?.widgetSelector;
       if(widgetSelector&&node.matches(widgetSelector)&&!node.parentElement?.closest(widgetSelector)){
         const rendered=content(node).trim();
-        return rendered ? block('<!-- GEMINI_EDIT_EXTRA_BEGIN -->\n'+rendered+'\n<!-- GEMINI_EDIT_EXTRA_END -->') : '';
+        return rendered ? block('<!-- GEMINI_EDIT_EXTRA_BEGIN -->\n'+weatherCard(node,rendered)+'\n<!-- GEMINI_EDIT_EXTRA_END -->') : '';
       }
 
+      const recovered=transport(node);
+      if(recovered)return recovered;
       if(t==='pre'||t==='code-block'||(node.classList.contains('code-block')&&node.querySelector('pre,code,[data-code]')))return codeBlock(node);
       if(t==='code'){const raw=rawCode(node),ticks=fence(raw,1);return ticks+raw+ticks;}
       if(isTable(node))return table(node);

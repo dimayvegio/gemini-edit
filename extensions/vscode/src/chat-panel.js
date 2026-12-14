@@ -11,18 +11,36 @@ const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } =
 function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report }) {
   const sessions=createSessions(), chatContexts=new Map();
   let panel = null, selected = [], draft = null, busy = false, notice = '', lastQueuedId = null;
+  let queueNotice = '';
+  // Never infer a Gemini conversation from an answer link or from the Chrome
+  // account preference. Only use canonical routes from this chat's jobs.
+  function sourceFor(job) {
+    return [job.delivery?.observedUrl,job.conversationUrl,job.sessionUrl]
+      .find(url=>typeof url==='string' && route(url)===url) || null;
+  }
+  function latestSource(bridge) {
+    let latest=null;
+    for(const job of bridge.jobs.values()){
+      if(isConversation(job)&&job.sessionId===sessions.active)latest=sourceFor(job)||latest;
+    }
+    return latest;
+  }
   function render() {
     let bridge;
     try { bridge = requireBridge(); } catch { return; }
     sessions.sync(bridge.jobs);
     if (!panel) return;
+    // A queue acknowledgement is not a permanent notice. Once Chrome has
+    // reported progress, let the turn show its real status (or its answer).
+    const queued=bridge.jobs.get(lastQueuedId);
+    if(queued?.status!=='pending'||queued.sessionId!==sessions.active||queued.progress)queueNotice='';
     const jobs = [...bridge.jobs.values()].filter(job=>isConversation(job)&&job.sessionId===sessions.active).map(job => ({
       id: job.id, kind: job.kind, requestedTool: job.requestedTool || 'chat',
-      geminiUrl: route(job.delivery?.observedUrl) || route(job.conversationUrl) || route(job.sessionUrl),
+      geminiUrl: sourceFor(job),
       requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
       files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename, status:child.status}))
     }));
-    void panel.webview.postMessage({type:'state', busy, notice, lastQueuedId, activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
+    void panel.webview.postMessage({type:'state', busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
   }
   async function openTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -76,16 +94,46 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     const bridge=requireBridge();
     if([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===item.sessionId&&['pending','delivered'].includes(job.status))) throw new Error('Another conversation is still pending.');
     bridge.add(item); sessions.titleFrom(item.sessionId,item.instruction); lastQueuedId=item.id; draft=null; selected=[];
-    notice=(direct?'Prompt queued.':'Reviewed prompt queued.')+' Keep Chrome running.' +
+    notice='';
+    queueNotice=(direct?'Prompt queued.':'Reviewed prompt queued.')+' Keep Chrome running.' +
       (item.requestedTool==='deep-research'?' Review the plan and start research in Gemini Web.':
         item.requestedTool==='image'?' View and save the image in Gemini Web.':'');
+  }
+  async function exportMarkdown(owner) {
+    const bridge=requireBridge(),chat=sessions.active;
+    const folder=vscode.workspace.workspaceFolders?.find(item=>item.uri.scheme==='file');
+    if(!vscode.workspace.isTrusted||!folder)throw Error('Open a trusted local workspace to export a chat.');
+    // Snapshot only user-visible text, never the transport prompt, attachments,
+    // model/context settings, suggested edits or other conversations.
+    const turns=[];
+    for(const job of bridge.jobs.values()){
+      if(!isConversation(job)||job.sessionId!==chat)continue;
+      const parts=['## You',job.instruction];
+      if(job.reply)parts.push('## Gemini',job.reply);
+      turns.push(parts.join('\n\n'));
+    }
+    if(!turns.length)throw Error('No local messages to export.');
+    const target=await vscode.window.showSaveDialog({
+      title:'Export local chat to a new workspace file',saveLabel:'Export Markdown',
+      defaultUri:vscode.Uri.joinPath(folder.uri,'gemini-chat.md'),filters:{Markdown:['md']}
+    });
+    if(!target||panel!==owner||sessions.active!==chat||requireBridge()!==bridge)return;
+    const file=security.assertFile(target,true);
+    if(!/\.md$/i.test(file))throw Error('Choose a new Markdown (.md) file.');
+    try{
+      await fs.promises.writeFile(file,turns.join('\n\n---\n\n')+'\n',{flag:'wx',mode:0o600});
+    }catch(error){
+      if(error.code==='EEXIST')throw Error('That file already exists. Export to a new .md file.');
+      throw error;
+    }
+    if(panel===owner)void owner.webview.postMessage({type:'actionResult',message:'Local chat exported to '+vscode.workspace.asRelativePath(target)});
   }
   async function handle(message, owner) {
     if(panel!==owner||!message||typeof message.type!=='string') return;
     if(message.type==='ready'){render();return;}
     // Clipboard and explicit external navigation do not mutate conversation state.
     // Allow them while a prompt preview/send/review is busy, and acknowledge the result.
-    if(message.type==='copyText'||message.type==='openLink'){
+    if(message.type==='copyText'||message.type==='openLink'||message.type==='openOriginal'){
       let result;
       try{
         if(message.type==='copyText'){
@@ -93,6 +141,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           result='Copied to clipboard';
         }else{
           const raw=boundedText(message.url,'Link',16384);
+          if(message.type==='openOriginal'&&(message.activeChat!==sessions.active || raw!==latestSource(requireBridge())))throw Error('Gemini chat changed. Check the active conversation and try again.');
           if(!/^https?:\/\//i.test(raw)||/[\u0000-\u0020\u007f<>\\]/.test(raw))throw Error('Only valid HTTP/HTTPS links can be opened.');
           const url=new URL(raw);
           if(!['http:','https:'].includes(url.protocol)||!url.hostname||url.username||url.password)throw Error('Only valid HTTP/HTTPS links without credentials can be opened.');
@@ -104,7 +153,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       return;
     }
     if(busy)return;
-    busy=true; notice='';render();
+    busy=true; notice='';queueNotice='';render();
     try {
       // Webview messages are asynchronous. A click/Enter from the previous
       // render must never send a prompt or modify files in the new chat.
@@ -132,6 +181,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           if(wasActive){const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];draft=saved?.draft||null;lastQueuedId=saved?.lastQueuedId||null;}
           notice='Local chat deleted.';break;
         }
+        case 'exportMarkdown': await exportMarkdown(owner);break;
         case 'pair': await vscode.commands.executeCommand('geminiEdit.pair');break;
         case 'files': await pickFiles();break;
         case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];break;

@@ -28,7 +28,16 @@
     check('table, mode and account slot remain visible',document.querySelector('tbody td')?.textContent==='Fri'&&document.querySelector('.model-label')?.textContent==='Deep search (prompt)'&&document.querySelector('.account-slot')?.textContent==='Account /u/2');
     document.querySelector('.open-gemini').click();
     check('original account link opens only on click',last().type==='openLink'&&last().url===job.geminiUrl);
+    const source=$('openOriginal');
+    check('no guessed original link before the host confirms a conversation',source.hidden);
+    state('a',{sourceUrl:job.geminiUrl,jobs:[{...job,reply:'Line\n'.repeat(100)}]});
+    $('scroll').scrollTop=0;
+    source.click();
+    check('header opens the active original without scrolling to the final turn',!source.hidden&&source.closest('header')&&last().type==='openOriginal'&&last().activeChat==='a'&&last().url===job.geminiUrl);
+    state('a',{jobs:[job],sourceUrl:job.geminiUrl});
     $('displayToggle').click();
+    $('exportMarkdown').click();
+    check('Export requests only the active chat, without content from the webview',last().type==='exportMarkdown'&&last().activeChat==='a'&&Object.keys(last()).length===2);
     choose('answerFormat','raw');
     check('Display toggles literal Markdown',!$('displayControls').hidden&&document.querySelector('.raw-markdown')?.textContent===job.reply);
     $('displayToggle').click();
@@ -40,6 +49,8 @@
     state('a',{draft});
     check('preview locks the mode, model and direct send',mode.disabled&&model.disabled&&$('sendDirect').disabled&&$('previewModel').textContent.includes('Create image'));
     state('b');
+    check('new chat removes the old original link',source.hidden&&source.disabled&&!source.title);
+    check('nothing to export in a blank chat',$('exportMarkdown').disabled);
     check('new chat starts with a clean composer',mode.value==='chat'&&model.value==='neon-high'&&!model.disabled&&$('message').value==='');
     state('a',{draft});
     check('returning to a preview retains the native tool and draft',mode.value==='image'&&model.disabled&&$('message').value==='A new draft');

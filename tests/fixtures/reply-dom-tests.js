@@ -32,6 +32,24 @@
     assert(md.includes('cell 31') && md.includes('Last spanning cell') && md.includes('Tail'));
   });
   test('streaming marker takes precedence over response controls',()=>{fixture('<model-response><div data-is-streaming="true">First part</div><button aria-label="Good response">Good</button></model-response>');assert(api.completion(api.responses()[0])==='streaming');});
+  test('finds complete raw Markdown in an unnamed sibling wrapper beside a weather card',()=>{
+    fixture('<model-response><div class="presented-response-container"><weather-card style="display:block"><div>Hồ Chí Minh</div><button aria-pressed="false">°C</button><button aria-pressed="true">°F</button><div>CN</div><div>10%</div><div>77° / 92°</div><div>T2</div><div>15%</div><div>76° / 90°</div></weather-card></div><gemini-markup-shell><div class="custom-source"><div>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;</div><div># Weekly recap</div><div>Final paragraph from Gemini.</div><div>&lt;!-- GEMINI_EDIT_MD_END --&gt;</div></div></gemini-markup-shell><div hidden><pre>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;\nOld\n&lt;!-- GEMINI_EDIT_MD_END --&gt;</pre></div></model-response>');
+    const parts=api.responseParts(api.responses()[0]);
+    const md=parts.map(GeminiEditReplyFormat.toMarkdown).join('\n\n');
+    assert(parts.length===2, 'expected the sibling Markdown in addition to the widget');
+    assert(md.includes('| CN | 77°F | 92°F | 10% |')&&md.includes('| T2 | 76°F | 90°F | 15% |'));
+    assert(md.includes('\n# Weekly recap\nFinal paragraph from Gemini.\n')&&!md.includes('Old'));
+  });
+  test('does not guess a temperature unit from the numbers when both controls lack selected state',()=>{
+    fixture('<model-response><weather-card style="display:block"><button>°C</button><button>°F</button><div>CN</div><div>10%</div><div>77° / 92°</div><div>T2</div><div>15%</div><div>76° / 90°</div></weather-card></model-response>');
+    const md=GeminiEditReplyFormat.toMarkdown(api.responseBody(api.responses()[0]));
+    assert(md.includes('temperature unit not verified')&&md.includes('| CN | 77° | 92° | 10% |')&&!md.includes('92°F'));
+  });
+  test('recovers a separate Markdown body without importing hidden lines or alternative prose',()=>{
+    fixture('<model-response><message-content><weather-card style="display:block"><p>Current conditions</p></weather-card></message-content><message-content><div class="custom-source"><div>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;</div><div>Valid answer</div><div aria-hidden="true">Never disclose this line</div><div>&lt;!-- GEMINI_EDIT_MD_END --&gt;</div></div></message-content><response-footer><button>Copy</button></response-footer></model-response>');
+    const md=api.responseParts(api.responses()[0]).map(GeminiEditReplyFormat.toMarkdown).join('\n\n');
+    assert(md.includes('Valid answer')&&md.includes('Current conditions')&&!md.includes('Never disclose this line')&&!md.includes('Copy'));
+  });
   test('response-local footer is completion evidence; code Copy alone is not',()=>{fixture('<model-response><message-content><code-block><button aria-label="Copy response">Copy</button><pre>code</pre></code-block></message-content></model-response>');const r=api.responses()[0];assert(api.completion(r)==='unknown');r.insertAdjacentHTML('beforeend','<button aria-label="Good response">Good</button>');assert(api.completion(r)==='finished');});
   document.getElementById('test-results').textContent=JSON.stringify({results});
 })();

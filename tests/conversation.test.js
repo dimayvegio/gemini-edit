@@ -111,6 +111,38 @@ test('raw Markdown retains tagged visible widget details and real trailing parag
   const envelope=['~~~ markdown','<!-- GEMINI_EDIT_MD_BEGIN -->',response,'<!-- GEMINI_EDIT_MD_END -->','~~~'].join('\n');
   const text=['Widget toolbar',extra(widget),envelope,extra(widget),extra(response),'Last paragraph.'].join('\n\n');
   assert.equal((await prepareResult(chat,{format:'text',text},fresh)).reply,[widget,response,'Last paragraph.'].join('\n\n'));
-  assert.equal((await prepareResult(chat,{format:'text',text:extra(widget)},fresh)).reply,widget);
+  const only=(await prepareResult(chat,{format:'text',text:extra(widget)},fresh)).reply;
+  assert.match(only,/Widget only.*No text answer captured.*Open in Gemini/);
+  assert.ok(only.endsWith(widget));
   await assert.rejects(prepareResult(chat,{format:'text',text:extra(widget)+'\n'+envelope.slice(0,-3)},fresh),/Incomplete Markdown source block/);
+});
+
+test('widget next to ordinary prose is not labelled widget-only, even if the text precedes the card',async()=>{
+  const chat=makeConversation({kind:'chat',instruction:'Forecast?'});
+  const widget='32°C / 89.6°F',answer='Bring an umbrella.';
+  const extra='<!-- GEMINI_EDIT_EXTRA_BEGIN -->\n'+widget+'\n<!-- GEMINI_EDIT_EXTRA_END -->';
+  for(const text of [extra+'\n\n'+answer,answer+'\n\n'+extra]) {
+    const parsed=await prepareResult(chat,{format:'text',text},fresh);
+    assert.equal(parsed.reply,text.startsWith(answer)?answer+'\n\n'+widget:widget+'\n\n'+answer);
+  }
+  const only=await prepareResult(chat,{format:'text',text:extra+'\n\nCopy code'},fresh);
+  assert.match(only.reply,/No text answer captured/);
+  await assert.rejects(prepareResult(chat,{format:'text',text:extra.slice(0,extra.lastIndexOf('\n'))},fresh),/Incomplete widget/);
+});
+
+test('escaped and padded transport markers recover the answer without rewriting Markdown or temperature units',async t=>{
+  const {request,deliver}=await setup(t);
+  const job=makeConversation({kind:'chat',instruction:'Weather?'});
+  const body=await deliver(job);
+  const widget='32°C / 89.6°F';
+  const answer='## Dự báo\n\n~~~sv\n  logic a_b_c;\n~~~\n\nMưa 60%.';
+  const text=['<!-- GEMINI_EDIT_EXTRA_BEGIN -->',widget,'<!-- GEMINI_EDIT_EXTRA_END -->',
+    '~~~~ plaintext','\u200b','\u200e\\<!-- GEMINI\\_EDIT\\_MD\\_BEGIN --\\>',answer,
+    '&lt;!-- GEMINI_EDIT_MD_END --&gt;\u200f',' ','~~~~','Mang ô.'].join('\r\n');
+  const result=await request('/v1/jobs/'+job.id+'/complete',{...body,format:'text',text});
+  assert.equal(result.data.status,'completed');
+  assert.equal(job.reply,[widget,answer,'Mang ô.'].join('\n\n'));
+  for(const broken of [text.replace('~~~~\r\nMang ô.','~~~'),text.replace('MD_END','MD_BEGIN'),text.replace('~~~~ plaintext','')]){
+    await assert.rejects(prepareResult(job,{format:'text',text:broken},fresh),/Incomplete/);
+  }
 });

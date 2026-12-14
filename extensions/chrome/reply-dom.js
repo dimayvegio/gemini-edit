@@ -35,9 +35,24 @@
     return el;
   }
   const WIDGET = 'weather-card, weather-widget, weather-answer, [data-widget-type="weather"], [data-testid="weather-widget"], [data-test-id="weather-widget"], .weather-widget, .weather-card';
+  const TRANSPORT_SOURCE = 'pre, code, code-block, .code-block, [data-language], [language], div, section';
+  const NOT_ANSWER = 'model-thoughts, thinking-panel, .thoughts-container, response-actions, response-footer, .response-actions, .response-footer, nav, [role="dialog"], [role="menu"]';
+  function sourceCandidates(el) {
+    const matches=[...el.querySelectorAll(TRANSPORT_SOURCE)].filter(node => {
+      const text=node.textContent || '';
+      return text.includes('<!-- GEMINI_EDIT_MD_BEGIN -->') && text.includes('<!-- GEMINI_EDIT_MD_END -->') &&
+        visible(node) && !node.closest(NOT_ANSWER);
+    });
+    return matches.filter(node=>!matches.some(child=>node!==child && node.contains(child)));
+  }
   function responseParts(el) {
     const body = responseBody(el);
-    if (!body) return [];
+    if (!body) {
+      const sources=sourceCandidates(el);
+      const cards=outermost([...el.querySelectorAll(WIDGET)].filter(node=>visible(node)&&!node.closest(NOT_ANSWER)));
+      if(sources.length!==1 || cards.length!==1 || cards[0].contains(sources[0]))return [];
+      return [...cards,...sources].sort((a,b)=>a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+    }
     if (body === el) return [body];
     const preceding = [], following = [];
     const section = 'p, ul, ol, blockquote, pre, code-block, table, mat-table, [role="table"], [role="grid"], .markdown, .markdown-main-panel';
@@ -58,7 +73,14 @@
       preceding.unshift(...siblings(current, 'previousElementSibling', WIDGET+', '+artifacts).reverse());
       following.push(...siblings(current, 'nextElementSibling', section + ', ' + WIDGET + ', ' + artifacts));
     }
-    return [...preceding, body, ...following];
+    const parts = [...preceding, body, ...following];
+    // Gemini may put a complete source block in an otherwise unknown sibling
+    // wrapper beside a rich card. Match explicit transport markers, not the
+    // generic wrapper name, and stay inside this exact model response.
+    for (const node of sourceCandidates(el)) {
+      if (!parts.some(part => part === node || part.contains(node) || node.contains(part))) parts.push(node);
+    }
+    return parts.sort((a,b) => a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   }
   function completion(el) {
     if (!el) return 'unknown';
@@ -78,5 +100,5 @@
     if (!el) return '';
     return String(el.innerText || el.textContent || '').trim();
   }
-  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseParts, responseText, widgetSelector: WIDGET, completion};
+  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseParts, responseText, widgetSelector: WIDGET, transportSelector: TRANSPORT_SOURCE, completion};
 })(globalThis);

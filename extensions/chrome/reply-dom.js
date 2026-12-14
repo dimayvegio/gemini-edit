@@ -26,17 +26,31 @@
   }
   function markerId(el) { return MARKER.exec(userText(el))?.[1] || null; }
   function responseBody(el) {
-    for (const selector of ['.presented-response-container message-content .markdown-main-panel', 'message-content .markdown-main-panel', 'message-content .markdown', '.presented-response-container message-content', 'message-content', '.model-response-text', '.response-content']) {
+    // Capture the entire presented answer, including trailing sibling sections.
+    for (const selector of ['.presented-response-container', 'message-content, .model-response-text, .response-content', '.markdown-main-panel, .markdown']) {
       const found = outermost([...el.querySelectorAll(selector)].filter(visible));
       if (found.length === 1) return found[0];
       if (found.length > 1) return null;
     }
     return el;
   }
+  function completion(el) {
+    if (!el) return 'unknown';
+    const active = '[aria-busy="true"], [data-is-streaming="true"], [data-streaming="true"], [role="progressbar"], .response-streaming, .streaming-response';
+    if (el.matches(active) || [...el.querySelectorAll(active)].some(visible)) return 'streaming';
+    // Only response-local feedback/actions count, not copy buttons inside code.
+    const actions = [...el.querySelectorAll('button, [role="button"]')].filter(visible);
+    const done = actions.some(button => {
+      if (button.closest('pre, code-block, .code-block, .code-block-decoration')) return false;
+      const values = ['aria-label','title','mattooltip','data-test-id','data-testid'].map(k=>button.getAttribute(k)||'');
+      return values.some(value=>/^(?:good response|bad response|like response|dislike response|copy response|copy answer|thumbs[-_ ]?up(?:[-_ ]?button)?|thumbs[-_ ]?down(?:[-_ ]?button)?|good[-_]response[-_]button|bad[-_]response[-_]button|sao chép câu trả lời|câu trả lời hay|câu trả lời không hay|thích|không thích)$/i.test(value.trim()));
+    });
+    return done ? 'finished' : 'unknown';
+  }
   function responseText(el) {
     // Use rendered text to preserve paragraph breaks; do not include toolbar text.
     if (!el) return '';
     return String(el.innerText || el.textContent || '').trim();
   }
-  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseText};
+  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseText, completion};
 })(globalThis);

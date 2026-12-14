@@ -53,7 +53,7 @@
     const good=button({'aria-label':'Send'}); assert(controls.findSend(editor).button===good); api.submitPrompt(id,prompt); assert(clicks===1);
   });
   await test('ambiguous controls refuse to click even if one is disabled', () => {
-    button({'aria-label':'Send'}); button({'aria-label':'Send','disabled':''}); rejects(()=>api.submitPrompt(id,prompt),'SEND_NOT_READY'); assert(clicks===0);
+    button({'aria-label':'Send'}); button({'aria-label':'Send','disabled':''}); rejects(()=>api.submitPrompt(id,prompt),'SEND_AMBIGUOUS'); assert(clicks===0);
   });
   await test('disabled scoped button must not fall back to unrelated Send', () => {
     button({'aria-label':'Send','aria-disabled':'true'}); button({'aria-label':'Send'},outside); rejects(()=>api.submitPrompt(id,prompt),'SEND_NOT_READY'); assert(clicks===0);
@@ -92,5 +92,10 @@
     await rejectsAsync(()=>api.submitWhenReady(id,prompt,Date.now()+70),'SEND_NOT_READY'); await delay(300); assert(clicks===0);
     rejects(()=>api.submitPrompt(id,prompt,Date.now()-1),'SEND_NOT_READY'); assert(clicks===0);
   });
+  await test('nested role wrapper and native button count as one control',()=>{
+    const wrapper=button({role:'button','aria-label':'Gửi tới Gemini'}); const native=button({'aria-label':'Gửi tới Gemini'},wrapper);
+    assert(controls.findSend(editor).button===native);api.submitPrompt(id,prompt);assert(submitted.size===1);
+  });
+  await test('Vietnamese Send question label is recognized',()=>{button({'aria-label':'Gửi câu hỏi'});api.submitPrompt(id,prompt);assert(clicks===1);});
   document.getElementById('test-results').textContent=JSON.stringify({results});
 })();

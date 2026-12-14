@@ -6,7 +6,7 @@
   function toMarkdown(body) {
     if(!body)return '';
     const style=el=>{try{return el.ownerDocument.defaultView.getComputedStyle(el);}catch{return null;}};
-    const hidden=el=>el.matches('button,[role="button"],script,style,iframe,svg,mat-icon,.cdk-visually-hidden,.sr-only,.visually-hidden,[hidden],[aria-hidden="true"],.code-block-decoration')||style(el)?.display==='none'||style(el)?.visibility==='hidden';
+    const hidden=el=>el.matches('button,[role="button"],script,style,iframe,svg,mat-icon,.cdk-visually-hidden,.sr-only,.visually-hidden,[hidden],[aria-hidden="true"],.code-block-decoration,model-thoughts,thinking-panel,response-actions,response-footer,.response-actions,.response-footer,.thoughts-container')||style(el)?.display==='none'||style(el)?.visibility==='hidden';
     const tag=el=>String(el.localName||el.tagName||'').toLowerCase();
     const role=el=>el.getAttribute('role')||'';
     const esc=s=>String(s).replace(/\\/g,'\\\\').replace(/([*_`|~\[\]<>#])/g,'\\$1');

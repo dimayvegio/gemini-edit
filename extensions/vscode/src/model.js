@@ -69,7 +69,7 @@ function publicJob(job) {
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
     sendRequested: job.sendRequested === true, retryRequested:job.retryRequested===true,
-    send: job.send ? { state: job.send.state, error: job.send.error || null } : null,
+    send: job.send ? { state: job.send.state, error: job.send.error || null, reason: job.send.reason || null, attempts: job.send.attempts || 1 } : null,
     progress: TERMINAL.has(job.status) ? null : job.progress || null, error: job.error || null
   };
 }

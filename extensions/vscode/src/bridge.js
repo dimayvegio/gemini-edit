@@ -244,7 +244,7 @@ class Bridge extends EventEmitter {
           if (job.status !== 'delivered') return reply(409, { error: 'This request is no longer waiting to be sent.' });
           if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'Send was already attempted for this request. Check Gemini before creating another request.' });
           job.retryRequested=false;
-          job.send = { state: 'attempted', claimId: randomUUID(), deliveryId: job.delivery.id };
+          job.send = { state: 'attempted', claimId: randomUUID(), deliveryId: job.delivery.id, attempts: (job.send?.attempts || 0) + 1 };
           this.changed(job);
           return reply(200, { send: publicJob(job).send, claimId: job.send.claimId });
         }
@@ -255,6 +255,7 @@ class Bridge extends EventEmitter {
           catch (error) { return reply(400, { error: error.message }); }
           job.send.state = body.notSent === true ? 'not-sent' : 'uncertain';
           job.send.error = body.error || 'Check Gemini before trying again.';
+          job.send.reason = body.notSent === true && ['SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','DRAFT_CHANGED','CONFIG_CHANGED','SESSION_CHANGED'].includes(body.reason) ? body.reason : null;
         } else return reply(400, { error: 'Unknown Send action.' });
         this.changed(job);
         return reply(200, { send: publicJob(job).send });

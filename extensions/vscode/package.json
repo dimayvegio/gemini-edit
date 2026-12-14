@@ -2,7 +2,7 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code to the Gemini website and review edits in VS Code. No API key.",
-  "version": "0.4.2",
+  "version": "0.4.3",
   "publisher": "gemini-edit-local",
   "license": "MIT",
   "engines": {

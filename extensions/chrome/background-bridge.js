@@ -16,6 +16,8 @@
     const freshRoute=value=>{const route=pageRoute(value);return /^https:\/\/gemini\.google\.com\/u\/\d+\/app(?:\/|$)/.test(route)?route.replace(/(\/app)(?:\/.*)?$/,'$1'):freshUrl;};
     const deliveryRoute=job=>job.sessionUrl||pageRoute(job.delivery?.url);
     const freshReloaded=new Set();
+    const maxSendAttempts=3;
+    const canAutoRetry=job=>job.sendRequested===true&&job.send?.state==='not-sent'&&['SEND_NOT_READY','SEND_BLOCKED'].includes(job.send.reason)&&Number.isInteger(job.send.attempts)&&job.send.attempts<maxSendAttempts;
     const pageRoute=value=>{try{const u=new URL(value);return u.origin+u.pathname.replace(/\/$/,'');}catch{return '';}};
     const failure = (message, code = 'BLOCKED') => Object.assign(new Error(message), {code});
     let cache = null, connectionKey = '', observation = null, tail = Promise.resolve();
@@ -137,9 +139,9 @@
         await guard(c);
         await pages.request(base.tabId,'submit',{requestId:job.id,prompt:job.prompt,...(job.sessionId?{expectedUrl:deliveryRoute(job),freshChat:!job.sessionUrl}:{})});
       }catch(e){
-        const notSent=['DRAFT_CHANGED','SEND_NOT_READY','SEND_BLOCKED','CONFIG_CHANGED','SESSION_CHANGED'].includes(e.code);
-        job.send={state:notSent?'not-sent':'uncertain',error:e.message};
-        try{await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'failed',claimId:claim.claimId,notSent,error:String(e.message).slice(0,400)});}catch{}
+        const notSent=['DRAFT_CHANGED','SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','CONFIG_CHANGED','SESSION_CHANGED'].includes(e.code);
+        job.send={...claim.send,state:notSent?'not-sent':'uncertain',error:e.message,reason:notSent?e.code:null};
+        try{const r=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'failed',claimId:claim.claimId,notSent,reason:notSent?e.code:null,error:String(e.message).slice(0,400)});job.send=r.send;}catch{job.send={state:'uncertain'};}
         throw e;
       }
       try{const r=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'confirmed',claimId:claim.claimId});job.send=r.send;}
@@ -150,11 +152,15 @@
       if(!job.sendRequested || (job.send && job.send.state!=='not-sent'))return false;
       const ready=await pages.request(job.delivery.tabId,'ping',{requestId:job.id,prompt:job.prompt});
       if(ready.posted||ready.busy||!ready.composerFound)return false;
-      if(job.sessionId && (pageRoute(ready.url)!==deliveryRoute(job)||(!job.sessionUrl&&ready.hasConversation))){await progress(c,job,'blocked','Original unsent chat is not open. Open its Gemini conversation or cancel; no prompt was resent.');return true;}
+      if(pageRoute(ready.url)!==deliveryRoute(job)||(job.sessionId&&!job.sessionUrl&&ready.hasConversation)){await progress(c,job,'blocked','Original unsent chat is not open. Open its Gemini conversation or cancel; no prompt was resent.');return true;}
       const retry=job.retryRequested===true;
+      const automatic=canAutoRetry(job)&&job.progress?.phase!=='blocked';
       if(job.progress?.phase==='blocked'&&!retry)return true;
-      if(job.send?.state==='not-sent'&&!retry){await progress(c,job,'blocked',job.send.error||'Send did not occur. Retry the unsent request or cancel it.');return true;}
-      if(ready.draftMatches){await send(c,job);return true;}
+      if(job.send?.state==='not-sent'&&!retry&&!automatic){await progress(c,job,'blocked',job.send.error||'Send did not occur. Retry the unsent request or cancel it.');return true;}
+      if(ready.draftMatches){
+        if(automatic)await progress(c,job,'waiting',`Send control not ready. Retrying exact draft (${job.send.attempts+1}/${maxSendAttempts})…`);
+        await send(c,job);return true;
+      }
       if(retry&&ready.composerFound&&!ready.hasDraft){await insert(c,job);await send(c,job,true);return true;}
       await progress(c,job,'blocked','Unsent request was interrupted. Retry it explicitly or cancel it; no duplicate Send was attempted.');return true;
     }
@@ -167,10 +173,10 @@
         r=await pages.request(delivery.tabId,'exactReply',{requestId:job.id});
       }
       catch(e){observation=null;await progress(c,job,'waiting','Read response: '+e.message);return;}
-      if(!r.found||r.busy||!r.exact||r.anchorId!==job.id||!r.responseKey||!protocol.isGeminiUrl(r.url)){
+      if(!r.found||r.busy||r.completion==='streaming'||!r.exact||r.anchorId!==job.id||!r.responseKey||!protocol.isGeminiUrl(r.url)){
         observation=null;
-        if(!r.busy){try{if(await recoverUnsent(c,job))return;}catch(e){await progress(c,job,'blocked',e.message);return;}}
-        await progress(c,job,'waiting',r.busy?'Gemini is thinking…':r.message||'Waiting for the original response.');return;
+        if(!r.busy&&r.completion!=='streaming'){try{if(await recoverUnsent(c,job))return;}catch(e){await progress(c,job,canAutoRetry(job)&&['SEND_NOT_READY','SEND_BLOCKED'].includes(e.code)?'waiting':'blocked',e.message);return;}}
+        await progress(c,job,'waiting',(r.busy||r.completion==='streaming')?'Gemini is thinking…':r.message||'Waiting for the original response.');return;
       }
       if(job.sessionId&&(!conversationUrl(r.url)||job.sessionUrl&&conversationUrl(r.url)!==job.sessionUrl)){observation=null;await progress(c,job,'waiting','Waiting for the exact Gemini conversation URL.');return;}
       if(!r.textOversized&&!r.text?.trim()&&!r.blocks?.length){observation=null;await progress(c,job,'waiting','Waiting for readable answer content.');return;}
@@ -179,8 +185,12 @@
       else if(job.kind!=='chat'&&r.blocks?.length===1&&!r.blocks[0].oversized&&typeof r.blocks[0].text==='string'){format='json';text=r.blocks[0].text;}
       const payload={requestId:job.id,deliveryId:delivery.id,tabId:delivery.tabId,url:r.url,responseKey:r.responseKey,format,text};
       const serialized=JSON.stringify(payload);
-      if(observation?.value!==serialized){observation={value:serialized,at:now()};await progress(c,job,'waiting','Answer found. Verifying it has finished.');return;}
-      if(now()-observation.at<700)return;
+      const completion=r.completion==='finished'?'finished':'unknown';
+      // Gemini can pause between paragraphs or mount a trailing widget later.
+      // Require a longer quiet period if the response has no recognized footer.
+      if(observation?.value!==serialized||observation.completion!==completion){observation={value:serialized,completion,at:now(),samples:1};await progress(c,job,'waiting','Answer found. Verifying the complete response.');return;}
+      observation.samples++;
+      if(now()-observation.at<(completion==='finished'?1500:10000)||observation.samples<(completion==='finished'?2:3))return;
       await guard(c);
       if(!isChat(job)&&format==='invalid'){await progress(c,job,'manual-review','Gemini returned zero or multiple code blocks. Open Chrome settings to choose a block, or cancel this request.');observation=null;return;}
       const route=isChat(job)?'complete':'response';

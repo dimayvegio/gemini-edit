@@ -116,7 +116,8 @@
     if (exact && matchingResponses.length > 1) return { found: false, busy, blocks: [], message: 'Multiple response containers match this request. Waiting for a unique presented answer.' };
     const response = matchingResponses.at(-1);
     if (!response) return { found: false, busy, blocks: [], message: 'Request found. Waiting for its response container.' };
-    if (busy) return { found: true, busy: true, blocks: [], message: 'Gemini is generating. Code will be available when it finishes.' };
+    const completion = dom.completion(response);
+    if (busy || completion === 'streaming') return { found: true, busy: true, completion:'streaming', blocks: [], message: 'Gemini is generating. The full answer will be collected when it finishes.' };
     // Read only the presented answer, not accessibility headings or hidden drafts.
     const body = dom.responseBody(response);
     if (!body) return { found: false, busy, blocks: [], message: 'Waiting for a unique visible response body.' };
@@ -142,7 +143,7 @@
     const identity = dom.userText(latestUser) + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n') + (exact ? '\n' + responseText : '');
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
     const responseKey = `${users.indexOf(latestUser)}:${identity.length}:${hash >>> 0}`;
-    return { found: true, busy: false, blocks, url: location.href, anchorId, responseKey,
+    return { found: true, busy: false, completion, blocks, url: location.href, anchorId, responseKey,
       ...(exact ? { exact: true, text: textOversized ? '' : responseText, textOversized } : {}),
       message: exact && responseText ? 'Matching answer found.' : blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }

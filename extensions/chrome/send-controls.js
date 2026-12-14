@@ -6,7 +6,7 @@
   const BUTTONS = 'button, [role="button"]';
   const SCOPE = 'input-area-v2, input-area, chat-input, message-input, rich-textarea, form, .input-area-container, .input-area, .input-area-v2, .input-area-wrapper, .chat-input, .message-input, .composer, [data-testid="composer"], [data-test-id="composer"]';
   const EXCLUDED = 'user-query, model-response, .user-query-container, .model-response, [data-message-author-role], [role="dialog"], [role="menu"], [role="listbox"], [inert]';
-  const sendNames = new Set(['send', 'send message', 'send prompt', 'send request', 'submit prompt', 'gửi', 'gửi tin nhắn', 'gửi lời nhắc', 'gửi câu lệnh', 'gửi yêu cầu', 'gửi thông điệp', 'enviar', 'enviar mensaje', 'envoyer', 'envoyer le message', 'senden', 'nachricht senden', '发送', '发送消息', '送信', '메시지 보내기', '보내기']);
+  const sendNames = new Set(['send', 'send message', 'send prompt', 'send request', 'submit prompt', 'gửi', 'gửi tin nhắn', 'gửi lời nhắc', 'gửi câu lệnh', 'gửi yêu cầu', 'gửi thông điệp', 'gửi câu hỏi', 'gửi tới gemini', 'gửi đến gemini', 'send to gemini', 'send message to gemini', 'enviar', 'enviar mensaje', 'envoyer', 'envoyer le message', 'senden', 'nachricht senden', '发送', '发送消息', '送信', '메시지 보내기', '보내기']);
   const stopNames = new Set(['stop', 'stop response', 'stop generating', 'stop generation', 'stop generating response', 'stop generating a response', 'stop answer', 'dừng', 'dừng tạo', 'dừng phản hồi', 'dừng tạo phản hồi', '停止', '停止生成', '生成を停止', '생성 중지']);
   const sendIds = /^(?:send(?:[-_](?:message|prompt|request))?(?:[-_](?:button|btn))?|submit[-_]prompt(?:[-_]button)?)$/i;
   const stopIds = /^(?:stop(?:[-_](?:generating|generation|response))?(?:[-_](?:button|btn))?|cancel[-_]generation(?:[-_]button)?)$/i;
@@ -55,8 +55,11 @@
       const iconOnly = inScope && !name.length && icons(el).some(value => ['send', 'send_rounded', 'send_filled', 'send_message', 'arrow_upward', 'arrow_upward_alt', 'north'].includes(value));
       if (strong || iconOnly) candidates.push({el, priority: inScope ? (strong ? 3 : 2) : 1});
     }
-    const priority = Math.max(0, ...candidates.map(item => item.priority));
-    const best = candidates.filter(item => item.priority === priority);
+    // A native button may contain a semantic role=button wrapper or vice versa.
+    // Collapse only nested recognized controls; unrelated sibling controls remain ambiguous.
+    const distinct = candidates.filter(item => !candidates.some(other => other !== item && other.el.matches('button') && !item.el.matches('button') && (other.el.contains(item.el)||item.el.contains(other.el))));
+    const priority = Math.max(0, ...distinct.map(item => item.priority));
+    const best = distinct.filter(item => item.priority === priority);
     const ready = best.filter(item => enabled(item.el));
     return {button: best.length === 1 && ready.length === 1 ? ready[0].el : null, candidates: best.length, enabled: ready.length, ambiguous: best.length > 1};
   }
@@ -77,7 +80,7 @@
       const result = findSend(editor);
       if (now() >= deadline || !result.button) {
         const detail = result.ambiguous ? 'Multiple possible Send buttons were found.' : result.candidates ? 'The matching Send button is not enabled yet.' : 'No recognized Send button was found.';
-        throw sendError('SEND_NOT_READY', `${detail} Your draft was kept. You can send it directly in Gemini.`);
+        throw sendError(result.ambiguous?'SEND_AMBIGUOUS':'SEND_NOT_READY', `${detail} Your draft was kept.`);
       }
       // Record before the click. An interrupted/uncertain click must never replay.
       submittedRequests.add(id);

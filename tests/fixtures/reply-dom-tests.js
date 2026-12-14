@@ -109,5 +109,59 @@
       assert(api.markdownState(partial)==='partial');
     }
   });
+  test('a partial sibling source beside a finished widget stays pending until the entire source arrives',()=>{
+    fixture('<model-response><div class="presented-response-container"><weather-card style="display:block"><p>Weather: 32°C</p></weather-card></div><gemini-shell><div class="code-view"><div>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;</div><div>First detail</div></div></gemini-shell><response-footer><button aria-label="Good response">Like</button></response-footer></model-response>');
+    assert(api.completion(api.responses()[0])==='finished');
+    assert(api.markdownState(toWire())==='partial');
+    area.querySelector('.code-view').insertAdjacentHTML('beforeend','<div>Last detail</div><div>&lt;!-- GEMINI_EDIT_MD_END --&gt;</div>');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete' && md.includes('Weather: 32°C') && md.includes('First detail\nLast detail'));
+  });
+  test('a sibling shell contributes a nested weather card but not unrelated text',()=>{
+    fixture('<model-response><gemini-side><p>Unrelated</p><weather-card style="display:block"><p>Weather: 32°C</p></weather-card></gemini-side><message-content><pre>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;\nMain answer\n&lt;!-- GEMINI_EDIT_MD_END --&gt;</pre></message-content></model-response>');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete' && md.includes('Weather: 32°C') && md.includes('Main answer') && !md.includes('Unrelated'));
+    assert(md.split('Weather: 32°C').length===2);
+  });
+  test('a numerical weather meter is not generation progress; indeterminate, busy and tool meters still are',()=>{
+    fixture('<model-response><message-content><weather-card style="display:block"><div role="progressbar" aria-valuenow="60">60%</div></weather-card></message-content><response-footer><button aria-label="Good response">Like</button></response-footer></model-response>');
+    const model=api.responses()[0], bar=area.querySelector('[role="progressbar"]');
+    assert(api.completion(model)==='finished');
+    bar.setAttribute('aria-busy','true');
+    assert(api.completion(model)==='streaming');
+    bar.removeAttribute('aria-busy');
+    bar.removeAttribute('aria-valuenow');
+    assert(api.completion(model)==='streaming');
+    bar.setAttribute('aria-valuenow','60');
+    model.insertAdjacentHTML('beforeend','<research-report><div role="progressbar" aria-valuenow="25">25%</div></research-report>');
+    assert(api.completion(model)==='streaming');
+  });
+  test('CSS block code lines stay separate while inline tokens and literal line breaks stay intact',()=>{
+    fixture('<model-response><message-content><pre><code class="language-sv"><span style="display:block">// FIXME</span><span style="display:block">  <span>assign</span> <span>valid</span> = a;</span>\n<span style="display:block">endmodule</span></code></pre></message-content></model-response>');
+    const expected='// FIXME\n  assign valid = a;\nendmodule';
+    assert(GeminiEditReplyFormat.codeSource(area.querySelector('pre')).text===expected && toWire().includes(expected));
+  });
+  test('custom source using CSS block lines and a Copy action retains marker boundaries',()=>{
+    fixture('<model-response><message-content><div class="custom-code"><button>Copy</button><span style="display:block">&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;</span><span style="display:block">Content</span><span style="display:block">&lt;!-- GEMINI_EDIT_MD_END --&gt;</span></div></message-content></model-response>');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete' && md.includes('\nContent\n') && !md.includes('Copy'));
+  });
+  test('formatted paragraphs beside marker lines keep their original link destinations',()=>{
+    fixture('<model-response><div class="presented-response-container"><p>From <a href="https://example.com/support?a=b">source link</a>.</p><p>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;</p><p>Body</p><p>&lt;!-- GEMINI_EDIT_MD_END --&gt;</p><p>End.</p></div></model-response>');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete' && md.startsWith('From [source link](<https://example.com/support?a=b>).') && md.endsWith('End.'));
+  });
+  test('a partial source inside an unfamiliar pre/code shell does not become inline prose',()=>{
+    fixture('<model-response><message-content><weather-card style="display:block"><p>Weather: 32°C</p></weather-card></message-content><gemini-shell><pre><code>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;\nFirst detail</code></pre></gemini-shell></model-response>');
+    assert(api.markdownState(toWire())==='partial');
+    area.querySelector('code').append('\nLate detail\n<!-- GEMINI_EDIT_MD_END -->');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete' && md.includes('First detail\nLate detail'));
+  });
+  test('a hidden marker cannot promote an unrelated visible sibling to the answer',()=>{
+    fixture('<model-response><message-content><weather-card style="display:block"><p>Weather: 32°C</p></weather-card></message-content><gemini-shell><div><p>Unrelated</p><code aria-hidden="true">&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;\nHidden</code></div></gemini-shell></model-response>');
+    const md=toWire();
+    assert(api.markdownState(md)==='widget-only' && !md.includes('Unrelated') && !md.includes('Hidden'));
+  });
   document.getElementById('test-results').textContent=JSON.stringify({results});
 })();

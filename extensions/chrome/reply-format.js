@@ -7,8 +7,24 @@
   const hidden=el=>el.matches('button,[role="button"],script,style,iframe,svg,[inert],nav,[role="dialog"],[role="menu"],mat-icon,.cdk-visually-hidden,.sr-only,.visually-hidden,[hidden],[aria-hidden="true"],.code-block-decoration,model-thoughts,thinking-panel,response-actions,response-footer,.response-actions,.response-footer,.thoughts-container')||style(el)?.display==='none'||style(el)?.visibility==='hidden';
   const tag=el=>String(el.localName||el.tagName||'').toLowerCase();
   function rawCode(el){
-    const walkCode=node=>{if(node.nodeType===3)return node.data;if(node.nodeType!==1||hidden(node))return '';if(tag(node)==='br')return '\n';const value=Array.from(node.childNodes,walkCode).join('');return ['div','p','code-line'].includes(tag(node))||node.classList.contains('code-line')?value+(value.endsWith('\n')?'':'\n'):value;};
-    return Array.from(el.childNodes,walkCode).join('');
+    // Preserve logical rows, including CSS block spans used by code viewers.
+    // Inline syntax-colouring spans and visual soft wraps are not new lines.
+    const parts=[];
+    let previousRow=false;
+    for (const node of el.childNodes) {
+      let value, row=false;
+      if (node.nodeType===3) value=node.data;
+      else if (node.nodeType===1 && !hidden(node)) {
+        value=tag(node)==='br' ? '\n' : rawCode(node);
+        row=tag(node)==='code-line' || node.classList.contains('code-line') ||
+          ['block','flex','grid','list-item','flow-root','table-row'].includes(style(node)?.display);
+      } else continue;
+      if (!value && !row) continue;
+      if (parts.length && (row || previousRow) && !parts.at(-1).endsWith('\n') && !value.startsWith('\n')) parts.push('\n');
+      parts.push(value);
+      previousRow=row;
+    }
+    return parts.join('');
   }
 
   // The same, single visible code source is used for the Markdown display
@@ -16,6 +32,9 @@
   function excluded(el) {
     for(let node=el;node;node=node.parentElement) if(hidden(node))return true;
     return false;
+  }
+  function visibleSource(el) {
+    return el && !excluded(el) ? rawCode(el) : '';
   }
   function codeSource(el) {
     if(!el || excluded(el))return null;
@@ -127,8 +146,19 @@
         const open=/^(`{3,}|~{3,})[ \t]*(?:markdown|md|text|plaintext|txt)?$/i.exec((rows[first-1]||'').trim());
         const close=(rows[last+1]||'').trim();
         if(open && close.length>=open[1].length && [...close].every(c=>c===open[1][0])){first--;last++;}
-        const before=rows.slice(0,first).join('\n').trim(), after=rows.slice(last+1).join('\n').trim();
-        return block([esc(before),ticks+'markdown\n'+raw+'\n'+ticks,esc(after)].filter(Boolean).join('\n\n'));
+        let before=esc(rows.slice(0,first).join('\n').trim()), after=esc(rows.slice(last+1).join('\n').trim());
+        // If these markers occupy their own children, the adjacent paragraphs
+        // can retain links, lists and other formatting via the normal walk.
+        if(first===starts[0] && last===stops[0] && (before || after)){
+          const children=[...el.childNodes];
+          const boundary=tag=>children.findIndex(node=>node.nodeType===1 && !excluded(node) && transportMarker(node.textContent)===tag);
+          const left=boundary('MD_BEGIN'),right=boundary('MD_END');
+          if(left>=0 && right>left){
+            before=children.slice(0,left).map(safeWalk).join('').trim();
+            after=children.slice(right+1).map(safeWalk).join('').trim();
+          }
+        }
+        return block([before,ticks+'markdown\n'+raw+'\n'+ticks,after].filter(Boolean).join('\n\n'));
       }
       return '';
     }
@@ -152,7 +182,15 @@
       const recovered=transport(node);
       if(recovered)return recovered;
       if(t==='pre'||t==='code-block'||(node.classList.contains('code-block')&&node.querySelector('pre,code,[data-code]')))return codeBlock(node);
-      if(t==='code'){const raw=rawCode(node),ticks=fence(raw,1);return ticks+raw+ticks;}
+      if(t==='code'){
+        const raw=rawCode(node);
+        // A separately collected source may be the inner <code> of a
+        // <pre>. Inline backticks would hide a lone marker from readiness.
+        if ((node===body || /[\r\n]/.test(raw)) && root.GeminiEditReplyDOM &&
+            raw.split(/\r\n?|\n/).some(line=>['MD_BEGIN','MD_END'].includes(root.GeminiEditReplyDOM.transportMarker(line)))) return codeBlock(node);
+        const ticks=fence(raw,1);
+        return ticks+raw+ticks;
+      }
       if(isTable(node))return table(node);
       if(t==='br')return '\n';
       if(widgetSelector && node.closest(widgetSelector) && /^(?:weather-forecast-hour|forecast-hour)$/.test(t)){
@@ -188,5 +226,5 @@
     const safeWalk=node=>{try{return walk(node);}catch{return node.nodeType===1?Array.from(node.childNodes||[],safeWalk).join(' '):esc(node.data||'');}};
     return safeWalk(body).trim();
   }
-  root.GeminiEditReplyFormat={toMarkdown,codeSource};
+  root.GeminiEditReplyFormat={toMarkdown,codeSource,visibleSource};
 })(globalThis);

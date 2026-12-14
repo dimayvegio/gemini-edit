@@ -110,6 +110,24 @@ class Bridge extends EventEmitter {
 
   changed(job) { this.revision++; this.emit('change', job); }
 
+  expireUncommittedClaims(now) {
+    for (const job of this.jobs.values()) {
+      const send=job.send;
+      // Only a reservation that could never have clicked may be released.
+      // A lost acknowledgement after a grant, an observed turn or an older
+      // client's claim is ambiguous; keep the original no-replay behavior.
+      if (job.status!=='delivered'||job.completing||!job.delivery||job.delivery.observedUrl||
+          send?.state!=='attempted'||send.deliveryId!==job.delivery.id||Object.hasOwn(send,'clickBy')||
+          !Number.isSafeInteger(send.claimExpires)||now<send.claimExpires) continue;
+      send.state='not-sent';
+      send.reason='CLAIM_EXPIRED';
+      send.error='Send approval expired before the click. Check the original draft, then retry explicitly or cancel.';
+      job.retryRequested=false;
+      job.progress={phase:'blocked',text:send.error};
+      this.changed(job);
+    }
+  }
+
   async body(req) {
     if (Number(req.headers['content-length']) > MAX_BODY) {
       req.resume();
@@ -165,6 +183,9 @@ class Bridge extends EventEmitter {
       }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
         if(url.searchParams.get('client')==='background')this.lastBackgroundSeen=Date.now();
+        // Run before the revision short-circuit even on a resumed worker's
+        // conditional poll. A vanished worker cannot acknowledge its own timeout.
+        this.expireUncommittedClaims(this.lastSeen);
         const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });

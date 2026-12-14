@@ -81,15 +81,29 @@
     return open && close.length>=open[1].length && [...close].every(c=>c===open[1][0])?'complete':'partial';
   }
   function sourceCandidates(el) {
-    const matches=[...el.querySelectorAll(TRANSPORT_SOURCE)].filter(node =>
-      hasTransport(node.textContent) && visible(node) && !node.closest(NOT_ANSWER));
+    const complete=[], partial=[];
+    for (const node of el.querySelectorAll(TRANSPORT_SOURCE)) {
+      if (!/<!--\s*GEMINI_EDIT_MD_(?:BEGIN|END)\s*-->/.test(transportText(node.textContent)) ||
+          !visible(node) || node.closest(NOT_ANSWER+', '+WIDGET)) continue;
+      // Hidden source fragments must not authorize an otherwise unrelated
+      // shell. Require a marker on its own visible logical line.
+      const source=root.GeminiEditReplyFormat.visibleSource(node);
+      const markers=source.split(/\r\n?|\n/).map(transportMarker);
+      const begin=markers.includes('MD_BEGIN'), end=markers.includes('MD_END');
+      if (!begin&&!end) continue;
+      (begin&&end ? complete : partial).push(node);
+    }
+    // Do not lose a lone source edge in an unfamiliar sibling wrapper:
+    // the worker must keep polling rather than finalize the widget alone.
+    // Prefer the complete wrapper over its individual BEGIN/END children.
+    const matches=complete.length ? complete : partial;
     return matches.filter(node=>!matches.some(child=>node!==child && node.contains(child)));
   }
   function responseParts(el) {
     const body = responseBody(el);
+    const cards=outermost([...el.querySelectorAll(WIDGET)].filter(node=>visible(node)&&!node.closest(NOT_ANSWER)));
     if (!body) {
       const sources=sourceCandidates(el);
-      const cards=outermost([...el.querySelectorAll(WIDGET)].filter(node=>visible(node)&&!node.closest(NOT_ANSWER)));
       if(sources.length!==1 || cards.length!==1 || cards[0].contains(sources[0]))return [];
       return [...cards,...sources].sort((a,b)=>a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
     }
@@ -114,18 +128,27 @@
       following.push(...siblings(current, 'nextElementSibling', section + ', ' + WIDGET + ', ' + artifacts));
     }
     const parts = [...preceding, body, ...following];
-    // Gemini may put a complete source block in an otherwise unknown sibling
-    // wrapper beside a rich card. Match explicit transport markers, not the
-    // generic wrapper name, and stay inside this exact model response.
-    for (const node of sourceCandidates(el)) {
+    // Either a card or its Markdown may be inside an unknown sibling shell.
+    // Include only the recognized node itself, never the whole shell.
+    const sources=sourceCandidates(el);
+    if (cards.length===1) sources.push(cards[0]);
+    for (const node of sources) {
       if (!parts.some(part => part === node || part.contains(node) || node.contains(part))) parts.push(node);
     }
     return parts.sort((a,b) => a.compareDocumentPosition(b)&Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
   }
   function completion(el) {
     if (!el) return 'unknown';
-    const active = '[aria-busy="true"], [data-is-streaming="true"], [data-streaming="true"], [role="progressbar"], .response-streaming, .streaming-response';
+    const active = '[aria-busy="true"], [data-is-streaming="true"], [data-streaming="true"], .response-streaming, .streaming-response';
     if (el.matches(active) || [...el.querySelectorAll(active)].some(visible)) return 'streaming';
+    // A forecast meter (e.g. 60% precipitation) is not generation progress.
+    // Keep indeterminate bars, explicit busy states and non-weather tools.
+    const generatingBar = bar => {
+      const value=bar.getAttribute('aria-valuenow')?.trim();
+      return !bar.closest(WIDGET) || !value || !Number.isFinite(Number(value));
+    };
+    if ((el.matches('[role="progressbar"]') && generatingBar(el)) ||
+        [...el.querySelectorAll('[role="progressbar"]')].some(bar=>visible(bar)&&generatingBar(bar))) return 'streaming';
     // Only response-local feedback/actions count, not copy buttons inside code.
     const actions = [...el.querySelectorAll('button, [role="button"]')].filter(visible);
     const done = actions.some(button => {

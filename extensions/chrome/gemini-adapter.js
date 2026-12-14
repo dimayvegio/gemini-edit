@@ -105,10 +105,41 @@
   const assertTool = message => {
     if (message.toolPreference !== undefined) GeminiEditToolPicker.assertSelected({composer, preference:message.toolPreference});
   };
-  const reportSelector = 'research-report, deep-research-report, [data-testid="research-report"], [data-test-id="research-report"], [data-research-state], [data-research-status]';
+  const reportCard = 'research-report, deep-research-report, [data-testid="research-report"], [data-test-id="research-report"]';
+  const reportSelector = reportCard + ', [data-research-state], [data-research-status]';
+  const imageCard = 'generated-image, image-generation-result, [data-testid="generated-image"], [data-test-id="generated-image"]';
   function presented(node) {
     return visible(node) && !node.closest('[hidden], [aria-hidden="true"], [inert], thinking-panel, model-thoughts, .thoughts-container, .sr-only, .cdk-visually-hidden')
       && (!node.checkVisibility || node.checkVisibility({opacityProperty:true, visibilityProperty:true}));
+  }
+  function reportContent(report) {
+    // Ignore the title, status and controls of an otherwise empty shell.
+    // A generic state marker must also identify an actual report/document.
+    const content = reportCard + ', article, [role="document"]';
+    const skip = 'button, [role="button"], [role="status"], [role="alert"], [role="heading"], h1, h2, h3, h4, h5, h6, a, [role="link"], mat-icon, svg, response-footer, response-actions';
+    const walker = report.ownerDocument.createTreeWalker(report, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (node.data.trim() && parent.closest(content) && !parent.closest(skip) && presented(parent)) return true;
+    }
+    return false;
+  }
+  function imageComplete(card) {
+    // Gemini can retain a decoded thumbnail while generating, or when the
+    // native tool reports a failure. Never accept it as the final image.
+    const states = ['data-image-state','data-image-status','data-generation-state','data-generation-status','data-state','data-status'];
+    const unfinished = el => states.some(name => {
+      const value = el.getAttribute(name)?.trim();
+      return value && !/^(?:ready|complete|completed|finished|loaded|success|succeeded|done)$/i.test(value);
+    });
+    if (unfinished(card) || [...card.querySelectorAll('[role="alert"]')].some(presented)) return false;
+    const images = card.matches('img') ? [card] : [...card.querySelectorAll('img')];
+    return images.some(image => {
+      if (!presented(image) || unfinished(image) || !image.complete || !image.naturalWidth || !image.naturalHeight ||
+          image.closest('.placeholder, .image-placeholder, .skeleton, [data-placeholder="true"], [role="presentation"], [role="none"]')) return false;
+      const {width, height} = image.getBoundingClientRect();
+      return width > 0 && height > 0;
+    });
   }
   function researchStatus(response, reports) {
     // The plan can have headings, paragraphs, a Copy action and even an
@@ -128,8 +159,11 @@
         alerts.some(value => /^(?:deep research (?:is )?(?:blocked|unavailable)|research limit reached|đã đạt giới hạn nghiên cứu)\b/.test(value))) return 'blocked';
     if (states.some(value => /^(failed|error|aborted|cancelled|canceled)$/.test(value)) ||
         alerts.some(value => /^(?:(?:deep )?research (?:failed|cancelled|canceled)|nghiên cứu (?:không thành công|đã bị huỷ|đã bị hủy))/.test(value))) return 'failed';
+    const planAction = /^(?:start (?:deep )?research|(?:edit|review|approve|confirm) (?:the )?(?:research )?plan|bắt đầu nghiên cứu|(?:chỉnh sửa|xem xét|phê duyệt|xác nhận) kế hoạch(?: nghiên cứu)?)$/;
+    const planStatus = /^(?:research plan|draft|planning|(?:waiting for|awaiting|pending) (?:your )?approval|kế hoạch nghiên cứu|chờ phê duyệt)(?:[.:… ]|$)/;
     if (states.some(value => /(?:plan|draft|approval|confirmation)/.test(value)) ||
-        actions.some(el => labels(el).some(value => /^(?:start (?:deep )?research|edit (?:research )?plan|bắt đầu nghiên cứu|chỉnh sửa kế hoạch(?: nghiên cứu)?)$/.test(value)))) return 'planning';
+        alerts.some(value => planStatus.test(value) || planAction.test(value)) ||
+        actions.some(el => labels(el).some(value => planAction.test(value)))) return 'planning';
     // Unrecognized and in-progress states cannot be promoted by an inner
     // heading, nested "completed" marker, or a stale Open report link.
     if (states.some(value => /^(running|in-progress|researching|generating)$/.test(value))) return 'running';
@@ -138,8 +172,10 @@
       if (report.getAttribute('aria-busy') === 'true') continue;
       // An empty shell or a completed marker elsewhere in the same turn is
       // not evidence that this specific report has been presented.
-      if (cardStates(report).length && normalize(report.innerText)) return 'completed';
-      if (actions.some(action => report.contains(action) && !action.closest('[disabled], [aria-disabled="true"]') &&
+      if (cardStates(report).length && reportContent(report)) return 'completed';
+      // Ordinary links in the model's prose are not native report actions.
+      if (report.matches(reportCard) && actions.some(action => report.contains(action) && action.matches('button, [role="button"]') &&
+          !action.closest('a, pre, [disabled], [aria-disabled="true"], [data-disabled="true"]') && !action.matches(':disabled') &&
           labels(action).some(value => /^(?:(?:view|open) (?:research )?report|(?:mở|xem) báo cáo(?: nghiên cứu)?)$/.test(value)))) return 'completed';
     }
     return 'unknown';
@@ -148,10 +184,10 @@
     const within = selector => parts.flatMap(part => [
       ...(part.matches(selector) ? [part] : []), ...part.querySelectorAll(selector)
     ]).filter(presented);
-    const images = within('generated-image img, image-generation-result img, [data-test-id="generated-image"] img, [data-testid="generated-image"] img, img[data-testid="generated-image"], img[data-test-id="generated-image"]');
+    const images = within(imageCard);
     const researchState = researchStatus(response, within(reportSelector));
     return {
-      imageReady: images.some(image => image.complete && image.naturalWidth > 0),
+      imageReady: images.length > 0 && images.every(imageComplete),
       hasWidget: within(dom.widgetSelector).length > 0,
       researchReady: researchState === 'completed', researchState
     };

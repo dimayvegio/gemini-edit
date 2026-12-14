@@ -108,3 +108,36 @@ test('final Send authorization is signed, bound to one live reservation, and nev
     assert.equal(item.status,'cancelled');
   }
 });
+
+test('conditional polling expires only ungranted reservations; stale grants remain permanently unusable',async t=>{
+  const {bridge,request}=await setup(t);
+  for(const scenario of ['ungranted','authorized','observed','legacy','uncertain','cancelled','live']){
+    const item=bridge.add(job()), path='/v1/jobs/'+item.id;
+    const delivery=(await request(path+'/delivery',{tabId:7,url:'https://gemini.google.com/app/test'})).result.delivery;
+    const base={tabId:7,deliveryId:delivery.id};
+    const claim=await request(path+'/send',{...base,action:'claim',clickProtocol:1});
+    const ticket={...base,action:'authorize',claimId:claim.result.claimId};
+    if(scenario==='authorized'){
+      assert.equal((await request(path+'/send',ticket)).status,200);
+      item.send.clickBy=Date.now()-1;
+    }
+    if(scenario==='observed')item.delivery.observedUrl=delivery.url;
+    if(scenario==='uncertain')item.send.state='uncertain';
+    if(scenario==='cancelled')item.status='cancelled';
+    if(scenario==='legacy')delete item.send.claimExpires;
+    else if(scenario!=='live')item.send.claimExpires=Date.now()-1;
+    const previous=bridge.revision;
+    const state=(await request('/v1/state?client=background&instance='+bridge.instanceId+'&since='+previous)).result;
+    if(scenario==='ungranted'){
+      assert.equal(state.revision,previous+1);
+      assert.equal(item.send.state,'not-sent');
+      assert.equal(item.send.reason,'CLAIM_EXPIRED');
+      assert.equal(item.progress.phase,'blocked');
+      assert.equal((await request(path+'/send',ticket)).status,409);
+      assert.equal((await request(path+'/send',{...ticket,action:'confirmed'})).status,409);
+    }else{
+      assert.equal(state.unchanged,true,scenario);
+      assert.equal(item.send.state,scenario==='uncertain'?'uncertain':'attempted',scenario);
+    }
+  }
+});

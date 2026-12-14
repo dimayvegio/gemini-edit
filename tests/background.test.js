@@ -166,6 +166,101 @@ const startManaged = async (s,job=managed(),url=accountOne) => {
   return job;
 };
 
+test('Use current pins the first slot and verified label before waiting for a busy chat or navigating',async t=>{
+  for(const busy of [true,false]) {
+    const s=await setup(t);s.flags.accountEmail='alice@example.test';s.flags.busy=busy;
+    const job=await startManaged(s,managed(),accountOne+'/previous');
+    assert.equal(job.progress.phase,'waiting');assert.equal(submits(s).length,0);
+    s.restart();s.flags.busy=false;s.flags.accountEmail='bob@example.test';
+    if(busy)s.tabs[0].url='https://gemini.google.com/u/2/app';
+    loaded(s);await s.step();await s.step();
+    assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
+    assert.equal(s.calls.some(([name])=>name==='prepare'),false);
+    assert.doesNotMatch(JSON.stringify(s.stored.accountBindings),/@/);
+  }
+});
+
+test('a legacy automatic edit cannot follow a different conversation or tab on a model retry',async t=>{
+  for(const changeTab of [false,true]) {
+    const s=await setup(t);s.tabs[0].url=accountOne+'/private';s.flags.accountEmail='alice@example.test';
+    const job=s.bridge.add({...editRequest(),sendRequested:true});
+    s.flags.modelReady=false;await s.step();assert.equal(job.progress.phase,'blocked');
+    if(changeTab){s.tabs.push({...s.tabs[0],id:9});s.stored.geminiTabId=9;}
+    else s.tabs[0].url=accountOne+'/elsewhere';
+    s.stored.modelPreference='current';s.settingsChanged();await s.step();
+    assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
+    assert.equal(s.calls.some(([name])=>name==='prepare'),false);
+    assert.doesNotMatch(JSON.stringify(s.stored.accountBindings),/private|@/);
+  }
+});
+
+test('two queued chats may reuse the newly opened managed tab after verifying the original selected source',async t=>{
+  const s=await setup(t);s.tabs[0].url=accountOne+'/source';s.flags.accountEmail='alice@example.test';
+  const first=s.bridge.add(managed()),second=s.bridge.add(managed(sessionB));
+  for(let i=0;i<8;i++){await s.step();loaded(s);}
+  assert.equal(first.status,'completed');assert.equal(second.status,'completed');
+  assert.equal(creates(s).length,1);
+  assert.deepEqual(submits(s).map(([,tab,data])=>[tab,data.expectedAccountEmail]),[[8,'alice@example.test'],[8,'alice@example.test']]);
+  assert.equal(s.tabs[0].url,accountOne+'/source');
+});
+
+test('a chat queued behind an edit captures the selected tab and account before the edit finishes',async t=>{
+  const s=await setup(t);s.tabs[0].url=accountOne+'/old';s.flags.accountEmail='alice@example.test';
+  s.flags.blocks=[{text:'valid',oversized:false}];
+  const old=s.bridge.add({...editRequest(),sendRequested:true});await s.step();
+  const job=s.bridge.add(managed());await s.step();
+  s.tabs.push({id:9,url:'https://gemini.google.com/u/2/app/second',status:'complete'});
+  s.stored.geminiTabId=9;s.flags.accountEmail='bob@example.test';s.settingsChanged();
+  await s.step();await s.step();loaded(s);await s.step();
+  assert.equal(old.status,'review');assert.equal(job.progress.phase,'blocked');
+  assert.equal(creates(s).length,0);assert.equal(submits(s).length,1);
+});
+
+test('account change before first poll requires explicit confirmation; changing the model is not consent',async t=>{
+  const s=await setup(t);s.stored.managedGeminiTabId=7;s.tabs[0].url=accountOne;
+  s.stored.geminiAccountRoute='/u/1';s.flags.accountEmail=s.stored.geminiAccountEmail='alice@example.test';
+  await s.step();
+  const job=s.bridge.add(managed());
+  s.stored.geminiAccountRoute='/u/2';s.flags.accountEmail=s.stored.geminiAccountEmail='bob@example.test';
+  s.settingsChanged();await s.step();
+  s.stored.modelPreference='current';s.settingsChanged();await s.step();
+  assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
+  assert.equal(s.tabs[0].url,accountOne);
+  job.retryRequested=true;job.progress=null;s.bridge.changed(job);await s.step();loaded(s);await s.step();
+  assert.equal(submits(s).length,1);assert.equal(submits(s)[0][2].expectedAccountEmail,'bob@example.test');
+});
+
+test('missing selected account cannot silently default to /app; selecting a target and retrying works',async t=>{
+  const s=await setup(t);s.tabs.length=0;
+  const job=s.bridge.add(managed());await s.step();
+  assert.equal(job.progress.phase,'blocked');assert.equal(creates(s).length,0);
+  s.stored.geminiAccountRoute='/u/1';s.settingsChanged();
+  job.retryRequested=true;job.progress=null;s.bridge.changed(job);await s.step();loaded(s);await s.step();
+  assert.equal(submits(s).length,1);assert.equal(submits(s)[0][2].expectedUrl,accountOne);
+});
+
+test('loss of browser session proofs cannot retarget a waiting request',async t=>{
+  const s=await setup(t);s.flags.accountEmail='alice@example.test';s.flags.busy=true;
+  const job=await startManaged(s);assert.equal(job.progress.phase,'waiting');
+  for(const key of ['managedGeminiTabId','accountBindings','accountBindingKey'])delete s.stored[key];
+  s.flags.busy=false;s.flags.accountEmail='bob@example.test';s.restart();
+  await s.step();loaded(s);await s.step();
+  assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
+  job.retryRequested=true;job.progress=null;s.bridge.changed(job);await s.step();
+  assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
+});
+
+test('rotating the bridge token keeps browser-session proofs valid, without weakening account checks',async t=>{
+  const s=await setup(t);s.flags.accountEmail='alice@example.test';
+  const first=await startManaged(s);await s.step();await s.step();
+  s.bridge.rotatePairing();s.stored.connection={...s.stored.connection,token:s.bridge.auth.token};s.restart();
+  s.flags.accountEmail='bob@example.test';
+  const follow=s.bridge.add(managed(sessionA,first.conversationUrl));await s.step();
+  assert.equal(follow.progress.phase,'blocked');assert.equal(submits(s).length,1);
+  s.flags.accountEmail='alice@example.test';follow.retryRequested=true;follow.progress=null;s.bridge.changed(follow);
+  await s.step();assert.equal(submits(s).length,2);assert.equal(submits(s)[1][2].expectedAccountEmail,'alice@example.test');
+});
+
 test('switching account cannot retarget a blocked first turn, even after restart and explicit retry',async t=>{
   const s=await setup(t);
   s.stored.geminiAccountRoute='/u/1';
@@ -550,5 +645,37 @@ test('VS Code Cancel while waiting for Send revokes the claim, unlike cancellati
     assert.equal(job.status,'cancelled');
     assert.equal(s.calls.some(([name])=>['reload','navigate','create'].includes(name)),false);
     assert.deepEqual(errors,[]);
+  }
+});
+
+test('vanished pre-authorization worker: no automatic replay; explicit retry requires the original draft',async t=>{
+  for(const draft of ['matching','missing','changed']){
+    const s=await setup(t);
+    s.stored.managedGeminiTabId=7;s.tabs[0].url=accountOne;
+    const job=s.bridge.add(managed());
+    let reached,release;
+    const waiting=new Promise(resolve=>{reached=resolve;});
+    const blocked=new Promise(resolve=>{release=resolve;});
+    s.flags.beforeReady=()=>{reached();return blocked;};
+    const old=s.step();
+    await Promise.race([old,waiting]);
+    assert.equal(job.send.state,'attempted');
+    assert.equal(job.send.clickBy,undefined);
+    job.send.claimExpires=Date.now()-1;
+    s.flags.beforeReady=null;
+    s.flags.hasDraft=draft!=='missing';s.flags.draftMatches=draft==='matching';
+    s.restart();await s.step();
+    assert.equal(job.send.reason,'CLAIM_EXPIRED');
+    release();await old;
+    for(let i=0;i<4;i++){s.restart();await s.step();}
+    assert.equal(job.send.state,'not-sent');
+    assert.equal(job.progress.phase,'blocked');
+    assert.equal(submits(s).length,0);
+    job.retryRequested=true;job.progress=null;s.bridge.changed(job);
+    await s.step();s.restart();await s.step();await s.step();
+    assert.equal(s.calls.filter(([name])=>name==='prepare').length,1);
+    assert.equal(submits(s).length,draft==='matching'?1:0,draft);
+    if(draft==='matching')assert.equal(job.status,'completed');
+    else assert.match(job.progress.text,/missing or changed/);
   }
 });

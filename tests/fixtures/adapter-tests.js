@@ -183,6 +183,38 @@
     report.insertAdjacentHTML('afterend', '<div role="alert">Deep Research is blocked</div>');
     assert(api.replyFor(key,true).researchState === 'blocked');
   });
+  test('native report completion needs report content or a genuine report action, not a shell or article link', () => {
+    const key = 'beefbeef-1234-4234-8234-000000000004';
+    user(`[Gemini Edit request: ${key}]\nResearch`);
+    const turn = document.createElement('model-response');
+    conversation.append(turn);
+    const read = html => {
+      turn.innerHTML = '<message-content>' + html + '</message-content><response-footer><button aria-label="Good response">Good</button></response-footer>';
+      return api.replyFor(key, true);
+    };
+    for (const body of ['<button>Close</button>', '<h2>Report</h2><article hidden>Draft</article>', '<div role="status">Loading</div>']) {
+      assert(!read('<research-report data-research-state="completed">'+body+'</research-report>').researchReady, body);
+    }
+    assert(!read('<div data-research-state="completed">Research started</div>').researchReady);
+    assert(!read('<research-report><article>Draft: <a href="https://example.org/">Open report</a></article></research-report>').researchReady);
+    assert(!read('<research-report><button disabled>View report</button></research-report>').researchReady);
+    assert(read('<research-report><button>View report</button></research-report>').researchReady);
+    assert(read('<article data-research-state="completed"><p>Findings</p></article>').researchReady);
+  });
+  test('review and approval actions or explicit plan statuses override a stale report marker', () => {
+    const key = 'beefbeef-1234-4234-8234-000000000005';
+    user(`[Gemini Edit request: ${key}]\nResearch`);
+    const turn = document.createElement('model-response');
+    conversation.append(turn);
+    let clicks = 0;
+    turn.onclick = () => clicks++;
+    for (const control of ['<button>Review plan</button>', '<button>Approve plan</button>', '<button>Phê duyệt kế hoạch</button>',
+        '<div role="status">Awaiting approval</div>', '<div role="status">Research plan</div>', '<div role="status">Chờ phê duyệt</div>']) {
+      turn.innerHTML = '<research-report data-research-state="completed"><p>Pending</p><button>Open report</button>'+control+'</research-report>';
+      const result = api.replyFor(key,true);
+      assert(result.researchState === 'planning' && !result.researchReady && !clicks, control);
+    }
+  });
   test('a widget Copy action and a partial source never certify the complete answer', () => {
     const key = 'beefbeef-1234-4234-8234-000000000002';
     user(`[Gemini Edit request: ${key}]\nForecast`);
@@ -290,5 +322,34 @@
     assert(answer.imageReady && !answer.researchReady && answer.text.includes('Generated sample'));
     results.push({name:'matches a loaded generated image without treating it as a research report',ok:true});
   } catch (error) { results.push({name:'matches a loaded generated image without treating it as a research report',ok:false,error:error.message}); }
+  test('loaded previews are not delivered when image generation failed, is pending, or the preview has no area', () => {
+    const key = 'cccccccc-cccc-4ccc-accc-cccccccccccc';
+    const card = conversation.querySelector('generated-image');
+    const image = card.querySelector('img');
+    const ready = () => api.replyFor(key,true).imageReady;
+    assert(ready());
+    for (const [name, value] of [['data-state','failed'], ['data-image-state','generating'], ['data-status','blocked'], ['data-generation-state','pending']]) {
+      card.setAttribute(name,value);
+      assert(!ready(),name+'='+value);
+      card.removeAttribute(name);
+    }
+    card.insertAdjacentHTML('beforeend', '<p role="alert">Image generation failed</p>');
+    assert(!ready(), 'visible failure alert');
+    card.lastElementChild.hidden = true;
+    image.classList.add('placeholder');
+    assert(!ready(), 'placeholder');
+    image.classList.remove('placeholder');
+    image.style.width = '0px';
+    assert(!ready(), 'zero width');
+    image.style.width = '';
+    image.style.height = '0px';
+    assert(!ready(), 'zero height');
+    image.style.height = '';
+    card.insertAdjacentHTML('afterend', '<image-generation-result data-state="pending"><img alt="Pending"></image-generation-result>');
+    assert(!ready(), 'another image still pending');
+    card.nextElementSibling.hidden = true;
+    card.dataset.imageState = 'completed';
+    assert(ready(), 'valid result remains selectable');
+  });
   document.getElementById('test-results').textContent = JSON.stringify({ results });
 })();

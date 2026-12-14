@@ -54,8 +54,15 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
   const divider=s=>/^:?-{3,}:?$/.test(s);
   const isTable=i=>i+1<lines.length&&lines[i].includes('|')&&lines[i+1].includes('|')&&cells(lines[i]).length===cells(lines[i+1]).length&&cells(lines[i+1]).every(divider);
   const list=/^(\s*)([-+*]|\d+[.)])\s+(.+)$/;
-  const fenceRE=/^\s*(`{3,}|~{3,})[ \t]*([\w+#.-]*)\s*$/;
-  const special=i=>fenceRE.test(lines[i])||/^\s*(?:#{1,6}\s|>\s?|---\s*$)/.test(lines[i])||list.test(lines[i])||isTable(i);
+  function openingFence(line) {
+    const match=/^\s*(`{3,}|~{3,})(.*)$/.exec(line);
+    if(!match || (match[1][0]==='`' && match[2].includes('`')))return null;
+    // Only the first info-string token controls highlighting. Attributes
+    // such as title="top.sv" are not executable or part of the code.
+    const language=/^([\w+#.-]{1,64})(?:[ \t]|$)/.exec(match[2].trim())?.[1]||'';
+    return {ticks:match[1],language};
+  }
+  const special=i=>openingFence(lines[i])||/^\s*(?:#{1,6}\s|>\s?|---\s*$)/.test(lines[i])||list.test(lines[i])||isTable(i);
   function highlight(el,body,language){
     const lang=language.toLowerCase();const sv=/^(sv|svh|verilog|systemverilog|v)$/.test(lang);const py=/^(py|python|sh|bash|shell|yaml|yml)$/.test(lang);const common=/^(js|javascript|ts|typescript|jsx|tsx|c|cpp|c\+\+|csharp|cs|java|json|rust|go)$/.test(lang);
     if((!sv&&!py&&!common)||body.length>120000){el.textContent=body;return;}
@@ -76,7 +83,7 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
     action(tools,'Copy MD',()=>copy([rows[0],alignment,...rows.slice(1)].map(row=>'| '+row.join(' | ')+' |').join('\n')));
   }
   for(let i=0;i<lines.length;){const line=lines[i];if(!line.trim()){i++;continue;}
-    const fence=fenceRE.exec(line);if(fence){const raw=[];i++;while(i<lines.length){const close=lines[i].trim();if(close.length>=fence[1].length&&close.split('').every(c=>c===fence[1][0]))break;raw.push(lines[i++]);}if(i<lines.length)i++;codeFrame(raw.join('\n'),fence[2]||'');continue;}
+    const fence=openingFence(line);if(fence){const raw=[];i++;while(i<lines.length){const close=lines[i].trim();if(close.length>=fence.ticks.length&&close.split('').every(c=>c===fence.ticks[0]))break;raw.push(lines[i++]);}if(i<lines.length)i++;codeFrame(raw.join('\n'),fence.language);continue;}
     if(isTable(i)){const header=cells(line),alignment=cells(lines[i+1]),rows=[header];i+=2;while(i<lines.length&&lines[i].trim()&&lines[i].includes('|')&&cells(lines[i]).length===header.length)rows.push(cells(lines[i++]));tableFrame(rows,alignment);continue;}
     const heading=/^\s*(#{1,6})\s+(.+)$/.exec(line);if(heading){inline(make('h'+Math.min(6,heading[1].length+1),null),heading[2]);i++;continue;}
     if(/^\s*---\s*$/.test(line)){make('hr',null);i++;continue;}

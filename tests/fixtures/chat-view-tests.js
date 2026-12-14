@@ -52,5 +52,14 @@
    out.querySelector('.code-head button').click();
    if(copy!=='assign a_b_c = 1;'||out.querySelector('p').textContent!=='Tail')throw Error('Lost code or trailing text');
  });
+ test('code fence metadata never swallows a trailing heading or link when copying code',()=>{
+   for(const ticks of ['~~~',String.fromCharCode(96).repeat(3)]){
+     out.replaceChildren();
+     let copy;
+     renderMarkdown(out,ticks+'systemverilog title="top.sv"\nlogic a;\n'+ticks+'\n\n# Last section\n\n[Docs](https://example.com/docs?q=demo)',v=>copy=v);
+     out.querySelector('.code-head button').click();
+     if(copy!=='logic a;' || out.querySelector('h2').textContent!=='Last section' || out.querySelector('.md-link').title!=='https://example.com/docs?q=demo')throw Error('Code, heading or link lost');
+   }
+ });
  status.textContent=JSON.stringify({results});
 })();

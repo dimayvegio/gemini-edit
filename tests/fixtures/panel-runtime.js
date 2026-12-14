@@ -1,7 +1,7 @@
 'use strict';
 
 globalThis.panelFixture = {
-  prepared: [], submitted: 0, proposals: [], accountTabs: [], accountPreference: null,
+  storedTabId:7, prepared: [], submitted: 0, proposals: [], accountTabs: [], accountPreference: null,
   queryFailures: globalThis.panelFixtureOptions?.queryFailures || 0,
   queries: 0, injections: 0, deliveries: 0,
   tabStatus: 'complete', receiverPresent: true, composerReady: true,
@@ -21,7 +21,7 @@ function fixtureEvent() {
 }
 globalThis.chrome = {
   storage: { local: {
-    async get() { return { connection: panelFixture.connection, geminiTabId: 7, autoInsert: false, modelPreference: 'current', geminiAccountRoute: panelFixture.accountPreference }; },
+    async get() { return { connection: panelFixture.connection, geminiTabId: panelFixture.storedTabId, autoInsert: false, modelPreference: 'current', geminiAccountRoute: panelFixture.accountPreference }; },
     async set(values) { if('geminiAccountRoute' in values) panelFixture.accountPreference=values.geminiAccountRoute; }, async remove() {}
   } },
   tabs: {
@@ -42,18 +42,20 @@ globalThis.chrome = {
       if (id !== 7) throw new Error('Wrong tab');
       if ('token' in payload || JSON.stringify(payload).includes(panelFixture.connection.token)) throw new Error('Token leaked to the content script.');
       if (!panelFixture.receiverPresent) throw new Error('Could not establish connection. Receiving end does not exist.');
-      if (payload.type === 'ping') return { ok: true, composerFound: panelFixture.composerReady, busy: panelFixture.geminiBusy, readyState: 'complete' };
+      if (payload.type === 'ping') return { ok: true, url:'https://gemini.google.com/app/fixture', composerFound: panelFixture.composerReady, busy: panelFixture.geminiBusy, readyState: 'complete' };
       if (payload.type === 'prepare') {
         if (panelFixture.draftExists) return { ok: false, code: 'DRAFT_EXISTS', error: 'An existing Gemini draft was kept.' };
         panelFixture.prepared.push(payload); panelFixture.draftLost = false; return { ok: true };
       }
-      if (payload.type === 'submit') {
+      if (payload.type==='waitForSend')return {ok:true,ready:true};
+      if (payload.type === 'submitAuthorized') {
         panelFixture.submitAttempts++;
         const job = [panelFixture.job, ...panelFixture.moreJobs].find((item) => item.id === payload.requestId);
         if (job?.send?.state !== 'attempted') throw new Error('Send was not claimed before clicking.');
+        if(!job.clickBy || job.clickBy!==payload.clickBy)throw Error('Send was not authorized.');
         panelFixture.submitted++;
         if (panelFixture.submitFailure === 'port') throw new Error('The message port closed before a response was received.');
-        return { ok: true };
+        return { ok: true, submitted:true };
       }
       if (payload.type === 'reply' || payload.type === 'latest' || payload.type === 'exactReply') {
         if (panelFixture.hangReply) { panelFixture.hangReply = false; return new Promise((resolve) => { panelFixture.pendingReply = resolve; }); }
@@ -78,10 +80,15 @@ const fixtureFetch = async (url, options = {}) => {
     if (!requestedJob || requestedJob.delivery?.id !== body.deliveryId || body.tabId !== 7) throw new Error('Wrong Send delivery.');
     if (body.action === 'claim') {
       if (requestedJob.send && requestedJob.send.state !== 'not-sent') return new Response(JSON.stringify({ error: 'Send was already attempted.' }), { status: 409 });
+      if(body.clickProtocol!==1)throw Error('Missing click protocol.');
       requestedJob.send = { state: 'attempted' };
       return new Response(JSON.stringify({ send: requestedJob.send, claimId: 'claim-' + requestedJob.id }));
     }
     if (body.claimId !== 'claim-' + requestedJob.id) throw new Error('Wrong Send claim.');
+    if(body.action==='authorize'){
+      requestedJob.clickBy=Date.now()+1000;
+      return new Response(JSON.stringify({clickBy:requestedJob.clickBy}));
+    }
     requestedJob.send = body.action === 'confirmed' ? { state: 'sent' } : { state: body.notSent ? 'not-sent' : 'uncertain', error: body.error };
     return new Response(JSON.stringify({ send: requestedJob.send }));
   }

@@ -198,12 +198,18 @@ test('competing panels can claim Send only once, and confirmation survives state
   const { bridge, request } = await setup(t);
   const item = bridge.add(job());
   const delivery = await deliver(request, item);
-  const payload = { deliveryId: delivery.id, tabId: 42, action: 'claim' };
+  const payload = { deliveryId: delivery.id, tabId: 42, action: 'claim', clickProtocol: 1 };
   const results = await Promise.all([request(`/v1/jobs/${item.id}/send`, payload), request(`/v1/jobs/${item.id}/send`, payload)]);
   assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
   const claim = await results.find((result) => result.status === 200).json();
   assert.equal(item.send.state, 'attempted');
   assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'confirmed', claimId: 'wrong' })).status, 409);
+  assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'confirmed', claimId: claim.claimId })).status, 409);
+  const authorize={...payload,action:'authorize',claimId:claim.claimId};
+  const approvals=await Promise.all([request(`/v1/jobs/${item.id}/send`,authorize),request(`/v1/jobs/${item.id}/send`,authorize)]);
+  assert.deepEqual(approvals.map(r=>r.status).sort(),[200,409]);
+  const {clickBy}=await approvals.find(r=>r.status===200).json();
+  assert.ok(Number.isSafeInteger(clickBy)&&clickBy<=Date.now()+1000);
   assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'confirmed', claimId: claim.claimId })).status, 200);
   assert.equal((await request(`/v1/jobs/${item.id}/send`, payload)).status, 409);
   assert.equal((await request(`/v1/jobs/${item.id}/delivery`, { tabId: 42, url: delivery.url })).status, 409);
@@ -216,24 +222,24 @@ test('only a known pre-click failure permits a new explicit Send attempt', async
   const item = bridge.add(job());
   const delivery = await deliver(request, item);
   const payload = { deliveryId: delivery.id, tabId: 42 };
-  const claim = await (await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'claim' })).json();
+  const claim = await (await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'claim', clickProtocol: 1 })).json();
   assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'failed', claimId: claim.claimId, notSent: true, error: 'Send button not ready.' })).status, 200);
   assert.equal(item.send.state, 'not-sent');
-  const retry = await (await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'claim' })).json();
+  const retry = await (await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'claim', clickProtocol: 1 })).json();
   assert.notEqual(retry.claimId, claim.claimId);
   assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'failed', claimId: retry.claimId, error: 'Message port closed.' })).status, 200);
   assert.equal(item.send.state, 'uncertain');
-  assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'claim' })).status, 409);
+  assert.equal((await request(`/v1/jobs/${item.id}/send`, { ...payload, action: 'claim', clickProtocol: 1 })).status, 409);
 });
 test('Send claims reject stale requests, wrong tabs, and obsolete deliveries', async (t) => {
   const { bridge, request } = await setup(t);
   const item = bridge.add(job());
   const old = await deliver(request, item);
   const current = await deliver(request, item, 43);
-  assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', tabId: 42, deliveryId: old.id })).status, 409);
-  assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', tabId: 42, deliveryId: current.id })).status, 409);
+  assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', clickProtocol: 1, tabId: 42, deliveryId: old.id })).status, 409);
+  assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', clickProtocol: 1, tabId: 42, deliveryId: current.id })).status, 409);
   item.status = 'stale';
-  assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', tabId: 43, deliveryId: current.id })).status, 409);
+  assert.equal((await request(`/v1/jobs/${item.id}/send`, { action: 'claim', clickProtocol: 1, tabId: 43, deliveryId: current.id })).status, 409);
 });
 
 test('a late preview error never rolls back an already handled review', async (t) => {

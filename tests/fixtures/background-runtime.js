@@ -5,7 +5,7 @@ chrome.runtime = {sendMessage:async message=>{
     // In the UI fixture, legacy review is manual. Automatic collection is
     // exercised independently in tests/background.test.js.
     if(message.type==='refresh'||message.type==='wake')return {ok:true};
-    const result=await fixtureBackground.execute(message.type,message.id);
+    const result=await fixtureBackground.execute(message.type,message.id,message.intent || {});
     return result;
   }catch(error){return {ok:false,error:error.message};}
 }};

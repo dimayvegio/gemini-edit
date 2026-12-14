@@ -131,3 +131,21 @@ test('Open original uses the latest verified account-bound route and rejects sta
   assert.deepEqual(s.opened,[url]);
   assert.match(s.errors.at(-1),/chat changed/);
 });
+
+
+test('Open in Gemini keeps the bound chat route after terminal turn eviction',async()=>{
+  const s=setup();
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Explain a FIFO'});
+  const job=s.bridge.jobs.get(s.state().lastQueuedId);
+  const url='https://gemini.google.com/u/2/app/canonical';
+  job.status='completed';job.conversationUrl=url;
+  await s.call({type:'ready'});
+  s.bridge.jobs.delete(job.id);
+  await s.call({type:'ready'});
+  assert.equal(s.state().jobs.length,0);
+  assert.equal(s.state().sourceUrl,url);
+  await s.call({type:'openOriginal',url});
+  assert.equal(s.opened.at(-1),url);
+  await s.call({type:'newChat'});
+  assert.equal(s.state().sourceUrl,null);
+});

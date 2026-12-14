@@ -285,17 +285,31 @@ class Bridge extends EventEmitter {
       }
       if (match[2] === 'send') {
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Send does not match the current Gemini delivery.' });
+        if (job.status !== 'delivered') return reply(409, {error:'This request is no longer waiting to be sent.'});
         if (body.action === 'claim') {
+          // Legacy workers would click immediately after their reservation.
+          if (body.clickProtocol !== 1) return reply(409, {error:'Update both Gemini Edit extensions before sending.'});
           if(job.requestedModel&&body.requestedModel!==job.requestedModel)return reply(409,{error:'Model preference not verified. Update both Gemini Edit extensions.'});
-          if (job.status !== 'delivered') return reply(409, { error: 'This request is no longer waiting to be sent.' });
           if (job.send && job.send.state !== 'not-sent') return reply(409, { error: 'Send was already attempted for this request. Check Gemini before creating another request.' });
           job.retryRequested=false;
-          job.send = { state: 'attempted', claimId: randomUUID(), deliveryId: job.delivery.id, attempts: (job.send?.attempts || 0) + 1 };
+          job.send = { state: 'attempted', claimId: randomUUID(), claimExpires:Date.now()+15000, deliveryId: job.delivery.id, attempts: (job.send?.attempts || 0) + 1 };
           this.changed(job);
           return reply(200, { send: publicJob(job).send, claimId: job.send.claimId });
         }
         if (!job.send || job.send.state !== 'attempted' || body.claimId !== job.send.claimId) return reply(409, { error: 'This Send acknowledgement is no longer valid.' });
-        if (body.action === 'confirmed') job.send.state = 'sent';
+        if (body.action === 'authorize') {
+          // A single short-lived grant commits Send. Cancellation before this
+          // point revokes the reservation; after it the click may be in flight.
+          const now=Date.now();
+          if(job.send.clickBy || !(now<job.send.claimExpires))return reply(409,{error:'Send authorization expired or already used.'});
+          job.send.clickBy=now+1000;
+          this.changed(job);
+          return reply(200,{clickBy:job.send.clickBy});
+        }
+        if (body.action === 'confirmed') {
+          if(!job.send.clickBy)return reply(409,{error:'Send was not authorized.'});
+          job.send.state='sent';
+        }
         else if (body.action === 'failed') {
           try { boundedText(body.error || '', 'Send error', 2048); }
           catch (error) { return reply(400, { error: error.message }); }

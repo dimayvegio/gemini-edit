@@ -27,10 +27,13 @@
         checkNavigation();
         if (tab.status === 'loading') throw pageError('PAGE_LOADING', 'Gemini is reloading. Its page connection will recover automatically.');
         if (!isGeminiUrl(tab.url)) throw pageError('WRONG_PAGE', 'The connected tab is no longer on Gemini.');
-        const payload = { source: 'gemini-edit', type, ...data };
+        // A pre-upgrade adapter's 'submit' could wait another eight seconds
+        // before clicking. Never send it that command, even after a reload.
+        const payload = { ...data, source: 'gemini-edit', type: type==='submit'?'submitAuthorized':type };
+        const sendPhase = type==='submit'||type==='waitForSend';
         if (type === 'ensureModel' || type === 'ensureTool') payload.deadline = Date.now()+10000;
-        if (type === 'submit') payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
-        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), ['ensureModel','ensureTool'].includes(type) ? 12000 : type === 'submit' ? submitTimeoutMs : timeoutMs);
+        if (sendPhase) payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
+        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), ['ensureModel','ensureTool'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
         let response;
         try { response = await send(); }
         catch (error) {
@@ -38,7 +41,7 @@
           // A Send action might already have reached the website. Never replay
           // it on a timeout, navigation, or closed message port.
           const missingReceiver = /receiving end does not exist|could not establish connection/i.test(error.message);
-          if (type === 'submit' || !missingReceiver) throw error;
+          if (sendPhase || !missingReceiver) throw error;
           if (!injections.has(tabId)) {
             const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'tool-picker.js', 'reply-format.js', 'gemini-adapter.js'] }));
             injections.set(tabId, injection);

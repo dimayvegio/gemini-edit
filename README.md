@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **v0.1.2:** Safer account and tab selection, plus more reliable reading of Markdown and Deep Research. Update both extensions. [Upgrade guide](UPGRADE-0.1.2.md).
+
 > **v0.1.1:** Capture a complete Markdown answer even when Gemini places it beside a rich card. Preserve readable forecast data and show the unit only when verified. [Upgrade guide](UPGRADE-0.1.1.md).
 
 > **v0.1.0:** Restore Gemini chats by saved conversation/account route, select a Google account for new chats, recover more answer sections, and use explicit Deep Research and Create image modes on supported layouts. [Upgrade guide](UPGRADE-0.1.0.md).
@@ -44,14 +46,14 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.1.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.2.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
 ### 2. Chrome
 
 1. Open `chrome://extensions` and turn on **Developer mode**.
-2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.1.1.zip` and select the extracted folder.
+2. Click **Load unpacked** and select this repository’s `extensions/chrome` folder. Alternatively, unzip `dist/gemini-edit-chrome-0.1.2.zip` and select the extracted folder.
 3. Pin Gemini Edit to the toolbar, then click it to open the side panel.
 4. In VS Code, run **Gemini Edit: Copy Chrome Pairing Code** from the Command Palette.
 5. Paste the code in the Chrome side panel and click **Connect to VS Code**. Keep this code private; it authenticates access to captured context and proposal submission.
@@ -59,9 +61,9 @@ For development, open this repository in VS Code and press **F5**, using the **R
 
 After pairing, the Chrome side panel can close while the background bridge serves VS Code. Keep Chrome and VS Code running. The bridge needs a signed-in Gemini tab, which it may open or restore. Open the side panel for account settings and manual browser-only code imports.
 
-### Refresh recovery (Chrome 0.1.1)
+### Refresh recovery (Chrome)
 
-If you loaded `extensions/chrome` directly, click **Reload** on Gemini Edit’s card at `chrome://extensions` to pick up updates, then reopen its side panel and refresh Gemini. If you installed from a ZIP, replace the files in the original unpacked folder with the latest ZIP’s contents, then click **Reload**. Reusing the folder preserves the extension ID and saved pairing. The refresh-only 0.1.1 update did not require a VS Code upgrade; the browser-import feature in 0.1.2 requires updating both components.
+If you loaded `extensions/chrome` directly, click **Reload** on Gemini Edit’s card at `chrome://extensions` to pick up updates, then reopen its side panel and refresh Gemini. If you installed from a ZIP, replace the files in the original unpacked folder with the latest ZIP’s contents, then click **Reload**. Reusing the folder preserves the extension ID and saved pairing. Install the matching VS Code extension as well. The historical Chrome-only bridge release is not the same as this fork’s 0.1.x release series.
 
 Page messages now have a four-second timeout. A transient tab lookup failure no longer stops the local connection, missing page adapters are reattached after load, and a refreshing tab stays selected even if Chrome temporarily omits it from its tab query. Reloading also clears cached replacement code; replies arriving from the previous document are ignored.
 

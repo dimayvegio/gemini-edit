@@ -85,3 +85,13 @@ test('Send gets its own timeout and a bounded deadline while other operations re
   await assert.rejects(client.request(7, 'reply'), {code:'PAGE_TIMEOUT'});
   assert.equal(calls.length, 2);
 });
+
+test('send readiness cannot reinject a receiver and final dispatch never uses legacy submit or extends a grant',async()=>{
+  const noReceiver=browser({sendMessage:async()=>{throw Error('Receiving end does not exist.');}});
+  await assert.rejects(createPageClient(noReceiver).request(7,'waitForSend'),/Receiving end/);
+  assert.equal(noReceiver.calls.injections,0);
+  const chrome=browser(), clickBy=Date.now()+500;
+  await createPageClient(chrome).request(7,'submit',{clickBy});
+  assert.equal(chrome.calls.messages[0].type,'submitAuthorized');
+  assert.equal(chrome.calls.messages[0].clickBy,clickBy);
+});

@@ -37,12 +37,52 @@
   const WIDGET = 'weather-card, weather-widget, weather-answer, [data-widget-type="weather"], [data-testid="weather-widget"], [data-test-id="weather-widget"], .weather-widget, .weather-card';
   const TRANSPORT_SOURCE = 'pre, code, code-block, .code-block, [data-language], [language], div, section';
   const NOT_ANSWER = 'model-thoughts, thinking-panel, .thoughts-container, response-actions, response-footer, .response-actions, .response-footer, nav, [role="dialog"], [role="menu"]';
+  // Mirror the VS Code wire parser. Normalize only evidence for transport
+  // boundaries, never the body of the user's answer or any code inside it.
+  const transportText=value=>clean(value).replace(/\\([<>_])/g,'$1')
+    .replace(/&lt;!--/g,'<!--').replace(/--&gt;/g,'-->');
+  function transportMarker(line) {
+    return /^<!--\s*GEMINI_EDIT_(MD_BEGIN|MD_END|EXTRA_BEGIN|EXTRA_END)\s*-->$/.exec(transportText(line).trim())?.[1];
+  }
+  function hasTransport(text) {
+    const normalized=transportText(text);
+    return /<!--\s*GEMINI_EDIT_MD_BEGIN\s*-->/.test(normalized) && /<!--\s*GEMINI_EDIT_MD_END\s*-->/.test(normalized);
+  }
+  function markdownState(text) {
+    const lines=String(text||'').replace(/\r\n?/g,'\n').split('\n');
+    let begin=-1,end=-1,extra=false,hasWidget=false,hasPlain=false;
+    for(let i=0;i<lines.length;i++){
+      const tag=transportMarker(lines[i]);
+      if(tag==='MD_BEGIN'){
+        if(begin!==-1 || extra || end!==-1)return 'partial';
+        begin=i;
+      } else if(tag==='MD_END'){
+        if(begin===-1 || end!==-1 || extra)return 'partial';
+        end=i;
+      } else if(begin!==-1 && end===-1)continue;
+      else if(tag==='EXTRA_BEGIN'||tag==='EXTRA_END'){
+        if(extra===(tag==='EXTRA_BEGIN'))return 'partial';
+        extra=tag==='EXTRA_BEGIN';
+        hasWidget=true;
+      } else if(!extra){
+        const line=clean(lines[i]).trim();
+        if(line && !/^(?:copy(?: code)?|sao chép(?: mã)?)$/i.test(line))hasPlain=true;
+      }
+    }
+    if(extra)return 'partial';
+    if(begin===-1)return hasWidget&&!hasPlain?'widget-only':'plain';
+    if(end===-1 || !clean(lines.slice(begin+1,end).join('\n')).trim())return 'partial';
+    let first=begin-1,last=end+1;
+    while(first>=0&&!clean(lines[first]).trim())first--;
+    while(last<lines.length&&!clean(lines[last]).trim())last++;
+    const fence=line=>clean(line).trim().replace(/\\([`~])/g,'$1');
+    const open=/^(`{3,}|~{3,})[ \t]*(?:markdown|md|text|plaintext|txt)?$/i.exec(fence(lines[first]));
+    const close=fence(lines[last]);
+    return open && close.length>=open[1].length && [...close].every(c=>c===open[1][0])?'complete':'partial';
+  }
   function sourceCandidates(el) {
-    const matches=[...el.querySelectorAll(TRANSPORT_SOURCE)].filter(node => {
-      const text=node.textContent || '';
-      return text.includes('<!-- GEMINI_EDIT_MD_BEGIN -->') && text.includes('<!-- GEMINI_EDIT_MD_END -->') &&
-        visible(node) && !node.closest(NOT_ANSWER);
-    });
+    const matches=[...el.querySelectorAll(TRANSPORT_SOURCE)].filter(node =>
+      hasTransport(node.textContent) && visible(node) && !node.closest(NOT_ANSWER));
     return matches.filter(node=>!matches.some(child=>node!==child && node.contains(child)));
   }
   function responseParts(el) {
@@ -62,15 +102,15 @@
       const parts = [];
       for (let node = current[direction]; node; node = node[direction]) {
         if (!visible(node)) continue;
-        if (node.matches(MODEL) || node.querySelector(MODEL + ', .presented-response-container') || !node.matches(accepted)) break;
+        if (node.matches(NOT_ANSWER) || node.matches(MODEL) || node.querySelector(MODEL + ', .presented-response-container') || !node.matches(accepted)) break;
         parts.push(node);
       }
       return parts;
     }
-    // Recognize visible rich cards adjacent to the Markdown answer. Do not
+    // Keep adjacent visible sections on either side of the answer. Do not
     // collect prompts, other model turns, alternative answers or toolbars.
     for (let current = body; current !== el; current = current.parentElement) {
-      preceding.unshift(...siblings(current, 'previousElementSibling', WIDGET+', '+artifacts).reverse());
+      preceding.unshift(...siblings(current, 'previousElementSibling', section + ', ' + WIDGET + ', ' + artifacts).reverse());
       following.push(...siblings(current, 'nextElementSibling', section + ', ' + WIDGET + ', ' + artifacts));
     }
     const parts = [...preceding, body, ...following];
@@ -89,7 +129,7 @@
     // Only response-local feedback/actions count, not copy buttons inside code.
     const actions = [...el.querySelectorAll('button, [role="button"]')].filter(visible);
     const done = actions.some(button => {
-      if (button.closest('pre, code-block, .code-block, .code-block-decoration')) return false;
+      if (button.closest('pre, code-block, .code-block, .code-block-decoration, ' + WIDGET)) return false;
       const values = ['aria-label','title','mattooltip','data-test-id','data-testid'].map(k=>button.getAttribute(k)||'');
       return values.some(value=>/^(?:good response|bad response|like response|dislike response|copy response|copy answer|thumbs[-_ ]?up(?:[-_ ]?button)?|thumbs[-_ ]?down(?:[-_ ]?button)?|good[-_]response[-_]button|bad[-_]response[-_]button|sao chép câu trả lời|câu trả lời hay|câu trả lời không hay|thích|không thích)$/i.test(value.trim()));
     });
@@ -100,5 +140,5 @@
     if (!el) return '';
     return String(el.innerText || el.textContent || '').trim();
   }
-  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseParts, responseText, widgetSelector: WIDGET, transportSelector: TRANSPORT_SOURCE, completion};
+  root.GeminiEditReplyDOM = {users, responses, userText, markerId, responseBody, responseParts, responseText, widgetSelector: WIDGET, transportSelector: TRANSPORT_SOURCE, transportMarker, hasTransport, markdownState, completion};
 })(globalThis);

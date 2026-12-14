@@ -41,10 +41,11 @@ test('signed delivery, claim and response only stage a proposal, never modify th
   let staged=0;const {bridge,request}=await setup(t,{onResponse:async()=>{staged++;}});const item=bridge.add(job());
   const chatUrl='https://gemini.google.com/app/test';
   const delivery=(await request(`/v1/jobs/${item.id}/delivery`,{tabId:7,url:chatUrl})).result.delivery;
-  const claimPayload={deliveryId:delivery.id,tabId:7,action:'claim'};
+  const claimPayload={deliveryId:delivery.id,tabId:7,action:'claim',clickProtocol:1};
   const both=await Promise.all([request(`/v1/jobs/${item.id}/send`,claimPayload),request(`/v1/jobs/${item.id}/send`,claimPayload)]);
   assert.deepEqual(both.map(x=>x.status).sort(),[200,409]);
   const claimId=both.find(x=>x.status===200).result.claimId;
+  assert.equal((await request(`/v1/jobs/${item.id}/send`,{...claimPayload,action:'authorize',claimId})).status,200);
   assert.equal((await request(`/v1/jobs/${item.id}/send`,{...claimPayload,action:'confirmed',claimId})).status,200);
   assert.equal((await request(`/v1/jobs/${item.id}/response`,{deliveryId:delivery.id,tabId:8,url:chatUrl,text:'new'})).status,409);
   assert.equal((await request(`/v1/jobs/${item.id}/response`,{deliveryId:delivery.id,tabId:7,url:chatUrl,text:'new'})).status,200);
@@ -67,4 +68,43 @@ test('revocation during async target selection stops the old import',async t=>{
   const pending=request('/v1/import',{tabId:7,url:'https://gemini.google.com/app/test',text:'new',responseKey:'turn:0'});
   await waiting;await request('/v1/disconnect',{});release();
   assert.equal((await pending).status,409);assert.equal(bridge.jobs.size,0);
+});
+
+test('final Send authorization is signed, bound to one live reservation, and never replayable',async t=>{
+  const {token,bridge,url,request}=await setup(t);
+  for(const scenario of ['cancelled','expired','deleted','one-use']){
+    const item=bridge.add(job()), path='/v1/jobs/'+item.id;
+    const delivery=(await request(path+'/delivery',{tabId:7,url:'https://gemini.google.com/app/test'})).result.delivery;
+    const route=path+'/send', base={deliveryId:delivery.id,tabId:7};
+    const legacy=await request(route,{...base,action:'claim'});
+    assert.equal(legacy.status,409);
+    assert.match(legacy.result.error,/Update both/);
+    assert.equal(item.send,undefined);
+    const claim=await request(route,{...base,action:'claim',clickProtocol:1});
+    const ticket={...base,action:'authorize',claimId:claim.result.claimId};
+    assert.equal((await request(route,{...ticket,claimId:'old'})).status,409);
+    assert.equal((await request(route,{...ticket,tabId:8})).status,409);
+    assert.equal((await request(route,{...ticket,deliveryId:'old'})).status,409);
+    if(scenario==='cancelled')item.status='cancelled';
+    if(scenario==='expired')item.send.claimExpires=Date.now()-1;
+    if(scenario==='deleted')bridge.jobs.delete(item.id);
+    if(scenario!=='one-use'){
+      assert.equal((await request(route,ticket)).status,scenario==='deleted'?404:409);
+      assert.equal(item.send.clickBy,undefined);
+      continue;
+    }
+    const body=JSON.stringify(ticket);
+    const signed=await client.authorize(token,'POST',route,body);
+    const authorize=()=>fetch(url+route,{method:'POST',headers:{Authorization:signed.header,'Content-Type':'application/json'},body});
+    const response=await authorize();
+    assert.equal(response.status,200);
+    const grant=await client.readSignedResponse(response,token,signed.nonce);
+    assert.equal(grant.clickBy,item.send.clickBy);
+    assert.equal((await authorize()).status,401); // same nonce and HMAC
+    assert.equal((await request(route,ticket)).status,409); // fresh nonce, consumed claim
+    item.status='cancelled';
+    assert.equal((await request(route,{...ticket,action:'confirmed'})).status,409);
+    assert.equal((await request(route,{...ticket,action:'failed',notSent:true})).status,409);
+    assert.equal(item.status,'cancelled');
+  }
 });

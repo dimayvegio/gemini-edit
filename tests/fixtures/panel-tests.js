@@ -23,6 +23,13 @@
     assert(!element('insertPrompt').disabled);
     assert(panelFixture.prepared.length === 0, 'Auto-insert preference was ignored.');
   });
+  await test('a second panel changing the chosen tab invalidates a stale Send click', async () => {
+    panelFixture.storedTabId=8;
+    element('sendPrompt').click();
+    await waitFor(() => /another panel/.test(element('error').textContent));
+    assert(panelFixture.submitted===0 && panelFixture.prepared.length===0 && panelFixture.deliveries===0);
+    panelFixture.storedTabId=7;
+  });
   await test('Insert delivers only the captured request and never submits automatically', async () => {
     element('insertPrompt').click();
     await waitFor(() => panelFixture.prepared.length === 1 && !element('sendPrompt').disabled);

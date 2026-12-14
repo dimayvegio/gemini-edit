@@ -95,7 +95,7 @@
     return { url: location.href, alreadyFilled: false };
   }
 
-  const { submitPrompt, submitWhenReady } = GeminiEditSendControls.createSubmitter({
+  const { submitPrompt, waitForSend } = GeminiEditSendControls.createSubmitter({
     composer,
     draftText: editor => editor instanceof HTMLTextAreaElement ? editor.value : text(editor),
     posted: id => dom.users().some(element => dom.markerId(element) === id),
@@ -105,15 +105,55 @@
   const assertTool = message => {
     if (message.toolPreference !== undefined) GeminiEditToolPicker.assertSelected({composer, preference:message.toolPreference});
   };
-  function readyArtifacts(parts) {
+  const reportSelector = 'research-report, deep-research-report, [data-testid="research-report"], [data-test-id="research-report"], [data-research-state], [data-research-status]';
+  function presented(node) {
+    return visible(node) && !node.closest('[hidden], [aria-hidden="true"], [inert], thinking-panel, model-thoughts, .thoughts-container, .sr-only, .cdk-visually-hidden')
+      && (!node.checkVisibility || node.checkVisibility({opacityProperty:true, visibilityProperty:true}));
+  }
+  function researchStatus(response, reports) {
+    // The plan can have headings, paragraphs, a Copy action and even an
+    // article. An approval action anywhere in this turn vetoes completion;
+    // never press Start research or modify the plan.
+    const normalize = text => (text || '').normalize('NFC').trim().toLowerCase().replace(/\s+/g, ' ');
+    const visibleInTurn = selector => [...response.querySelectorAll(selector)].filter(presented);
+    const actions = visibleInTurn('button, a, [role="button"], [role="link"]');
+    const labels = el => [el.getAttribute('aria-label'), el.getAttribute('title'), el.innerText].map(normalize);
+    const cards = visibleInTurn(reportSelector);
+    if (response.matches(reportSelector)) cards.push(response);
+    const cardStates = card => ['data-research-state','data-research-status','data-state','data-status']
+      .map(key => normalize(card.getAttribute(key)).replace(/[ _]+/g,'-')).filter(Boolean);
+    const states = cards.flatMap(cardStates);
+    const alerts = visibleInTurn('[role="alert"], [role="status"]').flatMap(labels);
+    if (states.some(value => /^(blocked|restricted|denied|unavailable|quota-exceeded|limit-reached)$/.test(value)) ||
+        alerts.some(value => /^(?:deep research (?:is )?(?:blocked|unavailable)|research limit reached|đã đạt giới hạn nghiên cứu)\b/.test(value))) return 'blocked';
+    if (states.some(value => /^(failed|error|aborted|cancelled|canceled)$/.test(value)) ||
+        alerts.some(value => /^(?:(?:deep )?research (?:failed|cancelled|canceled)|nghiên cứu (?:không thành công|đã bị huỷ|đã bị hủy))/.test(value))) return 'failed';
+    if (states.some(value => /(?:plan|draft|approval|confirmation)/.test(value)) ||
+        actions.some(el => labels(el).some(value => /^(?:start (?:deep )?research|edit (?:research )?plan|bắt đầu nghiên cứu|chỉnh sửa kế hoạch(?: nghiên cứu)?)$/.test(value)))) return 'planning';
+    // Unrecognized and in-progress states cannot be promoted by an inner
+    // heading, nested "completed" marker, or a stale Open report link.
+    if (states.some(value => /^(running|in-progress|researching|generating)$/.test(value))) return 'running';
+    if (states.some(value => !/^(completed|complete|finished)$/.test(value))) return 'unknown';
+    for (const report of reports) {
+      if (report.getAttribute('aria-busy') === 'true') continue;
+      // An empty shell or a completed marker elsewhere in the same turn is
+      // not evidence that this specific report has been presented.
+      if (cardStates(report).length && normalize(report.innerText)) return 'completed';
+      if (actions.some(action => report.contains(action) && !action.closest('[disabled], [aria-disabled="true"]') &&
+          labels(action).some(value => /^(?:(?:view|open) (?:research )?report|(?:mở|xem) báo cáo(?: nghiên cứu)?)$/.test(value)))) return 'completed';
+    }
+    return 'unknown';
+  }
+  function readyArtifacts(parts, response) {
     const within = selector => parts.flatMap(part => [
       ...(part.matches(selector) ? [part] : []), ...part.querySelectorAll(selector)
-    ]).filter(node => visible(node) && !node.closest('[hidden], [aria-hidden="true"], [inert], thinking-panel, model-thoughts, .thoughts-container'));
-    const images = within('generated-image img, image-generation-result img, [data-test-id="generated-image"] img, img[data-testid="generated-image"], img[data-test-id="generated-image"]');
-    const reports = within('research-report, deep-research-report, [data-testid="research-report"], [data-test-id="research-report"], [data-research-state="completed"]');
+    ]).filter(presented);
+    const images = within('generated-image img, image-generation-result img, [data-test-id="generated-image"] img, [data-testid="generated-image"] img, img[data-testid="generated-image"], img[data-test-id="generated-image"]');
+    const researchState = researchStatus(response, within(reportSelector));
     return {
       imageReady: images.some(image => image.complete && image.naturalWidth > 0),
-      researchReady: reports.some(report => report.getAttribute('aria-busy') !== 'true' && report.getAttribute('data-research-state') !== 'running' && (report.getAttribute('data-research-state') === 'completed' || report.querySelector('article, h1, h2, [role="document"]')))
+      hasWidget: within(dom.widgetSelector).length > 0,
+      researchReady: researchState === 'completed', researchState
     };
   }
 
@@ -151,18 +191,19 @@
     const parts = dom.responseParts(response);
     if (!parts.length) return { found: false, busy, blocks: [], ...matched, message: 'Waiting for a unique visible response body.' };
     const combined = parts.flatMap(part => [
-      ...(part.matches('pre') ? [part.querySelector('code') || part] : []),
-      ...[...part.querySelectorAll('pre')].map(pre => pre.querySelector('code') || pre)
-    ].filter(el => visible(el) && !el.closest('model-thoughts, thinking-panel, .thoughts-container, response-footer, .response-footer, ' + dom.widgetSelector)));
+      ...(part.matches('pre') ? [part] : []), ...part.querySelectorAll('pre')
+    ].filter(el => presented(el) && !el.closest('response-footer, .response-footer, ' + dom.widgetSelector)));
+    const blocks = [];
     let total = 0;
-    const blocks = combined.slice(0, 20).map((element, index) => {
-      const source = element.textContent || '';
-      const size = bytes(source);
+    for (const pre of combined) {
+      const source = GeminiEditReplyFormat.codeSource(pre);
+      if (!source) continue;
+      const size = bytes(source.text);
       total += size;
       const oversized = size > MAX_TEXT || total > 1024 * 1024;
-      return { index, language: /(?:language|lang)-([\w+#.-]+)/.exec(element.className || '')?.[1] || '',
-        text: oversized ? '' : source, oversized, size };
-    });
+      blocks.push({index: blocks.length, language: source.language, text: oversized ? '' : source.text, oversized, size});
+      if (blocks.length === 20) break;
+    }
     const preceding = users.filter((element) => element === latestUser || after(element, latestUser));
     const anchorId = exact ? requestId : preceding.map(dom.markerId).filter(Boolean).at(-1) || null;
     // Identifies the response across reloads, so already-reviewed code is not
@@ -174,7 +215,7 @@
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
     const responseKey = `${users.indexOf(latestUser)}:${identity.length}:${hash >>> 0}`;
     return { found: true, busy: false, completion, blocks, url: location.href, anchorId, responseKey,
-      ...(exact ? { exact: true, ...readyArtifacts(parts), text: textOversized ? '' : responseText, textOversized } : {}),
+      ...(exact ? { exact: true, ...readyArtifacts(parts, response), markdownState: dom.markdownState(responseText), text: textOversized ? '' : responseText, textOversized } : {}),
       message: exact && responseText ? 'Matching answer found.' : blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }
 
@@ -214,12 +255,24 @@
           assertSession(message);
           void GeminiEditToolPicker.ensure({composer,generating,preference:message.preference,guard:()=>assertSession(message),deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
-        case 'submit':
-          void submitWhenReady(message.requestId, message.prompt, message.deadline, () => {assertSession(message);assertTool(message);}).then(
+        case 'waitForSend':
+          void waitForSend(message.requestId, message.prompt, message.deadline, () => {assertSession(message);assertTool(message);}).then(
             (value) => sendResponse({ ok: true, ...value }),
             (error) => sendResponse({ ok: false, error: error.message, code: error.code })
           );
           return true;
+        case 'submitAuthorized': {
+          // No waits or input nudges here. Delayed messages and legacy workers
+          // must never get a fresh deadline from the content script.
+          const now=Date.now();
+          if(!Number.isSafeInteger(message.clickBy)||message.clickBy<=now||message.clickBy>now+1000){
+            throw Object.assign(Error('Send approval expired. Your draft was kept.'),{code:'SEND_EXPIRED'});
+          }
+          assertSession(message);
+          assertTool(message);
+          result=submitPrompt(message.requestId,message.prompt,message.clickBy);
+          break;
+        }
         case 'reply': result = replyFor(message.requestId); break;
         case 'exactReply': result = replyFor(message.requestId, true); break;
         case 'latest': result = replyFor(); break;

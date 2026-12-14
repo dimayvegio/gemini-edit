@@ -46,7 +46,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('sidepanel.html')||message?.source!=='gemini-edit-panel')return;
   if(message.type==='wake'){wake();respond({ok:true});return;}
   if(!['insert','send','refresh'].includes(message.type)||message.type!=='refresh'&&!/^[0-9a-f-]{36}$/.test(message.id||'')){respond({ok:false,error:'Invalid background action.'});return;}
-  void bridge.execute(message.type,message.id).then(result=>respond(result),error=>respond({ok:false,error:error.message})).finally(wake);
+  void bridge.execute(message.type,message.id,message.intent || {}).then(result=>respond(result),error=>respond({ok:false,error:error.message})).finally(wake);
   return true;
 });
 // Re-establish scheduling whenever Chrome starts or revives the worker.

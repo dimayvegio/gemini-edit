@@ -89,7 +89,7 @@ test('raw Markdown source envelope preserves table, nested code and final paragr
   const job=makeConversation({kind:'chat',instruction:'Explain a FIFO'});
   const expected=['## FIFO','','| Name | Value |','| --- | --- |','| `ready` | 1 |','','```systemverilog','  assign ready = req;','```','','Final paragraph.'].join('\n');
   const wire=['Weather widget text','', '````markdown','<!-- GEMINI_EDIT_MD_BEGIN -->',expected,'<!-- GEMINI_EDIT_MD_END -->','````','', 'Copy'].join('\n');
-  const answer=await prepareResult(job,{format:'text',text:wire},fresh);assert.equal(answer.reply,expected);
+  const answer=await prepareResult(job,{format:'text',text:wire},fresh);assert.equal(answer.reply,'Weather widget text\n\n'+expected);
 });
 test('ordinary Markdown is retained and incomplete or duplicate source markers fail safely',async()=>{
   const job=makeConversation({kind:'chat',instruction:'Explain'});
@@ -100,7 +100,7 @@ test('ordinary Markdown is retained and incomplete or duplicate source markers f
 
 test('model preference is validated and old workers cannot reserve or claim an explicit model request',async t=>{
  const {bridge,request}=await setup(t);assert.throws(()=>makeConversation({kind:'chat',instruction:'Hi',requestedModel:'__proto__'}),/Invalid Gemini model/);const job=bridge.add(makeConversation({kind:'chat',instruction:'Hi',requestedModel:'neon-low'}));const path=`/v1/jobs/${job.id}`;
- const base={tabId:7,url:'https://gemini.google.com/app/chat'};assert.equal((await request(path+'/delivery',base)).status,409);assert.equal(job.status,'pending');const result=await request(path+'/delivery',{...base,requestedModel:'neon-low'});assert.equal(result.status,200);const claim={action:'claim',tabId:7,deliveryId:result.data.delivery.id};assert.equal((await request(path+'/send',claim)).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-high'})).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-low'})).status,200);
+ const base={tabId:7,url:'https://gemini.google.com/app/chat'};assert.equal((await request(path+'/delivery',base)).status,409);assert.equal(job.status,'pending');const result=await request(path+'/delivery',{...base,requestedModel:'neon-low'});assert.equal(result.status,200);const claim={action:'claim',clickProtocol:1,tabId:7,deliveryId:result.data.delivery.id};assert.equal((await request(path+'/send',claim)).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-high'})).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-low'})).status,200);
 });
 
 test('raw Markdown retains tagged visible widget details and real trailing paragraphs exactly once',async()=>{
@@ -109,8 +109,8 @@ test('raw Markdown retains tagged visible widget details and real trailing parag
   const extra=text=>['<!-- GEMINI_EDIT_EXTRA_BEGIN -->',text,'<!-- GEMINI_EDIT_EXTRA_END -->'].join('\n');
   const response='## Forecast\n\nSummary.';
   const envelope=['~~~ markdown','<!-- GEMINI_EDIT_MD_BEGIN -->',response,'<!-- GEMINI_EDIT_MD_END -->','~~~'].join('\n');
-  const text=['Widget toolbar',extra(widget),envelope,extra(widget),extra(response),'Last paragraph.'].join('\n\n');
-  assert.equal((await prepareResult(chat,{format:'text',text},fresh)).reply,[widget,response,'Last paragraph.'].join('\n\n'));
+  const text=['Important forecast advisory.',extra(widget),envelope,extra(widget),extra(response),'Last paragraph.'].join('\n\n');
+  assert.equal((await prepareResult(chat,{format:'text',text},fresh)).reply,['Important forecast advisory.',widget,response,'Last paragraph.'].join('\n\n'));
   const only=(await prepareResult(chat,{format:'text',text:extra(widget)},fresh)).reply;
   assert.match(only,/Widget only.*No text answer captured.*Open in Gemini/);
   assert.ok(only.endsWith(widget));
@@ -145,4 +145,11 @@ test('escaped and padded transport markers recover the answer without rewriting 
   for(const broken of [text.replace('~~~~\r\nMang ô.','~~~'),text.replace('MD_END','MD_BEGIN'),text.replace('~~~~ plaintext','')]){
     await assert.rejects(prepareResult(job,{format:'text',text:broken},fresh),/Incomplete/);
   }
+});
+
+test('visible preface survives the wire parser alongside a complete source block and final note', async()=>{
+  const chat=makeConversation({kind:'chat',instruction:'Forecast?'});
+  const text=['Verify your location first.','~~~markdown','<!-- GEMINI_EDIT_MD_BEGIN -->','## Forecast','<!-- GEMINI_EDIT_MD_END -->','~~~','Bring a coat.'].join('\n');
+  const result=await prepareResult(chat,{format:'text',text},fresh);
+  assert.equal(result.reply,'Verify your location first.\n\n## Forecast\n\nBring a coat.');
 });

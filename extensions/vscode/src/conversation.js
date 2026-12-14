@@ -91,12 +91,12 @@ function marker(line) {
   const token=transportLine(line).replace(/\\([<>_])/g,'$1');
   return /^(?:<!--|&lt;!--)\s*GEMINI_EDIT_(MD_BEGIN|MD_END|EXTRA_BEGIN|EXTRA_END)\s*(?:-->|--&gt;)$/.exec(token)?.[1];
 }
-function supplementalBlocks(lines, keepPlain) {
+function supplementalBlocks(lines) {
   const blocks=[];
   let extra=false,hasPlain=false,chunk=[];
   function flush() {
     const block=chunk.join('\n').trim();
-    if (transportLine(block) && (extra || (keepPlain && !/^(?:copy(?: code)?|sao chép(?: mã)?)$/i.test(block)))) {
+    if (transportLine(block) && (extra || !/^(?:copy(?: code)?|sao chép(?: mã)?)$/i.test(block))) {
       if (!extra) hasPlain=true;
       blocks.push(block);
     }
@@ -128,7 +128,7 @@ function unwrapMarkdown(text) {
     // A real widget can arrive on its own, or before ordinary Markdown.
     // Only the former is missing a separate textual answer.
     if (!hasExtra) return text;
-    const {blocks,hasPlain}=supplementalBlocks(lines,true);
+    const {blocks,hasPlain}=supplementalBlocks(lines);
     if (!blocks.length) throw Error('Gemini returned an empty Markdown answer.');
     if (!hasPlain) blocks.unshift('> Widget only. No text answer captured. **Open in Gemini**.');
     return blocks.join('\n\n');
@@ -144,10 +144,10 @@ function unwrapMarkdown(text) {
   const value=lines.slice(begin[0]+1,end[0]).join('\n');
   if (!transportLine(value)) throw Error('Gemini returned an empty Markdown answer.');
   // Gemini can present an actual widget before the model's Markdown
-  // and/or append prose below it. Include only tagged prefix blocks, never
-  // scrape headers; retain trailing answer text. Do not modify fenced code.
-  const before=supplementalBlocks(lines.slice(0,first),false).blocks;
-  const after=supplementalBlocks(lines.slice(last+1),true).blocks;
+  // and/or prose before or after it. Chrome already scopes the answer to
+  // the presented turn; keep those paragraphs. Do not modify fenced code.
+  const before=supplementalBlocks(lines.slice(0,first)).blocks;
+  const after=supplementalBlocks(lines.slice(last+1)).blocks;
   const key=block=>block.replace(/\s+/g,' ').trim();
   const seen=new Set([key(value)]);
   function unique(block) {

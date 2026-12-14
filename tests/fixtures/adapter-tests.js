@@ -147,10 +147,68 @@
     turn.innerHTML = '<message-content><p>Research plan</p><button>Start research</button><img alt="Decoration"></message-content>';
     conversation.append(turn);
     let result = api.replyFor(key,true);
-    assert(result.found && !result.researchReady && !result.imageReady);
-    turn.querySelector('message-content').insertAdjacentHTML('beforeend','<research-report data-research-state="completed"><h2>Report</h2></research-report>');
+    assert(result.found && !result.researchReady && !result.imageReady && result.researchState === 'planning');
+    const start = turn.querySelector('button');
+    let approvals = 0;
+    start.onclick = () => approvals++;
+    turn.querySelector('message-content').insertAdjacentHTML('beforeend','<research-report data-research-state="completed"><h2>Report</h2><p>The findings</p></research-report>');
+    assert(!api.replyFor(key,true).researchReady, 'Start research is still visible');
+    start.hidden = true;
     result = api.replyFor(key,true);
-    assert(result.researchReady && !result.imageReady);
+    assert(result.researchReady && result.researchState === 'completed' && !result.imageReady && approvals === 0);
+  });
+  test('a report heading, article or draft with a nested completion marker is not a finished report', () => {
+    const key = 'beefbeef-1234-4234-8234-000000000001';
+    user(`[Gemini Edit request: ${key}]\nResearch`);
+    const turn = document.createElement('model-response');
+    turn.innerHTML = '<message-content><deep-research-report><article><h1>Research plan</h1><p>First step</p></article></deep-research-report></message-content>';
+    conversation.append(turn);
+    assert(!api.replyFor(key,true).researchReady);
+    const report = turn.querySelector('deep-research-report');
+    report.querySelector('article').dataset.researchState = 'completed';
+    for (const [state, expected] of [['draft','planning'],['awaiting_approval','planning'],['running','running'],['failed','failed'],['blocked','blocked'],['cancelled','failed']]) {
+      report.dataset.researchState = state;
+      const found = api.replyFor(key,true);
+      assert(!found.researchReady && found.researchState === expected, state);
+    }
+    report.removeAttribute('data-research-state');
+    report.querySelector('article').removeAttribute('data-research-state');
+    report.insertAdjacentHTML('afterend', '<research-report data-research-state="completed"></research-report>');
+    assert(!api.replyFor(key,true).researchReady, 'An unrelated empty completed shell is not this answer.');
+    report.removeChild(report.firstElementChild);
+    report.innerHTML = '<button aria-label="Mở báo cáo">Open</button><button>Chỉnh sửa kế hoạch</button>';
+    assert(!api.replyFor(key,true).researchReady);
+    report.lastElementChild.hidden = true;
+    assert(api.replyFor(key,true).researchReady);
+    report.insertAdjacentHTML('afterend', '<div role="alert">Deep Research is blocked</div>');
+    assert(api.replyFor(key,true).researchState === 'blocked');
+  });
+  test('a widget Copy action and a partial source never certify the complete answer', () => {
+    const key = 'beefbeef-1234-4234-8234-000000000002';
+    user(`[Gemini Edit request: ${key}]\nForecast`);
+    const turn = document.createElement('model-response');
+    turn.innerHTML = '<weather-card style="display:block"><p>32°C</p><button aria-label="Copy response">Copy</button></weather-card>';
+    conversation.append(turn);
+    let found = api.replyFor(key,true);
+    assert(found.markdownState === 'widget-only' && found.completion !== 'finished');
+    turn.insertAdjacentHTML('beforeend','<pre><code class="language-markdown"></code></pre><response-footer><button aria-label="Good response">Good</button></response-footer>');
+    const code = turn.querySelector('code');
+    code.textContent = '<!-- GEMINI_EDIT_MD_BEGIN -->\nFirst line';
+    found = api.replyFor(key,true);
+    assert(found.markdownState === 'partial' && found.completion === 'finished');
+    code.textContent += '\nLast line\n<!-- GEMINI_EDIT_MD_END -->';
+    found = api.replyFor(key,true);
+    assert(found.markdownState === 'complete' && found.text.includes('Last line'));
+  });
+  test('a hidden first code draft cannot hide or replace the visible code block', () => {
+    const key = 'beefbeef-1234-4234-8234-000000000003';
+    user(`[Gemini Edit request: ${key}]\nCode`);
+    const turn = document.createElement('model-response');
+    turn.innerHTML = '<pre><code hidden>old draft</code><code class="language-sv">logic clk;<span hidden>secret</span></code></pre>';
+    conversation.append(turn);
+    const found = api.replyFor(key,true);
+    assert(found.blocks.length === 1 && found.blocks[0].language === 'sv' && found.blocks[0].text === 'logic clk;');
+    assert(!found.text.includes('old draft') && !found.text.includes('secret'));
   });
   test('a missing unsent draft after refresh can be restored without resubmission', () => {
     const fresh = '33333333-3333-4333-a333-333333333333';
@@ -201,10 +259,24 @@
     button.disabled = true;
     setTimeout(() => { button.disabled = false; }, 50);
     const result = await new Promise((resolve) => {
-      const keepAlive = globalThis.messageListener({ source: 'gemini-edit', type: 'submit', requestId: readyId, prompt: readyPrompt }, { id: 'test-extension' }, resolve);
+      const keepAlive = globalThis.messageListener({ source: 'gemini-edit', type: 'waitForSend', requestId: readyId, prompt: readyPrompt }, { id: 'test-extension' }, resolve);
       assert(keepAlive === true, 'The asynchronous message channel must stay open.');
     });
-    assert(result.ok && result.submitted && clicked === 1, 'The delayed Send button was not clicked exactly once.');
+    assert(result.ok && result.ready && clicked===0,'A readiness probe must never click.');
+    const commit=(clickBy,type='submitAuthorized')=>new Promise(resolve=>globalThis.messageListener({
+      source:'gemini-edit', type, requestId:readyId, prompt:readyPrompt, clickBy
+    },{id:'test-extension'},resolve));
+    for(const expires of [undefined,Date.now()-1,Date.now()+99999]){
+      assert(!(await commit(expires)).ok&&clicked===0,'Invalid or stale permit clicked.');
+    }
+    assert(!(await commit(undefined,'submit')).ok&&clicked===0,'Legacy submit bypassed final authorization.');
+    button.disabled=true;
+    assert(!(await commit(Date.now()+1000)).ok&&clicked===0,'Disabled button clicked.');
+    button.disabled=false;
+    await new Promise(resolve=>setTimeout(resolve,200));
+    assert(clicked===0,'A commit waited and clicked later.');
+    assert((await commit(Date.now()+1000)).submitted && clicked===1,'Fresh authorization did not click once.');
+    assert(!(await commit(Date.now()+1000)).ok&&clicked===1,'Repeated Send clicked again.');
     results.push({ name: 'automatic Send waits briefly for Gemini’s button to become enabled', ok: true });
   } catch (error) { results.push({ name: 'automatic Send waits briefly for Gemini’s button to become enabled', ok: false, error: error.message }); }
   try {

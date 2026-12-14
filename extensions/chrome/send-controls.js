@@ -70,9 +70,9 @@
     function validate(id, prompt) {
       if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || typeof prompt !== 'string' || !prompt.startsWith(marker(id)) || new TextEncoder().encode(prompt).length > 256 * 1024) throw new Error('Invalid edit request.');
     }
-    function submitPrompt(id, prompt, deadline = Infinity) {
+    function readyButton(id, prompt, deadline) {
       validate(id, prompt);
-      if (posted(id)) { submittedRequests.add(id); return {submitted: true, alreadySent: true}; }
+      if (posted(id)) { submittedRequests.add(id); return null; }
       const editor = composer();
       if (!editor || !same(draftText(editor), prompt)) throw sendError('DRAFT_CHANGED', 'The draft changed or was already sent. Insert this request again, or check Gemini for its reply.');
       if (submittedRequests.has(id)) throw sendError('ALREADY_SENT', 'This request was already sent. Check Gemini for its response.');
@@ -82,16 +82,23 @@
         const detail = result.ambiguous ? 'Multiple possible Send buttons were found.' : result.candidates ? 'The matching Send button is not enabled yet.' : 'No recognized Send button was found.';
         throw sendError(result.ambiguous?'SEND_AMBIGUOUS':'SEND_NOT_READY', `${detail} Your draft was kept.`);
       }
+      return result.button;
+    }
+    // This path is synchronous. The caller must obtain fresh authorization
+    // AFTER waiting, then recheck the entire draft and button without yielding.
+    function submitPrompt(id, prompt, deadline = Infinity) {
+      const button = readyButton(id, prompt, deadline);
+      if (!button) return {submitted:true, alreadySent:true};
       // Record before the click. An interrupted/uncertain click must never replay.
       submittedRequests.add(id);
-      result.button.click();
+      button.click();
       return {submitted: true};
     }
-    async function submitWhenReady(id, prompt, externalDeadline, verifyPage = () => {}) {
+    async function waitForSend(id, prompt, externalDeadline, verifyPage = () => {}) {
       const deadline = Math.min(now() + 8000, Number.isFinite(externalDeadline) ? externalDeadline : Infinity);
       let refreshed = false;
       for (;;) {
-        try { verifyPage(); return submitPrompt(id, prompt, deadline); }
+        try { verifyPage(); return {ready:true, alreadySent:!readyButton(id, prompt, deadline)}; }
         catch (error) {
           if (error.code !== 'SEND_NOT_READY' || now() >= deadline) throw error;
           // Some controlled composers need an input notification after programmatic insertion.
@@ -107,7 +114,7 @@
         }
       }
     }
-    return {submitPrompt, submitWhenReady};
+    return {submitPrompt, waitForSend};
   }
   root.GeminiEditSendControls = {findSend, generating, createSubmitter};
 })(globalThis);

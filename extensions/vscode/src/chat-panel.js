@@ -19,6 +19,8 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       .find(url=>typeof url==='string' && route(url)===url) || null;
   }
   function latestSource(bridge) {
+    const original=sessions.get().url;
+    if(original && route(original)===original)return original;
     let latest=null;
     for(const job of bridge.jobs.values()){
       if(isConversation(job)&&job.sessionId===sessions.active)latest=sourceFor(job)||latest;
@@ -201,8 +203,11 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         case 'cancel': {
           const bridge=requireBridge(),job=bridge.jobs.get(message.id);
           if(!isConversation(job)||job.sessionId!==sessions.active||!['pending','delivered'].includes(job.status))throw new Error('Request is no longer waiting.');
-          job.status='cancelled';job.prompt='';job.targets=[];bridge.changed(job);
-          notice='Local request cancelled. An already submitted Gemini generation cannot be recalled.';break;
+          const inFlight=job.send?.state!=='not-sent'&&Boolean(job.send?.clickBy||['sent','uncertain'].includes(job.send?.state));
+          if(job.send?.state==='attempted'&&!inFlight)job.send.state='not-sent';
+          job.status='cancelled';job.retryRequested=false;job.prompt='';job.targets=[];bridge.changed(job);
+          notice=inFlight?'Stopped waiting locally. Send was already authorized and may have reached Gemini. Check the original chat before resending.':
+            'Cancelled before automatic Send. An unsent draft may remain in Gemini.';break;
         }
         case 'deleteHistory':
         case 'clearHistory': {

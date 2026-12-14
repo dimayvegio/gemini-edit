@@ -7,6 +7,12 @@ const root = path.resolve(__dirname, '..');
 const dist = path.join(root, 'dist');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extensions/vscode/package.json')));
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'extensions/chrome/manifest.json')));
+const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
+if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version) ||
+    [manifest.version, chromeManifest.version].some(item => item !== version)) {
+  throw new Error('Root, Chrome and VS Code must all have the same numeric release version.');
+}
+
 function files(dir, prefix = '') {
   return fs.readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap((entry) => {
     const filename = path.join(dir, entry.name);
@@ -31,6 +37,7 @@ const vsix = [
   ['extension/UPGRADE-0.4.5.md', fs.readFileSync(path.join(root, 'UPGRADE-0.4.5.md'))],
   ['extension/UPGRADE-0.1.0.md', fs.readFileSync(path.join(root, 'UPGRADE-0.1.0.md'))],
   ['extension/UPGRADE-0.1.1.md', fs.readFileSync(path.join(root, 'UPGRADE-0.1.1.md'))],
+  ['extension/UPGRADE-0.1.2.md', fs.readFileSync(path.join(root, 'UPGRADE-0.1.2.md'))],
   ['extension/LICENSE.txt', fs.readFileSync(path.join(root, 'LICENSE'))]
 ];
 fs.writeFileSync(path.join(dist, `gemini-edit-${manifest.version}.vsix`), zip(vsix));

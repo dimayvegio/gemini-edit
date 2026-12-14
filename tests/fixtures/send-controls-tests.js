@@ -72,24 +72,26 @@
   });
   await test('waits longer than the old 1.5 second window', async () => {
     const el=button({'aria-label':'Send','disabled':''}); setTimeout(()=>el.disabled=false,2100);
-    assert((await api.submitWhenReady(id,prompt)).submitted); assert(clicks===1);
+    assert((await api.waitForSend(id,prompt)).ready);assert(clicks===0);
+    assert(api.submitPrompt(id,prompt).submitted); assert(clicks===1);
   });
   await test('input nudge wakes a controlled composer without changing its draft', async () => {
     const el=button({'aria-label':'Send','disabled':''}); let nudges=0;
     editor.addEventListener('input',()=>{nudges++; el.disabled=false;},{once:true});
-    await api.submitWhenReady(id,prompt); assert(nudges===1&&editor.value===prompt&&clicks===1);
+    await api.waitForSend(id,prompt); assert(nudges===1&&editor.value===prompt&&clicks===0);
+    api.submitPrompt(id,prompt); assert(clicks===1);
   });
   await test('draft changed during wait prevents the click', async () => {
     const el=button({'aria-label':'Send','disabled':''}); setTimeout(()=>{editor.value='Different draft';el.disabled=false;},40);
-    await rejectsAsync(()=>api.submitWhenReady(id,prompt),'DRAFT_CHANGED'); assert(clicks===0);
+    await rejectsAsync(()=>api.waitForSend(id,prompt),'DRAFT_CHANGED'); assert(clicks===0);
   });
   await test('manual send during wait is acknowledged without clicking', async () => {
     button({'aria-label':'Send','disabled':''}); setTimeout(()=>{sent=true;editor.value='';},40);
-    const reply=await api.submitWhenReady(id,prompt); assert(reply.alreadySent&&clicks===0);
+    const reply=await api.waitForSend(id,prompt); assert(reply.alreadySent&&clicks===0);
   });
   await test('expired caller deadline never clicks even if a button becomes enabled later', async () => {
     const el=button({'aria-label':'Send','disabled':''}); setTimeout(()=>el.disabled=false,250);
-    await rejectsAsync(()=>api.submitWhenReady(id,prompt,Date.now()+70),'SEND_NOT_READY'); await delay(300); assert(clicks===0);
+    await rejectsAsync(()=>api.waitForSend(id,prompt,Date.now()+70),'SEND_NOT_READY'); await delay(300); assert(clicks===0);
     rejects(()=>api.submitPrompt(id,prompt,Date.now()-1),'SEND_NOT_READY'); assert(clicks===0);
   });
   await test('nested role wrapper and native button count as one control',()=>{

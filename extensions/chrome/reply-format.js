@@ -3,11 +3,40 @@
 // Convert visible answer structure, including Gemini custom/ARIA wrappers.
 // Never return HTML, execute markup, or fetch remote assets.
 (function(root){
+  const style=el=>{try{return el.ownerDocument.defaultView.getComputedStyle(el);}catch{return null;}};
+  const hidden=el=>el.matches('button,[role="button"],script,style,iframe,svg,[inert],nav,[role="dialog"],[role="menu"],mat-icon,.cdk-visually-hidden,.sr-only,.visually-hidden,[hidden],[aria-hidden="true"],.code-block-decoration,model-thoughts,thinking-panel,response-actions,response-footer,.response-actions,.response-footer,.thoughts-container')||style(el)?.display==='none'||style(el)?.visibility==='hidden';
+  const tag=el=>String(el.localName||el.tagName||'').toLowerCase();
+  function rawCode(el){
+    const walkCode=node=>{if(node.nodeType===3)return node.data;if(node.nodeType!==1||hidden(node))return '';if(tag(node)==='br')return '\n';const value=Array.from(node.childNodes,walkCode).join('');return ['div','p','code-line'].includes(tag(node))||node.classList.contains('code-line')?value+(value.endsWith('\n')?'':'\n'):value;};
+    return Array.from(el.childNodes,walkCode).join('');
+  }
+
+  // The same, single visible code source is used for the Markdown display
+  // and the reviewable file proposal. A hidden first draft is not a fallback.
+  function excluded(el) {
+    for(let node=el;node;node=node.parentElement) if(hidden(node))return true;
+    return false;
+  }
+  function codeSource(el) {
+    if(!el || excluded(el))return null;
+    const candidates=selector=>{
+      const found=[...el.querySelectorAll(selector)].filter(node=>!excluded(node));
+      return found.filter(node=>!found.some(other=>other!==node && other.contains(node)));
+    };
+    let roots=candidates('code');
+    if(!roots.length){
+      if(el.querySelector('code'))return null;
+      roots=candidates('pre, .code-container, [data-code]');
+    }
+    if(roots.length>1)return null;
+    const code=roots[0]||el, text=rawCode(code);
+    if(!text.trim())return null;
+    const classes=String(code.getAttribute('class')||'')+' '+String(el.getAttribute('class')||'');
+    const label=code.getAttribute('data-language')||el.getAttribute('data-language')||el.getAttribute('language')||/(?:language|lang)-([\w+#.-]{1,30})/.exec(classes)?.[1]||'';
+    return {text,language:/^[\w+#.-]{1,30}$/.test(label)?label:''};
+  }
   function toMarkdown(body) {
     if(!body)return '';
-    const style=el=>{try{return el.ownerDocument.defaultView.getComputedStyle(el);}catch{return null;}};
-    const hidden=el=>el.matches('button,[role="button"],script,style,iframe,svg,mat-icon,.cdk-visually-hidden,.sr-only,.visually-hidden,[hidden],[aria-hidden="true"],.code-block-decoration,model-thoughts,thinking-panel,response-actions,response-footer,.response-actions,.response-footer,.thoughts-container')||style(el)?.display==='none'||style(el)?.visibility==='hidden';
-    const tag=el=>String(el.localName||el.tagName||'').toLowerCase();
     const role=el=>el.getAttribute('role')||'';
     const esc=s=>String(s).replace(/\\/g,'\\\\').replace(/([*_`|~\[\]<>#])/g,'\\$1');
     const compact=s=>s.replace(/\s+/g,' ').trim();
@@ -35,12 +64,10 @@
       const hasHeader=rows[0].cells.some(isHeader)||!!rows[0].row.closest('thead');
       return block([line(hasHeader?grid.shift():Array.from({length:width},(_,i)=>'Column '+(i+1))),line(Array(width).fill('---')),...grid.map(line)].join('\n'));
     }
-    function rawCode(el){
-      const walkCode=node=>{if(node.nodeType===3)return node.data;if(node.nodeType!==1||hidden(node))return '';if(tag(node)==='br')return '\n';const value=Array.from(node.childNodes,walkCode).join('');return ['div','p','code-line'].includes(tag(node))||node.classList.contains('code-line')?value+(value.endsWith('\n')?'':'\n'):value;};
-      return Array.from(el.childNodes,walkCode).join('');
-    }
     function weatherCard(node, rendered) {
-      const unitText = el => String(el.innerText || el.textContent || el.getAttribute('aria-label') || '').trim();
+      // A visible degree glyph may have its full unit only in the accessible
+      // name. Collect all explicit hints so conflicts still fail closed.
+      const unitText = el => [el.innerText,el.getAttribute('aria-label'),el.getAttribute('title')].filter(Boolean).join(' ');
       const controls = [...node.querySelectorAll('button,[role="tab"],[role="radio"],[role="button"]')]
         .filter(el => !el.closest('[hidden], [aria-hidden="true"]') && el.getClientRects().length && style(el)?.visibility !== 'hidden');
       const chosen = controls.filter(el => ['aria-pressed','aria-selected','aria-checked','data-selected','data-active'].some(key => el.getAttribute(key)==='true') ||
@@ -64,43 +91,53 @@
           if(start<0)start=i;
           else if(i!==end)break;
           const format = t => unit && /°$/.test(t) ? t+unit.at(-1) : t;
-          rows.push([lines[i].replace(/^- /,''),format(temp[1]),format(temp[2]),lines[i+1]]);
+          // Cards may present high/low or low/high. Never relabel values
+          // when units conflict. Preserve the original precision and sign.
+          const numeric=t=>Number.parseFloat(t.replace(',','.'));
+          const [low,high]=numeric(temp[1])<=numeric(temp[2]) ? [temp[1],temp[2]] : [temp[2],temp[1]];
+          rows.push([lines[i].replace(/^- /,''),format(low),format(high),lines[i+1]]);
           end=i+3;i+=2;
         } else if(start>=0)break;
       }
       const status = unit ? 'Weather widget · '+unit : 'Weather widget · temperature unit not verified';
-      if(rows.length<2)return '**'+status+'**\n\n'+rendered;
+      if(rows.length<2 || observed.size>1)return '**'+status+'**\n\n'+rendered;
       const md = ['| Day | Low | High | Rain |','| --- | --- | --- | --- |',...rows.map(cols=>'| '+cols.join(' | ')+' |')].join('\n');
       return ['**'+status+'**',lines.slice(0,start).join('\n\n'),md,lines.slice(end).join('\n\n')].filter(Boolean).join('\n\n');
     }
     function transport(el){
       if(!root.GeminiEditReplyDOM?.transportSelector || !el.matches(root.GeminiEditReplyDOM.transportSelector))return '';
-      const begin='<!-- GEMINI_EDIT_MD_BEGIN -->', end='<!-- GEMINI_EDIT_MD_END -->';
-      const content=el.textContent || '';
-      if(!content.includes(begin) || !content.includes(end))return '';
+      const {hasTransport,transportMarker,widgetSelector,transportSelector}=root.GeminiEditReplyDOM;
+      if(!hasTransport(el.textContent))return '';
       // Prefer the narrow source node to a surrounding layout container.
-      if((root.GeminiEditReplyDOM.widgetSelector && el.querySelector(root.GeminiEditReplyDOM.widgetSelector)) || [...el.querySelectorAll(root.GeminiEditReplyDOM.transportSelector)].some(child=>!hidden(child) &&
-        (child.textContent||'').includes(begin) && (child.textContent||'').includes(end)))return '';
+      if((widgetSelector && el.querySelector(widgetSelector)) || [...el.querySelectorAll(transportSelector)].some(child=>
+        hasTransport(child.textContent) && !excluded(child)))return '';
       const clean=s=>String(s||'').replace(/\r\n?/g,'\n').split('\n');
       // Do not fall back to textContent: it can contain hidden drafts and
       // alternate lines. innerText is only safe here if no descendants were
       // excluded from the Markdown walk by accessibility/style rules.
       const canUseRendered = ![...el.querySelectorAll('*')].some(hidden);
       for(const value of [rawCode(el),canUseRendered && el.innerText]){
-        const rows=clean(value), starts=rows.flatMap((s,i)=>s.trim()===begin?[i]:[]), stops=rows.flatMap((s,i)=>s.trim()===end?[i]:[]);
+        const rows=clean(value), starts=rows.flatMap((s,i)=>transportMarker(s)==='MD_BEGIN'?[i]:[]), stops=rows.flatMap((s,i)=>transportMarker(s)==='MD_END'?[i]:[]);
         if(starts.length!==1 || stops.length!==1 || starts[0]>=stops[0]-1)continue;
         const raw=rows.slice(starts[0],stops[0]+1).join('\n');
         const ticks=fence(raw);
-        return '\n\n'+ticks+'markdown\n'+raw+'\n'+ticks+'\n\n';
+        // A layout wrapper may contain real paragraphs bracketing the
+        // transport, not just its source. Never drop those paragraphs.
+        let first=starts[0],last=stops[0];
+        const open=/^(`{3,}|~{3,})[ \t]*(?:markdown|md|text|plaintext|txt)?$/i.exec((rows[first-1]||'').trim());
+        const close=(rows[last+1]||'').trim();
+        if(open && close.length>=open[1].length && [...close].every(c=>c===open[1][0])){first--;last++;}
+        const before=rows.slice(0,first).join('\n').trim(), after=rows.slice(last+1).join('\n').trim();
+        return block([esc(before),ticks+'markdown\n'+raw+'\n'+ticks,esc(after)].filter(Boolean).join('\n\n'));
       }
       return '';
     }
     function codeBlock(el){
-      const code=el.querySelector('pre code, code')||el.querySelector('pre, .code-container, [data-code]')||el;
-      const raw=rawCode(code),ticks=fence(raw);
-      const classes=String(code.getAttribute('class')||'')+' '+String(el.getAttribute('class')||'');
-      const lang=code.getAttribute('data-language')||el.getAttribute('data-language')||el.getAttribute('language')||/(?:language|lang)-([\w+#.-]{1,30})/.exec(classes)?.[1]||'';
-      return '\n\n'+ticks+(/^[\w+#.-]{1,30}$/.test(lang)?lang:'')+'\n'+raw+(raw.endsWith('\n')?'':'\n')+ticks+'\n\n';
+      const source=codeSource(el);
+      if(!source)return content(el);
+      const {text:raw,language}=source,ticks=fence(raw);
+      const lang=root.GeminiEditReplyDOM?.hasTransport(raw)?'markdown':language;
+      return '\n\n'+ticks+lang+'\n'+raw+(raw.endsWith('\n')?'':'\n')+ticks+'\n\n';
     }
     function walk(node){
       if(node.nodeType===3)return esc(node.data.replace(/\u00a0/g,' '));
@@ -151,5 +188,5 @@
     const safeWalk=node=>{try{return walk(node);}catch{return node.nodeType===1?Array.from(node.childNodes||[],safeWalk).join(' '):esc(node.data||'');}};
     return safeWalk(body).trim();
   }
-  root.GeminiEditReplyFormat={toMarkdown};
+  root.GeminiEditReplyFormat={toMarkdown,codeSource};
 })(globalThis);

@@ -318,7 +318,13 @@ async function page(tabId, type, data = {}) {
   return pages.request(tabId, type, data);
 }
 async function backgroundAction(type, job = activeJob()) {
-  const result = await chrome.runtime.sendMessage({source:'gemini-edit-panel',type,...(job?{id:job.id}:{})});
+  // Chrome's side panel can be open in several windows. Bind every click to
+  // what this panel actually displayed, not another panel's last storage write.
+  const tab = tabs.find(item => item.id === selectedTabId);
+  const intent = {instanceId:state?.instanceId, tabId:selectedTabId, url:tab?.url || null,
+    email:tabAccount(tab || {}).toLowerCase(), account:geminiAccountRoute || null,
+    accountEmail:(geminiAccountEmail || '').toLowerCase()};
+  const result = await chrome.runtime.sendMessage({source:'gemini-edit-panel',type,intent,...(job?{id:job.id}:{})});
   if(!result?.ok)throw new Error(result?.error||'Background bridge is unavailable. Reload the Chrome extension.');
   const fresh=await api('/v1/state');
   if(!fresh.unchanged && Array.isArray(fresh.jobs))state=fresh;
@@ -449,7 +455,9 @@ $('openGemini').addEventListener('click', () => void action(async () => {
 $('geminiAccount').addEventListener('change', () => void action(async () => {
   const value = $('geminiAccount').value;
   geminiAccountRoute = /^\/u\/[0-9]+$/.test(value) ? value : '';
-  const emails = new Set(tabs.filter(tab=>accountSlot(tab.url)===geminiAccountRoute).map(tabAccount).filter(Boolean));
+  const matching=tabs.filter(tab=>accountSlot(tab.url)===geminiAccountRoute);
+  if(geminiAccountRoute)await Promise.all(matching.map(tab=>accountChecks.get(tab.id)));
+  const emails = new Set(matching.map(tabAccount).filter(Boolean));
   geminiAccountEmail = geminiAccountRoute && emails.size === 1 ? [...emails][0] : null;
   await chrome.storage.local.set({geminiAccountRoute: geminiAccountRoute || null,geminiAccountEmail});
   renderAccounts();

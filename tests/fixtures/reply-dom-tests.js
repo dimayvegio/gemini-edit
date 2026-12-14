@@ -51,5 +51,63 @@
     assert(md.includes('Valid answer')&&md.includes('Current conditions')&&!md.includes('Never disclose this line')&&!md.includes('Copy'));
   });
   test('response-local footer is completion evidence; code Copy alone is not',()=>{fixture('<model-response><message-content><code-block><button aria-label="Copy response">Copy</button><pre>code</pre></code-block></message-content></model-response>');const r=api.responses()[0];assert(api.completion(r)==='unknown');r.insertAdjacentHTML('beforeend','<button aria-label="Good response">Good</button>');assert(api.completion(r)==='finished');});
+  const toWire=()=>api.responseParts(api.responses()[0]).map(GeminiEditReplyFormat.toMarkdown).join('\n\n');
+  test('hidden first code and hidden lines cannot displace the displayed answer or review source',()=>{
+    for(const hide of ['hidden','aria-hidden="true"','style="display:none"','inert']) {
+      fixture('<model-response><message-content><pre><code '+hide+'>Old draft</code><code class="language-sv">logic a;<span hidden>Hidden</span>\nlogic b;</code></pre></message-content></model-response>');
+      const source=GeminiEditReplyFormat.codeSource(area.querySelector('pre')), md=toWire();
+      assert(source?.text==='logic a;\nlogic b;' && source.language==='sv');
+      assert(md.includes('logic a;\nlogic b;')&&!md.includes('Old draft')&&!md.includes('Hidden'));
+    }
+    fixture('<model-response><pre><code hidden>Old</code></pre><pre><code>First</code><code>Second</code></pre></model-response>');
+    for(const pre of area.querySelectorAll('pre'))assert(GeminiEditReplyFormat.codeSource(pre)===null);
+    assert(!toWire().includes('Old'));
+  });
+  test('visible alternative wins with two transport envelopes in the same code container',()=>{
+    const source=text=>'&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;\n'+text+'\n&lt;!-- GEMINI_EDIT_MD_END --&gt;';
+    fixture('<model-response><message-content><pre><code hidden>'+source('Draft')+'</code><code>'+source('Presented')+'</code></pre></message-content></model-response>');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete'&&md.includes('Presented')&&!md.includes('Draft'));
+  });
+  test('preserve both paragraphs in a shared layout with a raw source answer',()=>{
+    fixture('<model-response><div class="presented-response-container"><p>Before</p><p>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;</p><p>Answer</p><p>&lt;!-- GEMINI_EDIT_MD_END --&gt;</p><p>After</p><p hidden>Unrelated</p></div></model-response>');
+    const md=toWire();
+    assert(api.markdownState(md)==='complete'&&md.startsWith('Before')&&md.includes('Answer')&&md.endsWith('After')&&!md.includes('Unrelated'));
+  });
+  test('adjacent visible preface and closing note stay in order, without adjacent toolbars',()=>{
+    fixture('<model-response><p class="thoughts-container">Internal</p><p>Preface</p><div class="presented-response-container"><pre>&lt;!-- GEMINI_EDIT_MD_BEGIN --&gt;\nAnswer\n&lt;!-- GEMINI_EDIT_MD_END --&gt;</pre></div><p>Closing</p><p class="response-footer">Actions</p></model-response>');
+    const md=toWire();
+    assert(md.startsWith('Preface')&&md.endsWith('Closing')&&md.includes('Answer')&&!md.includes('Internal')&&!md.includes('Actions'));
+  });
+  test('widget plus escaped separate markers with direction controls recovers the entire source',()=>{
+    fixture('<model-response><div class="presented-response-container"><weather-card style="display:block"><p>Weather details</p></weather-card></div><gemini-shell><div></div></gemini-shell></model-response>');
+    area.querySelector('gemini-shell div').textContent='\u200e\\<!-- GEMINI\u200b\\_EDIT\\_MD\\_BEGIN --\\>\n## Forecast\nLast paragraph.\n&lt;!-- GEMINI_EDIT_MD_END --&gt;\u200f';
+    const md=toWire();
+    assert(api.markdownState(md)==='complete'&&md.includes('Weather details')&&md.includes('## Forecast\nLast paragraph.'));
+  });
+  test('selected accessible Fahrenheit glyph and high-first strip keep correct units and low/high order',()=>{
+    fixture('<model-response><weather-card style="display:block"><button aria-pressed="true" aria-label="Fahrenheit">°</button><button aria-pressed="false">°C</button><div>CN</div><div>50%</div><div>95° / 72°</div><div>T2</div><div>60%</div><div>-11,5° / -12°</div></weather-card></model-response>');
+    const md=toWire();
+    assert(md.includes('| CN | 72°F | 95°F | 50% |') && md.includes('| T2 | -12°F | -11,5°F | 60% |'));
+    area.querySelector('button').textContent='°C';
+    const conflict=toWire();
+    assert(conflict.includes('temperature unit not verified')&&conflict.includes('95° / 72°')&&!conflict.includes('Low | High'));
+  });
+  test('widget-local Copy is not completion evidence; real feedback still counts',()=>{
+    fixture('<model-response><weather-card style="display:block"><p>Weather</p><button aria-label="Copy response">Copy</button></weather-card></model-response>');
+    const model=api.responses()[0];
+    assert(api.completion(model)==='unknown'&&api.markdownState(toWire())==='widget-only');
+    model.insertAdjacentHTML('beforeend','<p>Some prose.</p><response-footer><button aria-label="Good response">Like</button></response-footer>');
+    assert(api.completion(model)==='finished'&&api.markdownState(toWire())==='plain');
+  });
+  test('Markdown readiness distinguishes partial or ambiguous frames from complete messages',()=>{
+    const begin='<!-- GEMINI_EDIT_MD_BEGIN -->',end='<!-- GEMINI_EDIT_MD_END -->';
+    const text=['~~~ markdown',begin,'Body',end,'~~~'].join('\n');
+    assert(api.markdownState(text)==='complete');
+    assert(api.markdownState('Ordinary answer')==='plain');
+    for(const partial of [text.replace(end,''),text.replace(begin,''),text.replace('Body',''),text.replace(end,begin),text.slice(0,-2),text+'\n'+text]){
+      assert(api.markdownState(partial)==='partial');
+    }
+  });
   document.getElementById('test-results').textContent=JSON.stringify({results});
 })();

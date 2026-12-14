@@ -58,6 +58,15 @@
     choose('mode','deep-research');
     $('sendDirect').click();
     check('research leaves plan approval in Gemini',last().requestedTool==='deep-research'&&model.disabled&&/start the research/.test($('modeHint').textContent));
+    for(const send of ['sent','uncertain']) {
+      const progress={phase:'blocked',text:'Deep Research is blocked. Check Gemini, or cancel this request to free the queue.'};
+      state('a',{sourceUrl:job.geminiUrl,jobs:[{...job,requestedTool:'deep-research',status:'delivered',send,progress,reply:''}]});
+      const actions=[...document.querySelectorAll('#history .actions button')].map(button=>button.textContent);
+      check('blocked research ('+send+') offers Open in Gemini and Cancel, not Retry unsent',
+        actions.includes('Open in Gemini') && actions.includes('Cancel') && !actions.includes('Retry unsent') &&
+        $('history').textContent.includes(progress.text));
+    }
+    state('a');
     choose('mode','agent');
     $('sendDirect').click();
     check('editor restores chat model and never combines tool with file edits',!model.disabled&&model.value==='neon-medium'&&last().kind==='agent'&&last().requestedTool==='chat');

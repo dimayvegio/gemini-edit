@@ -34,7 +34,10 @@
   function menus(doc = document) { return [...doc.querySelectorAll(MENU)].filter(visible); }
   function items(doc = document) {
     const nodes = [...doc.querySelectorAll(ITEMS)].filter(el => visible(el) && !!el.closest(MENU));
-    return nodes.filter(el => !nodes.some(other => other !== el && other.contains(el)));
+    // Compact layouts expand thinking levels inside the parent menu item.
+    // Keep those radio options, but deduplicate wrappers for the same option.
+    return nodes.filter(el => !nodes.some(other => other !== el && other.contains(el) &&
+      !/^(?:thinking level|cấp độ tư duy|mức suy nghĩ|mức độ suy nghĩ|mức độ tư duy|mức tư duy)(?:\s|$|:)/i.test(label(other))));
   }
   function checked(el) {
     if (!el) return false;
@@ -50,7 +53,7 @@
     return unique(matches);
   }
   function thinkingItem(doc = document) { return unique(items(doc).filter(el => /^(?:thinking level|cấp độ tư duy|mức suy nghĩ|mức độ suy nghĩ|mức độ tư duy|mức tư duy)(?:\s|$|[:])/i.test(label(el)))); }
-  function levelItem(doc=document,level='High'){return unique(items(doc).filter(el=>levelName(label(el),level)));}
+  function levelItem(doc=document,level='High'){return unique(items(doc).filter(el=>levelName(label(el).replace(/^(?:Đã chọn|Selected)\s+/i,''),level)));}
   function highItem(doc=document){return levelItem(doc,'High');}
   async function ensure({composer, generating, deadline = Date.now()+9000, doc = document, preference='neon-high'} = {}) {
     const choice=Object.hasOwn(choices,preference)?choices[preference]:null;if(!choice)throw error('Unsupported Gemini model preference.');
@@ -59,10 +62,18 @@
     const wait=async(fn,message,limit=3200)=>{const until=Math.min(deadline,Date.now()+limit);do{guard();const result=fn();if(result)return result;await sleep(100);}while(Date.now()<until);throw error(message);};
     const click=el=>{guard();if(!enabled(el))throw error('The requested Gemini control is disabled. Prompt was not sent.');el.click();};
     const getTrigger=()=>{const el=trigger(doc);if(!el)throw error('Cannot identify the Gemini model picker. Open Gemini and retry.');return el;};
-    const modelSelected=()=>modelName(label(trigger(doc)),model);
+    const modelSelected=()=>{
+      const button=trigger(doc);
+      const current=norm(button?.getAttribute('aria-label')).match(/^(?:Mở công cụ chọn chế độ,\s*hiện tại là|Open (?:mode|model) picker,\s*currently(?: selected)?)\s+(.+)$/i);
+      const visibleName=label(button);
+      if(!current)return modelName(visibleName,model);
+      // Compact pickers can show only an icon, or join Neon and Cao.
+      // A conflicting visible model still blocks delivery.
+      return modelName(current[1],model)&&!['Auto','Neon','Hydrogen','Carbon'].some(other=>other!==model&&modelName(visibleName,other));
+    };
     const levelSelected=()=>{const value=triggerLabel(trigger(doc));return modelSelected()&&exactLevel(value,level)&&!['High','Medium','Low'].some(other=>other!==level&&exactLevel(value,other));};
     const open=async()=>{if(!menus(doc).length)click(getTrigger());await wait(()=>menus(doc).length,'Cannot open the Gemini model menu.');};
-    const findLevel=async()=>{await open();let option=levelItem(doc,level);if(!option){const row=await wait(()=>thinkingItem(doc),'Thinking level is unavailable.');guard();const rect=row.getBoundingClientRect();for(const type of ['pointerover','mouseover','mouseenter','mousemove'])row.dispatchEvent(new (type.startsWith('pointer')?PointerEvent:MouseEvent)(type,{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));await sleep(300);if(!levelItem(doc,level))click(row);option=await wait(()=>levelItem(doc,level),level+' thinking option was not found.');}return option;};
+    const findLevel=async()=>{await open();let option=levelItem(doc,level);if(!option){const row=await wait(()=>thinkingItem(doc),'Thinking level is unavailable.');guard();row.scrollIntoView({block:'nearest'});const rect=row.getBoundingClientRect();for(const type of ['pointerover','mouseover','mouseenter','mousemove'])row.dispatchEvent(new (type.startsWith('pointer')?PointerEvent:MouseEvent)(type,{bubbles:true,clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));await sleep(300);if(!levelItem(doc,level))click(row);option=await wait(()=>levelItem(doc,level),level+' thinking option was not found.');}return option;};
     let touched=false;
     try{
       guard();await wait(()=>trigger(doc),'Cannot identify the Gemini model picker. Open Gemini and retry.');

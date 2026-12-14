@@ -9,6 +9,24 @@
   function open(){if(menus.length){close();return;}const main=menu();const neon=option(main,'Neon',()=>{modelClicks++;model='Neon';trigger.textContent=model;close();},model==='Neon');neon.setAttribute('data-test-id','bard-mode-option-e6fa609c3fa255c0');if(locked)neon.setAttribute('aria-disabled','true');option(main,'Trợ giúp hàng ngày 4 Hydrogen',()=>{modelClicks++;model='Hydrogen';trigger.textContent=model;close();},model==='Hydrogen');option(main,'Tự động Thích ứng với nhu cầu của bạn',()=>{modelClicks++;model='Auto';trigger.textContent='Tự động';close();},model==='Auto');const thinking=option(main,'Cấp độ tư duy',()=>{if(menus.length>1)return;const sub=menu();option(sub,'Thấp Nhanh và hiệu quả',()=>{levelClicks++;level='Low';close();},level==='Low');option(sub,'Trung bình Độ sâu cân bằng',()=>{levelClicks++;level='Medium';close();},level==='Medium');if(!highMissing)option(sub,'Cao Cực kỳ kỹ lưỡng',()=>{levelClicks++;if(!ignoreHigh)level='High';close();},level==='High');});thinking.onpointerover=thinking.onclick;}
   function reset(){document.body.querySelector('#fixture')?.remove();root=document.createElement('div');root.id='fixture';document.body.append(root);model='Hydrogen';level='Low';locked=false;highMissing=false;ignoreHigh=false;modelClicks=0;levelClicks=0;menus=[];trigger=document.createElement('button');trigger.setAttribute('data-test-id','bard-mode-menu-button');trigger.textContent=model;trigger.onclick=open;root.append(trigger);}
   const ensure=()=>picker.ensure({composer:()=>trigger,generating:()=>false,deadline:Date.now()+6000});
+  await test('compact picker expands its radio options inside the thinking menu row',async()=>{
+    trigger.textContent='Gemini Neon';
+    trigger.setAttribute('aria-label','Mở công cụ chọn chế độ, hiện tại là Gemini Neon');
+    trigger.onclick=()=>{
+      if(menus.length){close();return;}
+      const row=option(menu(),'Cấp độ tư duy',()=>{
+        option(row,'Thấp Nhanh và hiệu quả',()=>{},level==='Low');
+        option(row,'Cao Cực kỳ kỹ lưỡng',()=>{level='High';close();},level==='High');
+      });
+    };
+    assert((await ensure()).verified&&level==='High');
+  });
+  await test('compact Vietnamese picker verifies current model and level without activating its menu',async()=>{
+    trigger.textContent='NeonCao';
+    trigger.setAttribute('aria-label','Mở công cụ chọn chế độ, hiện tại là Neon Cao');
+    trigger.onclick=()=>{throw Error('Unexpected menu');};
+    assert((await ensure()).verified&&modelClicks===0&&levelClicks===0);
+  });
   async function test(name,fn){reset();try{await fn();results.push({name,ok:true});}catch(e){results.push({name,ok:false,error:e.message});}finally{close();}}
   async function reject(fn){try{await fn();}catch(e){assert(e.code==='MODEL_NOT_READY',e.message);return;}throw Error('Expected blocked model selection');}
   await test('switch to Neon and verify High using tick even when trigger only says Neon',async()=>{const r=await ensure();assert(r.verified&&model==='Neon'&&level==='High'&&modelClicks===1&&levelClicks===1);assert(!menus.length);});

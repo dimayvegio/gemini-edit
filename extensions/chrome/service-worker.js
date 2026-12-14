@@ -21,7 +21,7 @@ function wake() {
     finally {
       running=false;
       if(requested){requested=false;wake();}
-      else if(result.paired)timer=setTimeout(wake,result.connected?(result.active?1800:3000):10000);
+      else if(result.paired)timer=setTimeout(wake,result.connected?(result.active?800:1500):5000);
     }
   })();
 }
@@ -41,6 +41,10 @@ chrome.tabs.onUpdated.addListener((id,change)=>{
 });
 chrome.tabs.onRemoved.addListener(id=>{bridge.invalidate(id);wake();});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{
+  if(sender.id===chrome.runtime.id&&sender.tab&&sender.frameId===0&&
+     sender.url?.startsWith('https://gemini.google.com/')&&message?.source==='gemini-edit-answer'&&message.type==='changed'){
+    wake();return;
+  }
   // Only this extension's side panel may invoke manual actions. A website or
   // even our content script cannot supply credentials, commands or arbitrary URLs.
   if(sender.id!==chrome.runtime.id||sender.url!==chrome.runtime.getURL('sidepanel.html')||message?.source!=='gemini-edit-panel')return;

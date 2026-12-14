@@ -80,13 +80,44 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
     const layout=action(tools,'Wide table',()=>{const wide=card.classList.toggle('wide-table');layout.textContent=wide?'Fit width':'Wide table';layout.setAttribute('aria-pressed',String(wide));wrap.setAttribute('aria-label',wide?'Scrollable wide table':'Table fitted to chat width');if(!wide)wrap.scrollLeft=0;});layout.setAttribute('aria-pressed','false');layout.title='Switch between fitting the chat width and a wide scrollable table';if(options.wideTables)layout.click();
     for(let i=0;i<rows.length;i++){const tr=make('tr',null,i?tbody:thead);const values=[];for(let j=0;j<rows[0].length;j++){const cell=make(i?'td':'th',null,tr);if(!i)cell.scope='col';if(alignment[j]?.endsWith(':'))cell.className=alignment[j].startsWith(':')?'align-center':'align-right';inline(cell,rows[i][j]||'');values.push(cell);}rendered.push(values);}
     action(tools,'Copy TSV',()=>copy(rendered.map(row=>row.map(cell=>{const clone=cell.cloneNode(true);for(const b of clone.querySelectorAll('.link-copy'))b.remove();let s=clone.textContent.replace(/[\t\r\n]+/g,' ');if(/^\s*[=+\-@]/.test(s)&&!/^\s*[+-]?\d+(?:[.,]\d+)?%?\s*$/.test(s))s="'"+s;return s;}).join('\t')).join('\n')));
+    if(rows[0].length>2&&rows.length>2){
+      // Keep row labels and the chosen column. Copy still includes the full table.
+      const select=make('select',null,tools);
+      select.setAttribute('aria-label','Compare one column');
+      select.className='metric-select';
+      make('option','All columns',select).value='0';
+      rows[0].forEach((name,i)=>{if(i)make('option',name||'Column '+(i+1),select).value=String(i);});
+      select.onchange=()=>{
+        const column=Number(select.value);
+        for(const row of rendered)row.forEach((cell,i)=>cell.hidden=!!column&&i!==0&&i!==column);
+        for(const [i,col] of Array.from(cols.children).entries()){
+          col.hidden=!!column&&i!==0&&i!==column;
+          col.style.width=column?'50%':(100*weights[i]/total)+'%';
+        }
+      };
+    }
     action(tools,'Copy MD',()=>copy([rows[0],alignment,...rows.slice(1)].map(row=>'| '+row.join(' | ')+' |').join('\n')));
   }
   function hourlyWeather(start,unit){
     // Accept only complete runs. Leave unknown layouts to the Markdown renderer.
     let cursor=start+1;
     const next=()=>{while(cursor<lines.length&&!lines[cursor].trim())cursor++;return lines[cursor++]?.trim()||'';};
-    const location=next(),current=next(),condition=next(),details=next();
+    let location=next();
+    const extra=[];
+    if(isTable(cursor-1)){
+      const header=cells(location);
+      if(header[0]!=='Time'||header.length<2)return start;
+      cursor++;
+      while(cursor<lines.length&&lines[cursor].trim().startsWith('|')){
+        const row=cells(lines[cursor++]);
+        if(row.length!==header.length)return start;
+        extra.push(row);
+      }
+      if(!extra.length)return start;
+      extra.unshift(header);
+      location=next();
+    }
+    const current=next(),condition=next(),details=next();
     if(!location||!condition||!/^[-−]?\d{1,3}(?:[.,]\d+)?$/.test(current)||
        !/^(?:Cao|High)\s*:.+(?:Thấp|Low)\s*:.+%$/i.test(details))return start;
     const hours=[];
@@ -100,6 +131,7 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
       end=cursor;
     }
     if(hours.length<2)return start;
+    if(extra.length&&(extra.length!==hours.length+1||hours.some(([time],i)=>extra[i+1][0]!==time)))return start;
     const card=make('section',null);
     card.className='weather';
     make('strong',location,card);
@@ -113,8 +145,16 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
     const modes=make('div',null,card);
     const vietnamese=/^Cao/i.test(details);
     const labels=vietnamese?['Nhiệt độ','Lượng mưa']:['Temperature','Rain'];
+    if(extra.length)labels.push(...extra[0].slice(1));
     const tabs=labels.map((label,index)=>action(modes,label,()=>{
       strip.classList.toggle('rain',index===1);
+      for(const [i,item] of Array.from(strip.children).entries()){
+        item.children[1].hidden=item.children[2].hidden=index>1;
+        if(item.children[3]){
+          item.children[3].hidden=index<2;
+          item.children[3].textContent=index>1?extra[i+1][index-1]:'';
+        }
+      }
       tabs.forEach((button,i)=>button.setAttribute('aria-pressed',String(i===index)));
     }));
     const strip=make('div',null,card);
@@ -129,6 +169,7 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
       const chance=make('small',rain,item);
       chance.title=labels[1];
       temperatures.push(make('strong',temp,item));
+      if(extra.length)make('strong','',item).hidden=true;
     }
     function displayUnit(target){
       function convert(value){
@@ -323,6 +364,7 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
 /* v0.4.1 rich answers */
 .answer{min-width:0;overflow-wrap:break-word}.answer h2,.answer h3,.answer h4,.answer h5,.answer h6{line-height:1.45;margin:20px 0 10px}.answer p{margin-bottom:15px}.answer ul ul,.answer ol ul,.answer ol ol,.answer ul ol{margin:3px 0}.table-card{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:18px 0}.table-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 12px;background:var(--panel);color:var(--muted);font-size:11px;border-bottom:1px solid var(--line)}.format-actions{display:flex;gap:3px;flex-wrap:wrap;justify-content:flex-end}.table-card .table-wrap{border:0;border-radius:0;margin:0;max-width:100%;overflow:auto}.table-card table{width:100%;min-width:max-content}.table-card th,.table-card td{padding:10px 14px;min-width:88px;max-width:300px;overflow-wrap:break-word}.table-card th{background:var(--panel);font-size:12px}.table-card tbody tr:nth-child(even){background:var(--vscode-list-hoverBackground,rgba(128,128,128,.07))}.table-card tbody tr:hover{background:var(--vscode-list-hoverBackground,rgba(128,128,128,.13))}.align-right{text-align:right}.align-center{text-align:center}.code-head{gap:8px}.code-frame pre{tab-size:4;overflow-wrap:normal}.code-frame.wrap-code pre{white-space:pre-wrap;overflow-wrap:anywhere}.tok-keyword{color:var(--vscode-debugTokenExpression-name,#c586c0)}.tok-string{color:var(--vscode-debugTokenExpression-string,#ce9178)}.tok-comment{color:var(--vscode-descriptionForeground,#6a9955);font-style:italic}.tok-number{color:var(--vscode-debugTokenExpression-number,#b5cea8)}.md-link{color:var(--blue);text-decoration:underline;overflow-wrap:anywhere}.link-copy{font-size:10px;padding:2px 5px;vertical-align:baseline}.vscode-light .tok-keyword{color:#7f0055}.vscode-light .tok-string{color:#a31515}.vscode-light .tok-number{color:#098658}@media(max-width:620px){.table-card th,.table-card td{padding:9px 11px;min-width:75px;max-width:230px}.answer{font-size:14px}.table-head{padding:6px 9px}}
 .md-link{display:inline;padding:0;border:0;border-radius:2px;background:transparent;font:inherit;line-height:inherit;color:var(--blue);text-decoration:underline;text-align:left;overflow-wrap:anywhere;white-space:normal}.md-link:hover{background:transparent;text-decoration:underline;color:var(--vscode-textLink-activeForeground,var(--blue))}.link-copy{white-space:nowrap;user-select:none}.jump-latest{align-self:center;flex-shrink:0;background:var(--panel);border:1px solid var(--line);color:var(--fg);margin:4px 0;font-size:12px}.action-status{position:fixed;top:56px;right:12px;z-index:10;max-width:80%;padding:8px 12px;border-radius:8px;background:var(--panel);border:1px solid var(--line);font-size:12px;color:var(--fg);pointer-events:none;overflow-wrap:anywhere}.answer button.md-link{user-select:text}
+.metric-select{max-width:140px;min-width:0;color:var(--fg);background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:3px 5px}
 .weather{border:1px solid var(--line);border-radius:16px;padding:14px;margin-bottom:16px;background:var(--panel);overflow-wrap:anywhere}
 .weather>div:first-of-type{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
 .weather>div>span{font-size:2.5rem;font-weight:400}

@@ -195,7 +195,7 @@
 
   const after = (node, other) => Boolean(node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-  function replyFor(requestId = null, exact = false) {
+  function replyFor(requestId = null, exact = false, collectMetrics = false) {
     if (requestId !== null && !REQUEST_ID.test(requestId)) throw new Error('Invalid request ID.');
     const users = dom.users();
     const matching = requestId === null ? [] : users.filter(element => dom.markerId(element) === requestId);
@@ -225,6 +225,12 @@
     if (busy || completion === 'streaming') return { found: true, busy: true, completion:'streaming', blocks: [], ...matched, message: 'Gemini is generating. The full answer will be collected when it finishes.' };
     // Read only the presented answer, not accessibility headings or hidden drafts.
     const parts = dom.responseParts(response);
+    if(exact&&collectMetrics&&completion==='finished'){
+      for(const part of parts){
+        const card=part.matches(dom.widgetSelector)?part:part.querySelector(dom.widgetSelector);
+        if(card&&presented(card))GeminiEditReplyFormat.readWind(card);
+      }
+    }
     if (!parts.length) return { found: false, busy, blocks: [], ...matched, message: 'Waiting for a unique visible response body.' };
     const combined = parts.flatMap(part => [
       ...(part.matches('pre') ? [part] : []), ...part.querySelectorAll('pre')
@@ -255,6 +261,24 @@
       message: exact && responseText ? 'Matching answer found.' : blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }
 
+  // Notify the worker when a pending answer changes, even in a hidden tab.
+  // The worker still reads and verifies the exact turn before accepting it.
+  let watch,until=0,lastNotice=0;
+  function watchAnswer(result){
+    if(result.found&&!result.busy&&result.completion==='finished'&&result.markdownState!=='partial'){
+      watch?.disconnect();watch=null;return;
+    }
+    until=Date.now()+15000;
+    if(watch||!chrome.runtime.sendMessage)return;
+    watch=new MutationObserver(()=>{
+      const now=Date.now();
+      if(now>until||!chrome.runtime.id){watch.disconnect();watch=null;return;}
+      if(now-lastNotice<500)return;
+      lastNotice=now;
+      void chrome.runtime.sendMessage({source:'gemini-edit-answer',type:'changed'}).catch(()=>{});
+    });
+    watch.observe(document.body,{subtree:true,childList:true,characterData:true});
+  }
   const api = { composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
   function assertSession(message) {
     if (message.expectedUrl === undefined) return;
@@ -310,7 +334,10 @@
           break;
         }
         case 'reply': result = replyFor(message.requestId); break;
-        case 'exactReply': result = replyFor(message.requestId, true); break;
+        case 'exactReply':
+          result=replyFor(message.requestId,true,message.collectMetrics===true);
+          watchAnswer(result);
+          break;
         case 'latest': result = replyFor(); break;
         default: throw new Error('Unknown Gemini Edit command.');
       }

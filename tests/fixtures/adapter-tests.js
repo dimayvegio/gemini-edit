@@ -351,5 +351,17 @@
     card.dataset.imageState = 'completed';
     assert(ready(), 'valid result remains selectable');
   });
+  test('scoped forecast tabs capture visible wind speed and direction then restore temperature',()=>{
+    conversation.innerHTML='<weather-card style="display:block"><div role="tablist"><button role="tab" aria-selected="true">Nhiệt độ</button><button role="tab">Lượng mưa</button><button role="tab">Gió</button></div><button aria-pressed="true">°C</button><ul></ul></weather-card>';
+    const card=conversation.firstChild,[temp,rain,wind]=card.querySelectorAll('[role=tab]');
+    const show=active=>{
+      for(const tab of [temp,rain,wind])tab.setAttribute('aria-selected',String(active===tab));
+      card.querySelector('ul').innerHTML=active===wind?'<li>12 SA Đ 6 km/h</li><li>1 SA ĐB 5 km/h</li>':'<li>12 SA 10% 27°</li><li>1 SA 10% 27°</li>';
+    };
+    temp.onclick=()=>show(temp);wind.onclick=()=>show(wind);show(temp);
+    GeminiEditReplyFormat.readWind(card);
+    const md=GeminiEditReplyFormat.toMarkdown(card);
+    assert(temp.getAttribute('aria-selected')==='true'&&md.includes('| 12 SA | Đ 6 km/h |')&&md.includes('| 1 SA | ĐB 5 km/h |'),md);
+  });
   document.getElementById('test-results').textContent = JSON.stringify({ results });
 })();

@@ -5,6 +5,24 @@
  function test(name,fn){fixture.replaceChildren();out.replaceChildren();try{fn();results.push({name,ok:true});}catch(e){results.push({name,ok:false,error:e.message});}}
  function render(html){fixture.innerHTML=html;const md=GeminiEditReplyFormat.toMarkdown(fixture);renderMarkdown(out,md,text=>globalThis.copied=text);return md;}
  const forecast=['**Weather widget · °C**','Thứ Ba Dĩ An, Bình Dương','34','Có mây','Cao: 34 Thấp: 25 Lượng mưa: 15%','- 6 SA','10%','25°','- 12 CH','15%','32°','**Tóm tắt**'].join('\n\n');
+ test('extra named series align by hour and never invent missing measurements',()=>{
+   const md=forecast.replace('\n\n','\n\n| Time | Gió | UV |\n| --- | --- | --- |\n| 6 SA | Đ 6 km/h | 1 |\n| 12 CH | ĐB 5 km/h | 8 |\n\n');
+   renderMarkdown(out,md);
+   const buttons=[...out.querySelectorAll('.weather button')];
+   buttons.find(b=>b.textContent==='Gió').click();
+   assert(out.querySelector('.weather-hours').textContent.includes('ĐB 5 km/h'));
+   buttons.find(b=>b.textContent==='UV').click();
+   assert(out.querySelector('.weather-hours>div strong:last-child').textContent==='1');
+   out.replaceChildren();renderMarkdown(out,md.replace('6 SA |','7 SA |'));
+   assert(!out.querySelector('.weather')&&out.querySelector('table'));
+ });
+ test('any table can isolate a named metric while retaining its row labels',()=>{
+   renderMarkdown(out,'| Board | Power | Speed |\n| --- | --- | --- |\n| A | 3 W | 1 GHz |\n| B | 4 W | 2 GHz |');
+   const select=out.querySelector('select');
+   select.value='2';select.dispatchEvent(new Event('change'));
+   const cells=out.querySelectorAll('tr:first-child td');
+   assert(!cells[0].hidden&&cells[1].hidden&&!cells[2].hidden);
+ });
  test('hourly weather keeps the summary and groups Vietnamese times, rain and temperature',()=>{
    renderMarkdown(out,forecast);
    const slots=out.querySelectorAll('.weather-hours>div');

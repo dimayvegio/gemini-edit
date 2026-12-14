@@ -240,7 +240,7 @@
       if(!tab){
         if(job.status==='delivered')throw failure('Original delivery tab is unavailable. Cancel this request before starting another.');
         if(navigating)throw failure('The managed tab closed while opening. Retry the unsent request to reopen it.');
-        await guard(c);tab=await browser.tabs.create({url:wanted,active:true});
+        await guard(c);tab=await browser.tabs.create({url:wanted,active:false});
         await managedStorage.set({managedGeminiTabId:tab.id, managedNavigation:navigation});
         throw failure('Opening the managed Gemini tab…','PAGE_LOADING');
       }
@@ -273,7 +273,7 @@
       if(!tab&&tabs.length===1&&c.tabId===null)tab=tabs[0];
       if(!tab&&tabs.length>1)throw failure('Choose one Gemini tab in Chrome settings before sending.');
       if(!tab && (await loadBindings())[queueId(job)]?.urlProof)throw failure('Original Gemini tab is unavailable. Restore the tab or cancel this request.');
-      if(!tab){await guard(c);tab=await browser.tabs.create({url:'https://gemini.google.com/app',active:true});}
+      if(!tab){await guard(c);tab=await browser.tabs.create({url:'https://gemini.google.com/app',active:false});}
       if(c.tabId!==tab.id){await guard(c);await browser.storage.local.set({geminiTabId:tab.id});c.tabId=tab.id;lastConfig=signature(c);}
       await verifyPreference(c,job,tab,intent);
       if(tab.discarded||tab.status==='loading'||!protocol.isGeminiUrl(tab.url))throw failure('Waiting for the Gemini tab to load. Sign in if necessary.','PAGE_LOADING');
@@ -470,7 +470,7 @@
       let r, tabId=delivery.tabId;
       try{
         if(job.sessionId)tabId=await readTarget(c,job,manual);
-        r=await pages.request(tabId,'exactReply',{requestId:job.id});
+        r=await pages.request(tabId,'exactReply',{requestId:job.id,collectMetrics:job.kind==='chat'});
         if(job.sessionId && r.exact && r.anchorId===job.id) {
           const url=conversationUrl(r.url), known=job.sessionUrl || delivery.observedUrl;
           if(!url || chatRoute(url).fresh!==chatRoute(delivery.url)?.fresh || (known && url!==known))throw failure('Waiting for the exact Gemini account and conversation URL.');
@@ -538,7 +538,8 @@
       // may yet acquire its separate Markdown source.
       if(observation?.value!==serialized||observation.completion!==completion){observation={value:serialized,completion,at:now(),samples:1};await progress(c,job,'waiting','Answer found. Verifying the complete response.');return;}
       observation.samples++;
-      if(now()-observation.at<(completion==='finished'?1500:10000)||observation.samples<(completion==='finished'?2:3))return;
+      const quiet=completion==='finished'?(r.markdownState==='complete'&&!r.hasWidget?700:1500):10000;
+      if(now()-observation.at<quiet||observation.samples<(completion==='finished'?2:3))return;
       await guard(c);
       if(!isChat(job)&&format==='invalid'){await progress(c,job,'manual-review','Gemini returned zero or multiple code blocks. Open Chrome settings to choose a block, or cancel this request.');observation=null;return;}
       const route=isChat(job)?'complete':'response';

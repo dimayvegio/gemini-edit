@@ -3,6 +3,45 @@
 // Convert visible answer structure, including Gemini custom/ARIA wrappers.
 // Never return HTML, execute markup, or fetch remote assets.
 (function(root){
+  const windTables=new WeakMap();
+  // Only visit the local forecast tabs. Other controls can navigate or submit.
+  function readWind(card){
+    if(windTables.has(card))return;
+    const shown=el=>el.getClientRects().length&&!el.closest('[hidden],[inert],[aria-hidden="true"]')&&style(el)?.visibility==='visible';
+    const tabs=[...card.querySelectorAll('[role="tab"]')].filter(shown);
+    const label=el=>el.innerText.trim()||el.getAttribute('aria-label')||'';
+    const wind=tabs.find(el=>/^(Gió|Wind)$/i.test(label(el)));
+    const original=tabs.find(el=>el.getAttribute('aria-selected')==='true');
+    if(!wind||!original||! /^(Nhiệt độ|Temperature)$/i.test(label(original))||
+       wind.closest('[role="tablist"]')!==original.closest('[role="tablist"]')||
+       [wind,original].some(el=>el.closest('a,form,[contenteditable="true"]')||el.matches(':disabled,[aria-disabled="true"]')))return;
+    const rows=()=>[...card.querySelectorAll('li,[role="listitem"]')].filter(shown).map(el=>el.innerText.replace(/\s+/g,' ').trim());
+    const time=/^(\d{1,2}(?::\d{2})?\s*(?:SA|CH|AM|PM))\s+/i;
+    const keys=rows().map(row=>time.exec(row)?.[1]);
+    if(keys.length<2||keys.length>48||keys.some(key=>!key)||new Set(keys).size!==keys.length)return;
+    windTables.set(card,'');
+    let done=false;
+    const observer=new MutationObserver(check);
+    function finish(){
+      if(done)return;
+      done=true;
+      observer.disconnect();
+      if(original.isConnected&&wind.getAttribute('aria-selected')==='true')original.click();
+    }
+    function check(){
+      if(done||wind.getAttribute('aria-selected')!=='true')return;
+      const values=rows();
+      if(values.length!==keys.length)return;
+      const data=values.map((row,i)=>time.exec(row)?.[1]===keys[i]?row.replace(time,''):'');
+      if(!data.every(v=>/^(?:[\p{L}↖-↙↑→↓←]{1,6}\s+)?\d+(?:[.,]\d+)?\s*(?:km\/h|m\/s|mph|kn|kph)$/iu.test(v)))return;
+      windTables.set(card,['| Time | '+label(wind)+' |','| --- | --- |',...keys.map((key,i)=>'| '+key+' | '+data[i]+' |')].join('\n'));
+      finish();
+    }
+    observer.observe(card,{subtree:true,childList:true,attributes:true,characterData:true});
+    setTimeout(finish,650);
+    wind.click();
+    check();
+  }
   const style=el=>{try{return el.ownerDocument.defaultView.getComputedStyle(el);}catch{return null;}};
   const hidden=el=>el.matches('button,[role="button"],script,style,iframe,svg,[inert],nav,[role="dialog"],[role="menu"],mat-icon,.cdk-visually-hidden,.sr-only,.visually-hidden,[hidden],[aria-hidden="true"],.code-block-decoration,model-thoughts,thinking-panel,response-actions,response-footer,.response-actions,.response-footer,.thoughts-container')||style(el)?.display==='none'||style(el)?.visibility==='hidden';
   const tag=el=>String(el.localName||el.tagName||'').toLowerCase();
@@ -119,7 +158,7 @@
         } else if(start>=0)break;
       }
       const status = unit ? 'Weather widget · '+unit : 'Weather widget · temperature unit not verified';
-      if(rows.length<2 || observed.size>1)return '**'+status+'**\n\n'+rendered;
+      if(rows.length<2 || observed.size>1)return ['**'+status+'**',windTables.get(node),rendered].filter(Boolean).join('\n\n');
       const md = ['| Day | Low | High | Rain |','| --- | --- | --- | --- |',...rows.map(cols=>'| '+cols.join(' | ')+' |')].join('\n');
       return ['**'+status+'**',lines.slice(0,start).join('\n\n'),md,lines.slice(end).join('\n\n')].filter(Boolean).join('\n\n');
     }
@@ -226,5 +265,5 @@
     const safeWalk=node=>{try{return walk(node);}catch{return node.nodeType===1?Array.from(node.childNodes||[],safeWalk).join(' '):esc(node.data||'');}};
     return safeWalk(body).trim();
   }
-  root.GeminiEditReplyFormat={toMarkdown,codeSource,visibleSource};
+  root.GeminiEditReplyFormat={toMarkdown,codeSource,visibleSource,readWind};
 })(globalThis);

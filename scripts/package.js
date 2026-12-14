@@ -25,6 +25,7 @@ const vsix = [
   ['extension/UPGRADE-0.3.2.md', fs.readFileSync(path.join(root, 'UPGRADE-0.3.2.md'))],
   ['extension/UPGRADE-0.4.0.md', fs.readFileSync(path.join(root, 'UPGRADE-0.4.0.md'))],
   ['extension/UPGRADE-0.4.1.md', fs.readFileSync(path.join(root, 'UPGRADE-0.4.1.md'))],
+  ['extension/UPGRADE-0.4.2.md', fs.readFileSync(path.join(root, 'UPGRADE-0.4.2.md'))],
   ['extension/LICENSE.txt', fs.readFileSync(path.join(root, 'LICENSE'))]
 ];
 fs.writeFileSync(path.join(dist, `gemini-edit-${manifest.version}.vsix`), zip(vsix));

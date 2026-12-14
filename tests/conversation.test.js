@@ -65,3 +65,23 @@ test('queue capacity rejects an oversized group without inserting partial childr
   for(let i=0;i<9;i++)bridge.add(makeConversation({kind:'chat',instruction:'queued '+i}));
   assert.equal((await request(`/v1/jobs/${job.id}/complete`,body)).data.status,'failed');assert.equal(bridge.jobs.size,10);assert.match(job.error,/Too many/);
 });
+
+test('chat requests require self-contained supported Markdown, including widget data',()=>{
+  const chat=makeConversation({kind:'chat',instruction:'Show an interactive weather forecast widget'});
+  assert.match(chat.prompt,/^\[Gemini Edit request: [0-9a-f-]{36}\]/);
+  for(const rule of [/REQUIRED OUTPUT FORMAT/,/standard Markdown pipe tables/,/--- separator row/,/one line per data row/,/fenced code blocks with a language identifier/,/interactive weather, finance, maps, charts/,/even if Gemini automatically displays a widget/,/Never invent missing values/])assert.match(chat.prompt,rule);
+  assert.match(chat.prompt,/User request:\nShow an interactive weather forecast widget/);
+  assert.match(chat.prompt,/do not depend on the widget\.$/);
+});
+test('every follow-up receives the same formatting contract, after context as well',()=>{
+  const sessionId='11111111-1111-4111-a111-111111111111';
+  const chat=makeConversation({kind:'chat',instruction:'And tomorrow?',sessionId,sessionUrl:'https://gemini.google.com/app/example',targets:[target('rtl.sv','module m; endmodule')]});
+  assert.match(chat.prompt,/REQUIRED OUTPUT FORMAT/);
+  assert.ok(chat.prompt.indexOf('Final response:')>chat.prompt.indexOf('Selected file snapshots (JSON):'));
+  assert.equal(chat.instruction,'And tomorrow?');
+  assert.equal(chat.sessionId,sessionId);
+});
+test('strict multi-file agent JSON contract is not replaced by chat formatting rules',()=>{
+  const job=agent();assert.match(job.prompt,/Return exactly one fenced JSON block/);
+  assert.doesNotMatch(job.prompt,/REQUIRED OUTPUT FORMAT|Final response: use the supported Markdown/);
+});

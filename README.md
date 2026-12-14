@@ -1,5 +1,7 @@
 # Gemini Edit
 
+> **v0.4.2 (VS Code only):** Every Ask / Explain prompt now requires self-contained supported Markdown, including table-form widget data, language-tagged code fences, and plain-text fallback for unsupported visuals. Chrome v0.4.1 remains compatible. See [UPGRADE-0.4.2.md](UPGRADE-0.4.2.md).
+
 > **v0.4.1 stability update:** Isolated chat previews, account-scoped conversation navigation, recovery of sleeping Gemini tabs and interrupted unsent requests, a separate background heartbeat, and richer table/code rendering. Update both extensions. See [UPGRADE-0.4.1.md](UPGRADE-0.4.1.md).
 
 > **v0.4.0:** Gemini-style chat, independent conversations, safe Markdown rendering, and background processing. Pair once and close the Chrome side panel. Keep Chrome running and allow one managed Gemini tab; chat history is local to the VS Code session. Update both extensions. [Upgrade guide](UPGRADE-0.4.0.md).
@@ -32,7 +34,7 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.4.1.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.4.2.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 

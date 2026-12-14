@@ -21,7 +21,7 @@ class RequestAuth {
     const [, nonce, signature] = match;
     const timestamp = Number(nonce.split('.')[0]);
     const now = this.now();
-    if (Math.abs(now - timestamp) > WINDOW_MS || !safeEqual(signature, digest(this.token, requestMessage(method, route, nonce, body)))) return null;
+    if (timestamp < this.notBefore || Math.abs(now - timestamp) > WINDOW_MS || !safeEqual(signature, digest(this.token, requestMessage(method, route, nonce, body)))) return null;
     for (const [key, expires] of this.seen) if (expires < now) this.seen.delete(key);
     if (this.seen.has(nonce) || this.seen.size >= MAX_NONCES) return null;
     this.seen.set(nonce, timestamp + WINDOW_MS);

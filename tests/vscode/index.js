@@ -56,7 +56,11 @@ async function run() {
     await vscode.commands.executeCommand('geminiEdit.accept');
     assert.equal(document.getText(), 'const greeting = "new";\n');
     assert.equal(api.getStatus().jobs.find((job) => job.id === id).status, 'applied');
-    await vscode.commands.executeCommand('undo');
+    await vscode.window.showTextDocument(document,{preview:false});
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    assert.equal(vscode.window.activeTextEditor.document.uri.toString(),document.uri.toString());
+    await vscode.commands.executeCommand('undo',document.uri);
+    for(let i=0;i<40&&document.getText()!==original;i++)await new Promise(resolve=>setTimeout(resolve,25));
     assert.equal(document.getText(), original, 'Accept must support Undo.');
 
     editor = await vscode.window.showTextDocument(document);
@@ -118,7 +122,9 @@ async function run() {
     assert.equal(document.getText(), prefix + '// a much longer accepted comment\n', 'A browser follow-up must still require accepting its diff.');
     await vscode.commands.executeCommand('geminiEdit.accept');
     assert.equal(document.getText(), prefix + '// browser follow-up\n', 'The full accepted range must be replaced without leaving old trailing characters.');
-    await vscode.commands.executeCommand('undo');
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    assert.equal(vscode.window.activeTextEditor.document.uri.toString(),document.uri.toString());
+    await vscode.commands.executeCommand('undo',document.uri);
     assert.equal(document.getText(), prefix + '// a much longer accepted comment\n');
     const staleFollowup = await request('/v1/import', { sourceJobId: followup.data.job.id, deliveryId: followup.data.job.delivery.id, tabId: 42,
       url: 'https://gemini.google.com/app/test', text: '// must not overwrite the undo\n', responseKey: 'browser-turn-2:0' });
@@ -139,6 +145,12 @@ async function run() {
     await vscode.commands.executeCommand('geminiEdit.clearContext');
     assert.equal(api.getStatus().attachments, 0);
     await document.save();
+    editor=await vscode.window.showTextDocument(document);
+    editor.selection=new vscode.Selection(0,0,0,5);
+    await vscode.commands.executeCommand('geminiEdit.attachToChat');
+    for(let i=0;i<40&&!vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat'));i++)await new Promise(resolve=>setTimeout(resolve,25));
+    assert.ok(vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat')));
+    await vscode.commands.executeCommand('geminiEdit.attachFile',document.uri);
     report({ ok: true });
   } catch (error) { report({ ok: false, error: error.stack || error.message }); throw error; }
   finally { await vscode.env.clipboard.writeText(previousClipboard); }

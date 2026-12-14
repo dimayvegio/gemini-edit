@@ -1,5 +1,14 @@
 # Gemini Edit
 
+## VS Code 0.1.4 with browser extension 0.1.3
+
+- Open a trusted local workspace. After upgrading from a session-only version, pair once using **Gemini Edit: Copy Chrome Pairing Code**. VS Code remembers the pairing in SecretStorage for this workspace. The browser background worker reconnects automatically when the same port is available. Use **Gemini Edit: Rotate Pairing** or disconnect to remove the pairing.
+- Open **Gemini Edit Chat** to resume the last active chat. Workspace history is encrypted with AES-256-GCM using a separate SecretStorage key. Saved turns contain questions, replies (including any code quoted in them), names, verified chat links and status. Attachments, transport prompts, unsent drafts, edit snapshots and pending diffs expire. Interrupted sends are never automatically replayed. Check the original Gemini chat before repeating a request.
+- History is bounded. Up to 20 live snapshots and 100 older turns (4 MiB of archived message text) share the workspace. Export important conversations as Markdown. Clearing a local chat leaves the Google conversation intact. An empty window without workspace storage only keeps temporary state.
+- Select code, right-click and choose **Gemini Edit: Attach Selection to Chat**. For an entire file, right-click it in Explorer and choose **Gemini Edit: Attach File to Chat**. The latest selection replaces any attachment for that same file. Click an attachment to remove it. Preview the prompt to verify the exact text before sending.
+- Use **Ask / explain** to read code or **Edit code / files** for proposed changes. Select up to five distinct files or ranges, each up to 64 KiB. A range edit replaces only that range. Use **Review diff** for individual changes or **Review group** before **Apply reviewed batch**. Changed source files require a fresh selection.
+- To test persistence, run `npm run test:restart` with VSCODE_PATH set to the Code executable. It uses a disposable profile and workspace.
+
 > **v0.1.3:** Follow-up fixes for account/tab changes and reading Gemini results. Update both extensions. [Upgrade guide](UPGRADE-0.1.3.md).
 
 > **v0.1.2:** Safer account and tab selection, plus more reliable reading of Markdown and Deep Research. Update both extensions. [Upgrade guide](UPGRADE-0.1.2.md).
@@ -18,7 +27,7 @@
 
 > **v0.4.1 stability update:** Isolated chat previews, account-scoped conversation navigation, recovery of sleeping Gemini tabs and interrupted unsent requests, a separate background heartbeat, and richer table/code rendering. Update both extensions. See [UPGRADE-0.4.1.md](UPGRADE-0.4.1.md).
 
-> **v0.4.0:** Gemini-style chat, independent conversations, safe Markdown rendering, and background processing. Pair once and close the Chrome side panel. Keep Chrome running and allow one managed Gemini tab; chat history is local to the VS Code session. Update both extensions. [Upgrade guide](UPGRADE-0.4.0.md).
+> **v0.4.0:** Gemini-style chat, independent conversations, safe Markdown rendering, and background processing. Pair once and close the Chrome side panel. Keep Chrome running and allow one managed Gemini tab; the original release kept chat history in memory. Update both extensions. [Upgrade guide](UPGRADE-0.4.0.md).
 
 > **v0.3.2:** Direct Send / Ctrl+Enter (Preview optional), Delete and Clear history, more robust response discovery, and default Neon · High verified via the Gemini UI. Change Default model to Use current Gemini model in Chrome if desired. Update both extensions. See [UPGRADE-0.3.2.md](UPGRADE-0.3.2.md).
 
@@ -26,7 +35,7 @@
 
 > **v0.3.0 Chat + multi-file agent:** Open `Gemini Edit: Open Chat` from the VS Code Command Palette. Ask questions or select up to five files for a single coordinated edit request. Responses and proposals appear directly in VS Code. Both extensions must be updated together; keep the paired Chrome side panel open. See [UPGRADE-0.3.0.md](UPGRADE-0.3.0.md).
 
-> **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing is per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
+> **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing in that release was per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
 
 A small VS Code + Chrome extension that brings selected-code editing to the **Gemini website**. Use your normal signed-in Gemini account. No API key, agent harness, third-party npm packages, build step, or separate server process.
 
@@ -48,7 +57,7 @@ Build the installable extensions:
 npm run package
 ```
 
-No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.3.vsix`, then reload if prompted.
+No `npm install` is needed. In VS Code, run **Extensions: Install from VSIX…** and choose `dist/gemini-edit-0.1.4.vsix`, then reload if prompted.
 
 For development, open this repository in VS Code and press **F5**, using the **Run Gemini Edit** launch configuration. Open a source file in the Extension Development Host window.
 
@@ -116,8 +125,8 @@ The bridge checks its Host header, extension origins, and a random bearer token.
 - **Document changed:** Capture a fresh request with Cmd/Ctrl+K, or choose a new target from the Chrome panel. The extension refuses to reuse a stale target, including after Undo or manual edits elsewhere in the file.
 - **Existing Gemini draft:** Send or clear it, then click **Insert prompt**. An automatically attempted insertion is not retried endlessly.
 - **Multiple Gemini tabs:** Choose one explicitly. A delivered response stays tied to its delivery tab even if you later change the tab selector.
-- **Disconnected:** Keep the VS Code window and Chrome side panel open. Each VS Code window has its own bridge; copy its pairing code to switch workspaces. Preferred port is 17373, with the next nine ports tried if needed. If its port changes after restart, pair again.
-- **Size limits:** 256 KiB per combined prompt or replacement, 64 KiB per context attachment, 2 MiB active-file snapshot, 10 active requests, and 20 retained request snapshots. Requests and proposals live in memory and reset when the VS Code extension restarts.
+- **Disconnected:** Keep the workspace and browser open. The side panel can stay closed. Each VS Code window has its own bridge; copy its pairing code to switch workspaces. Preferred port is 17373, with the next nine ports tried if needed. If its port changes after restart, pair again.
+- **Size limits:** 256 KiB per combined prompt or replacement, 64 KiB per context attachment, 2 MiB active-file snapshot, 10 active requests, and 20 retained request snapshots. Live requests and proposals expire on restart. Saved chat turns remain available.
 - **Scope:** Text edits to one captured selection or cursor. Multi-file patches, creating files, shell commands, image responses, project indexing, remote-browser setups, and autonomous task loops are outside this first version.
 
 ## Development and validation

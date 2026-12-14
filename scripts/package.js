@@ -7,10 +7,10 @@ const root = path.resolve(__dirname, '..');
 const dist = path.join(root, 'dist');
 const manifest = JSON.parse(fs.readFileSync(path.join(root, 'extensions/vscode/package.json')));
 const chromeManifest = JSON.parse(fs.readFileSync(path.join(root, 'extensions/chrome/manifest.json')));
-const { version } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
+const { version, chromeVersion } = JSON.parse(fs.readFileSync(path.join(root, 'package.json')));
 if (!/^(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){2}$/.test(version) ||
-    [manifest.version, chromeManifest.version].some(item => item !== version)) {
-  throw new Error('Root, Chrome and VS Code must all have the same numeric release version.');
+    manifest.version !== version || chromeManifest.version !== chromeVersion) {
+  throw new Error('Extension versions must match version and chromeVersion in package.json.');
 }
 
 function files(dir, prefix = '') {

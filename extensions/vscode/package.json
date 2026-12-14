@@ -2,7 +2,7 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code to the Gemini website and review edits in VS Code. No API key.",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "publisher": "gemini-edit-local",
   "license": "MIT",
   "engines": {
@@ -100,6 +100,14 @@
         "command": "geminiEdit.openChat",
         "title": "Gemini Edit: Open Chat",
         "icon": "$(comment-discussion)"
+      },
+      {
+        "command": "geminiEdit.attachToChat",
+        "title": "Gemini Edit: Attach Selection to Chat"
+      },
+      {
+        "command": "geminiEdit.attachFile",
+        "title": "Gemini Edit: Attach File to Chat"
       }
     ],
     "keybindings": [
@@ -112,6 +120,16 @@
     ],
     "menus": {
       "editor/context": [
+        {
+          "command": "geminiEdit.attachToChat",
+          "group": "gemini@0",
+          "when": "resourceScheme == file && editorHasSelection"
+        },
+        {
+          "command": "geminiEdit.attachFile",
+          "group": "gemini@1",
+          "when": "resourceScheme == file && !editorHasSelection"
+        },
         {
           "command": "geminiEdit.edit",
           "group": "gemini@1",
@@ -148,6 +166,13 @@
           "command": "geminiEdit.openChat",
           "group": "navigation@99",
           "when": "resourceScheme == file"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "geminiEdit.attachFile",
+          "group": "gemini@1",
+          "when": "resourceScheme == file && !explorerResourceIsFolder"
         }
       ]
     },

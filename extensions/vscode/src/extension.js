@@ -7,6 +7,8 @@ const { createChatPanel } = require('./chat-panel');
 const { Bridge } = require('./bridge');
 const { makeJob, replacementDocument, assertFresh, boundedText, publicJob, TERMINAL, continuationSnapshot } = require('./model');
 
+const {openStorage,restore}=require('./storage');
+let flush;
 async function activate(context) {
   const output = vscode.window.createOutputChannel('Gemini Edit');
   const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 100);
@@ -20,8 +22,13 @@ async function activate(context) {
     provideTextDocumentContent: (uri) => promptViews.get(uri.toString()) ?? snapshots.get(uri.toString()) ?? ''
   });
   context.subscriptions.push(output, status, changes, provider);
-  // Each extension host has its own ephemeral pairing secret. Old v1 secrets are not reused.
-  const token = freshToken();
+  let storage;
+  try { storage=await openStorage(context,report); }
+  catch { report(Error('Workspace storage unavailable. Pairing and chat history are temporary.')); }
+  flush=()=>storage?.flush();
+  const preferred=vscode.workspace.getConfiguration('geminiEdit').get('port',17373);
+  const saved=storage?.pair;
+  const token=saved?.token||freshToken();
 
   let bridge;
   function report(error) {
@@ -47,7 +54,7 @@ async function activate(context) {
     chat.render();
   }
   const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
-  const chat = createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report });
+  const chat = createChatPanel({ storage, vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report });
   context.subscriptions.push({dispose:chat.dispose});
 
   function documentSnapshot(document) {
@@ -76,7 +83,7 @@ async function activate(context) {
     const uris = previewUris(job);
     snapshots.set(uris.original.toString(), job.fullText);
     snapshots.set(uris.proposed.toString(), replacementDocument(job, job.proposal.text));
-    await vscode.commands.executeCommand('vscode.diff', uris.original, uris.proposed, `Gemini Edit: ${job.filename}`, { preview: false });
+    await vscode.commands.executeCommand('vscode.diff', uris.original, uris.proposed, `Gemini Edit: ${job.filename}${job.selectionOnly?" · L"+job.lines:""}`, { preview: false });
     if (notify && bridge.jobs.get(job.id)===job && job.status==='review') {
       void vscode.window.showInformationMessage('Gemini Edit: Review the diff, then accept or reject the edit.', 'Accept', 'Reject').then((choice) => {
         if (choice === 'Accept') return accept(job);
@@ -250,11 +257,17 @@ async function activate(context) {
     try { return await handler(...args); } catch (error) { report(error); }
   }));
   register('edit', (instruction) => edit(typeof instruction === 'string' ? instruction : undefined));
+  register('attachToChat',()=>{
+    const editor=vscode.window.activeTextEditor;
+    if(!editor||editor.selection.isEmpty)throw Error('Select a code range in the editor first.');
+    chat.attach(editor.document.uri,editor);
+  });
+  register('attachFile',uri=>chat.attach(uri?.scheme?uri:vscode.window.activeTextEditor?.document.uri));
   register('openChat', () => chat.open());
   register('sendPrompt', () => security.sendActiveDraft());
   register('discardPrompt', () => security.discardActiveDraft());
   register('reviewPrompt', () => security.reviewPendingPrompt());
-  register('rotatePairing', () => { requireBridge().rotatePairing(); void vscode.window.showInformationMessage('Gemini Edit: Previous pairing revoked. Copy a new pairing code.'); });
+  register('rotatePairing', async () => { requireBridge().rotatePairing(); await bridge.revocation; void vscode.window.showInformationMessage('Gemini Edit: Previous pairing revoked. Copy a new pairing code.'); });
   register('addWorkspaceContext', () => security.pickContext());
   register('batchReview', () => security.reviewBatch());
   register('batchApply', () => security.applyBatch());
@@ -268,7 +281,10 @@ async function activate(context) {
   });
   register('clearContext', () => { attachments.clear(); updateStatus(); void vscode.window.showInformationMessage('Gemini Edit: Attached context cleared.'); });
   register('pair', async () => {
-    await vscode.env.clipboard.writeText(requireBridge().pairingCode());
+    const current=requireBridge();
+    await current.revocation;
+    await storage?.remember(current.auth.token,current.port,preferred);
+    await vscode.env.clipboard.writeText(current.pairingCode());
     void vscode.window.showInformationMessage('Gemini Edit: Pairing code copied. Paste it in the Chrome extension’s side panel. Keep it private.');
   });
   register('requests', requests);
@@ -291,10 +307,18 @@ async function activate(context) {
     }
   }));
   try {
-    bridge = new Bridge({ token, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
+    bridge = new Bridge({ token, retainHistory:!!storage, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
+    if(saved)bridge.auth.notBefore=Date.now();
+    restore(storage?.data,chat.sessions,bridge);
+    bridge.on('revoked',()=>{
+      bridge.revocation=storage?.forget();
+      bridge.revocation?.catch(report);
+    });
     bridge.on('change', updateStatus);
     bridge.on('bridgeError', (error) => output.appendLine(error.message));
-    await bridge.start(vscode.workspace.getConfiguration('geminiEdit').get('port', 17373));
+    const port=saved?.preferred===preferred?saved.port:preferred;
+    await bridge.start(port);
+    if(saved&&bridge.port!==saved.port)void vscode.window.showWarningMessage('Gemini Edit: Saved port unavailable or changed. Pair this window again.');
     output.appendLine(`Listening on 127.0.0.1:${bridge.port}. Use Copy Chrome Pairing Code to connect.`);
     context.subscriptions.push({ dispose: () => { void bridge.close(); } });
   } catch (error) { report(error); }
@@ -304,4 +328,4 @@ async function activate(context) {
   return { getStatus: () => ({ port: bridge?.port, jobs: bridge ? [...bridge.jobs.values()].map(publicJob) : [], attachments: attachments.size }) };
 }
 
-module.exports = { activate, deactivate() {} };
+module.exports = { activate, deactivate() { return flush?.(); } };

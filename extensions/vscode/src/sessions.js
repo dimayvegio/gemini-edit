@@ -16,6 +16,12 @@ function createSessions(){
   function remove(id){get(id);items.delete(id);if(active===id){active=[...items.keys()].at(-1)||null;if(!active)create();}}
   function reset(id=active){const previous=get(id),replacement={id:randomUUID(),title:previous.title,url:null,uncertain:false};items.delete(id);items.set(replacement.id,replacement);if(active===id)active=replacement.id;return replacement;}
   function list(jobs){return [...items.values()].reverse().map(item=>({id:item.id,title:item.title,uncertain:item.uncertain,active:[...jobs.values()].some(j=>j.sessionId===item.id&&['pending','delivered'].includes(j.status))}));}
-  create();return {create,get,select,rename,sync,titleFrom,remove,reset,list,get active(){return active;}};
+  function snapshot(){return {active,items:[...items.values()].map(item=>({...item}))};}
+  function restore(saved){
+    items.clear();
+    for(const {id,title,url,uncertain} of saved.items)items.set(id,{id,title,url,uncertain:!!uncertain});
+    select(saved.active);
+  }
+  create();return {snapshot,restore,create,get,select,rename,sync,titleFrom,remove,reset,list,get active(){return active;}};
 }
 module.exports={createSessions,route,isId};

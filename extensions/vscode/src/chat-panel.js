@@ -8,7 +8,7 @@ const { randomBytes } = require('node:crypto');
 const { assertFresh } = require('./model');
 const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
 
-function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report }) {
+function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report, storage }) {
   const sessions=createSessions(), chatContexts=new Map();
   let panel = null, selected = [], draft = null, busy = false, notice = '', lastQueuedId = null;
   let queueNotice = '';
@@ -31,6 +31,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     let bridge;
     try { bridge = requireBridge(); } catch { return; }
     sessions.sync(bridge.jobs);
+    storage?.save(sessions,bridge.jobs,bridge.revision);
     if (!panel) return;
     // A queue acknowledgement is not a permanent notice. Once Chrome has
     // reported progress, let the turn show its real status (or its answer).
@@ -38,9 +39,9 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if(queued?.status!=='pending'||queued.sessionId!==sessions.active||queued.progress)queueNotice='';
     const jobs = [...bridge.jobs.values()].filter(job=>isConversation(job)&&job.sessionId===sessions.active).map(job => ({
       id: job.id, kind: job.kind, requestedTool: job.requestedTool || 'chat',
-      geminiUrl: sourceFor(job),
+      geminiUrl: sourceFor(job)||(job.archived?sessions.get().url:null),
       requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
-      files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename, status:child.status}))
+      files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename+(child.selectionOnly?" · L"+child.lines:""), status:child.status}))
     }));
     void panel.webview.postMessage({type:'state', busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
   }
@@ -53,14 +54,38 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if (doc.isClosed || security.assertFile(doc.uri) !== target.canonicalPath) throw new Error('A selected file path changed. Capture the request again.');
     return documentSnapshot(doc);
   }
+  function attach(uri,editor){
+    if(busy||draft)throw Error('Finish the current action or discard the preview first.');
+    if(!uri)throw Error('Open a workspace file first.');
+    const canonicalPath=security.assertFile(uri);
+    const label=vscode.workspace.asRelativePath(uri);
+    let item={uri,label};
+    if(editor&&!editor.selection.isEmpty){
+      if(editor.selections.length!==1)throw Error('Select a single range first.');
+      const {start,end}=editor.selection;
+      const lines=(start.line+1)+'–'+(end.line+(end.character?1:0));
+      const target={...captureTarget(editor.document,editor.selection),canonicalPath,selectionOnly:true,lines};
+      boundedText(target.selectedText,'Selection',MAX_FILE);
+      item={uri,label:label+' · L'+lines,target};
+    }else if(fs.statSync(canonicalPath).size>MAX_FILE)throw Error('File exceeds 64 KiB. Select a smaller range in the editor.');
+    const rest=selected.filter(entry=>entry.uri.toString()!==uri.toString());
+    if(rest.length>=MAX_FILES)throw Error('Choose at most five files.');
+    open();
+    selected=[...rest,item];
+    notice='Attached to this chat. Preview prompt to check what will be sent.';
+    render();
+  }
   async function pickFiles() {
     if (draft) throw new Error('Discard the prompt preview before changing its context.');
     const found = await vscode.workspace.findFiles('**/*', '**/{.git,.ssh,.aws,.gnupg,.kube,.vscode,node_modules,dist,build,.venv}/**', 500);
-    const choices = found.filter(uri => security.isAllowed(uri)).map(uri=>({uri,label:vscode.workspace.asRelativePath(uri),picked:selected.some(item=>item.uri.toString()===uri.toString())}));
+    const existing=new Map(selected.map(item=>[item.uri.toString(),item]));
+    const candidates=new Map(selected.map(item=>[item.uri.toString(),item.uri]));
+    for(const uri of found)candidates.set(uri.toString(),uri);
+    const choices = [...candidates.values()].filter(uri => security.isAllowed(uri)).map(uri=>({uri,label:existing.get(uri.toString())?.label||vscode.workspace.asRelativePath(uri),picked:existing.has(uri.toString())}));
     const result = await vscode.window.showQuickPick(choices, {canPickMany:true,title:'Gemini Edit: Select up to five context / agent files',placeHolder:'Search by filename; selected files may be sent after review'});
     if (result === undefined) return;
     if (result.length > MAX_FILES) throw new Error('Choose at most five files.');
-    selected = result.map(({uri,label})=>({uri,label}));
+    selected = result.map(({uri,label})=>existing.get(uri.toString())||{uri,label});
   }
   async function prepare(message,owner) {
     if (draft) throw new Error('Send or discard the current draft first.');
@@ -75,6 +100,12 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       const key=process.platform==='win32'?canonicalPath.toLowerCase():canonicalPath;
       if(canonicalPaths.has(key)) throw new Error('Two selected paths resolve to the same file.');
       canonicalPaths.add(key);
+      if(item.target){
+        const doc=await openTarget(item.target);
+        assertFresh(item.target,targetSnapshot(item.target,doc));
+        targets.push(item.target);
+        continue;
+      }
       if(fs.statSync(canonicalPath).size>MAX_FILE) throw new Error('Context file exceeds 64 KiB: '+item.label);
       const doc=await vscode.workspace.openTextDocument(item.uri);
       if(security.assertFile(item.uri)!==canonicalPath) throw new Error('A selected file path changed.');
@@ -185,6 +216,9 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         }
         case 'exportMarkdown': await exportMarkdown(owner);break;
         case 'pair': await vscode.commands.executeCommand('geminiEdit.pair');break;
+        case 'removeFile':
+          if(!draft&&Number.isInteger(message.index)&&selected[message.index]?.label===message.label)selected.splice(message.index,1);
+          break;
         case 'files': await pickFiles();break;
         case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];break;
         case 'prepare': await prepare(message,owner);break;
@@ -259,7 +293,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     owner.onDidDispose(()=>{if(panel===owner){panel=null;draft=null;selected=[];chatContexts.clear();}});
     owner.onDidChangeViewState(render);
   }
-  return {open,render,dispose:()=>panel?.dispose(),onConversation:(job,body)=>prepareResult(job,body,async target=>targetSnapshot(target,await openTarget(target)))};
+  return {sessions,attach,open,render,dispose:()=>panel?.dispose(),onConversation:(job,body)=>prepareResult(job,body,async target=>targetSnapshot(target,await openTarget(target)))};
 }
 
 module.exports={createChatPanel,html};

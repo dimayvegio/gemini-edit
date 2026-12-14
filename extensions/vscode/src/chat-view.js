@@ -171,7 +171,7 @@ function client(renderMarkdown){
     'deep-search':'Prompt only: asks Gemini to search and cite sources. Web access is not guaranteed.',
     'deep-research':'Review the plan in Gemini Web. Only you can start the research.',
     image:'View and save the generated image in Gemini Web.',
-    agent:'Select up to five files. Review proposed changes before applying them.'
+    agent:'Attach files or selected code. Review group opens all diffs before Apply reviewed batch.'
   };
   function updateMode(){
     const mode=$('mode').value;
@@ -297,7 +297,12 @@ function client(renderMarkdown){
     source.title=state.sourceUrl||'';
     $('exportMarkdown').disabled=state.busy||!state.jobs.length;
     const bg=Number.isFinite(state.backgroundAge)&&state.backgroundAge<=75;$('connection').textContent=bg?'Background active · '+state.backgroundAge+'s ago':state.connected?'Side panel connected · waiting for worker':'Pair Chrome / waiting for worker';$('connection').classList.toggle('online',bg);
-    $('fileList').replaceChildren();for(const name of state.files)el('span',name,$('fileList')).className='chip';$('context').hidden=!state.files.length;
+    $('fileList').replaceChildren();
+    state.files.forEach((label,index)=>{
+      const chip=el('button',label+' ×',$('fileList'));
+      chip.className='chip';chip.title='Remove '+label;chip.disabled=state.busy||!!state.draft;
+      chip.onclick=()=>post('removeFile',{index,label});
+    });$('context').hidden=!state.files.length;
     $('notice').textContent=state.notice||'';$('notice').hidden=!state.notice;$('draft').hidden=!state.draft;$('preview').textContent=state.draft?.prompt||'';
     if(state.draft){
       const mode=modeFor(state.draft),model=state.draft.requestedModel;
@@ -381,12 +386,12 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
       <option value="deep-search">Deep search (prompt)</option>
       <option value="deep-research">Deep Research</option>
       <option value="image">Create image</option>
-      <option value="agent">Multi-file edit</option>
+      <option value="agent">Edit code / files</option>
     </select>
     <select id="modelPreference" aria-label="Gemini model and thinking level" title="Model for this request">
       <option value="neon-high">Neon · High</option><option value="neon-medium">Neon · Medium</option><option value="neon-low">Neon · Low</option><option value="hydrogen">Hydrogen</option><option value="auto">Auto</option><option value="current">Current model</option>
     </select>
-    <button id="files" title="Select workspace files">＋ Files</button>
+    <button id="files" title="Select up to five files. Right-click selected code in the editor to attach only that range.">＋ Files</button>
     <button id="displayToggle" aria-expanded="false" aria-controls="displayControls">Display</button>
     <button id="prepare" class="secondary">Preview prompt</button>
     <button class="send" id="sendDirect">Send</button>

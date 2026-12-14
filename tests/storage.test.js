@@ -1,0 +1,122 @@
+'use strict';
+const {test}=require('node:test');
+const assert=require('node:assert/strict');
+const {openStorage,restore,snapshot}=require('../extensions/vscode/src/storage');
+const {createSessions}=require('../extensions/vscode/src/sessions');
+const {Bridge}=require('../extensions/vscode/src/bridge');
+const {requestAuthorization,freshToken}=require('../extensions/vscode/src/auth');
+const {makeConversation,prepareResult}=require('../extensions/vscode/src/conversation');
+const {replacementDocument}=require('../extensions/vscode/src/model');
+
+function memory(){
+  const secrets=new Map(),state=new Map();
+  return {storageUri:'workspace-A',secrets:{get:k=>secrets.get(k),store:(k,v)=>secrets.set(k,v),delete:k=>secrets.delete(k)},
+    workspaceState:{get:k=>state.get(k),update:(k,v)=>state.set(k,v)},state};
+}
+const fail=error=>{throw error;};
+test('encrypted workspace restart restores routes, active chat and answers without replaying deliveries or proposals',async()=>{
+  const context=memory(),store=await openStorage(context,fail),sessions=createSessions();
+  const first=sessions.active;
+  sessions.rename(first,'Private chat');
+  const completed=makeConversation({kind:'chat',instruction:'Explain this',sessionId:first});
+  Object.assign(completed,{status:'completed',reply:'private answer',conversationUrl:'https://gemini.google.com/u/2/app/abc',childIds:['draft']});
+  const second=sessions.create();
+  const pending=makeConversation({kind:'chat',instruction:'Please wait',sessionId:second.id});
+  Object.assign(pending,{status:'delivered',delivery:{tabId:42},send:{state:'sent'},prompt:'HIDDEN PROMPT',targets:[{fullText:'PRIVATE FILE'}]});
+  const jobs=new Map([[completed.id,completed],[pending.id,pending]]);
+  sessions.sync(jobs);
+  store.save(sessions,jobs);
+  await store.flush();
+  assert.doesNotMatch([...context.state.values()].join(),/Private chat|private answer/);
+  const saved=(await openStorage(context,fail)).data;
+  assert.doesNotMatch(JSON.stringify(saved),/PRIVATE FILE|HIDDEN PROMPT|tabId|childIds/);
+  const bridge=new Bridge({}),loaded=createSessions();
+  restore(saved,loaded,bridge);
+  assert.equal(loaded.active,second.id);
+  assert.equal(loaded.get().uncertain,true);
+  assert.equal(loaded.get(first).title,'Private chat');
+  assert.equal(bridge.sessionRoutes.get(first),completed.conversationUrl);
+  assert.equal(bridge.jobs.get(completed.id).reply,'private answer');
+  assert.equal(bridge.jobs.get(pending.id).status,'cancelled');
+  assert.equal(bridge.jobs.get(pending.id).delivery,null);
+  assert.ok([...bridge.jobs.values()].every(job=>!job.sendRequested&&!job.prompt&&!job.proposal));
+  bridge.jobs.clear();loaded.remove(first);store.save(loaded,bridge.jobs);await store.flush();
+  assert.deepEqual((await openStorage(context,fail)).data,snapshot(loaded,bridge.jobs));
+});
+test('unreadable history stays untouched and cannot bind a different workspace',async()=>{
+  const context=memory(),store=await openStorage(context,fail);
+  store.save(createSessions(),new Map());await store.flush();
+  const before=[...context.state.values()][0],errors=[];
+  const other=await openStorage({...context,storageUri:'workspace-B'},e=>errors.push(e));
+  assert.equal(other.data,null);assert.equal(errors.length,1);
+  other.save(createSessions(),new Map());await other.flush();
+  assert.equal([...context.state.values()][0],before);
+});
+test('a restarted bridge accepts fresh signed background polls, rejects old requests and forgets revoked pairing',async t=>{
+  const context=memory(),store=await openStorage(context,fail),token=freshToken();
+  const first=await new Bridge({token}).start(0);
+  await store.remember(token,first.port,17373);
+  const path='/v1/state?client=background',url='http://127.0.0.1:'+first.port+path;
+  const old=requestAuthorization(token,'GET',path);
+  await first.close();
+  await new Promise(r=>setTimeout(r,5));
+  const saved=await openStorage(context,fail);
+  const bridge=new Bridge({token:saved.pair.token});
+  bridge.auth.notBefore=Date.now();
+  bridge.on('revoked',()=>{bridge.revocation=saved.forget();});
+  await bridge.start(saved.pair.port);t.after(()=>bridge.close());
+  assert.equal((await fetch(url,{headers:{Authorization:old}})).status,401);
+  const poll=()=>fetch(url,{headers:{Authorization:requestAuthorization(token,'GET',path)}});
+  assert.equal((await poll()).status,200);
+  assert.ok(bridge.lastBackgroundSeen);
+  const body='{}';
+  const res=await fetch(new URL('/v1/disconnect',url),{method:'POST',body,headers:{Authorization:requestAuthorization(token,'POST','/v1/disconnect',body)}});
+  assert.equal(res.status,200);
+  assert.equal((await poll()).status,401);
+  assert.equal((await openStorage(context,fail)).pair,null);
+});
+test('selection-only chat and agent omit surrounding lines and diff only the original selection',async()=>{
+  const fullText='private prefix\nold\nprivate suffix';
+  const target={uri:'file:///example.js',filename:'example.js',version:1,language:'js',selectionOnly:true,lines:'2–2',
+    fullText,start:15,end:18,selectedText:'old',eol:'\n'};
+  for(const kind of ['chat','agent']){
+    const job=makeConversation({kind,instruction:'Explain',targets:[target]});
+    assert.match(job.prompt,/"content":"old"/);assert.doesNotMatch(job.prompt,/private prefix|private suffix/);
+  }
+  const job=makeConversation({kind:'agent',instruction:'Change',targets:[target]});
+  const body={format:'json',text:JSON.stringify({summary:'Change',edits:[{id:'F1',content:'new'}]})};
+  const current={uri:target.uri,version:1,text:fullText};
+  const {children:[child]}=await prepareResult(job,body,async()=>current);
+  assert.equal(replacementDocument(child,child.proposal.text),fullText.replace('old','new'));
+  await assert.rejects(prepareResult(job,body,async()=>({...current,version:2})),/changed/);
+  assert.throws(()=>makeConversation({kind:'chat',instruction:'Explain',targets:[{...target,end:17}]}),/selection/);
+});
+
+test('browser worker reconnects from local pairing with empty session storage after VS Code downtime',async t=>{
+  const {createBackgroundBridge}=require('../extensions/chrome/background-bridge');
+  const auth=require('../extensions/chrome/auth');
+  const token=freshToken(),first=await new Bridge({token}).start(0);
+  t.after(()=>{if(first.server.listening)return first.close();});const connection={port:first.port,token,protocol:2};
+  const startBrowser=()=>createBackgroundBridge({
+    storage:{local:{get:async()=>({connection})},session:{get:async()=>({}),set:async()=>{},remove:async()=>{}}}
+  },{auth,protocol:{},pages:{}});
+  const worker=startBrowser();
+  assert.equal((await worker.tick()).connected,true,worker.lastError);
+  await first.close();
+  assert.equal((await worker.tick()).connected,false);
+  const next=await new Bridge({token}).start(connection.port);t.after(()=>next.close());
+  assert.equal((await worker.tick()).connected,true,worker.lastError);
+  assert.deepEqual(await startBrowser().tick(),{paired:true,connected:true,active:false});
+});
+test('old chat turns survive snapshot eviction without keeping their context files',()=>{
+  const bridge=new Bridge({retainHistory:true}),sessions=createSessions();
+  for(let i=0;i<25;i++){
+    const job=makeConversation({kind:'chat',instruction:'Message '+i,sessionId:sessions.active});
+    Object.assign(job,{status:'completed',reply:'Answer '+i,targets:[{fullText:'not retained'}]});
+    bridge.add(job);
+  }
+  const oldest=[...bridge.jobs.values()][0];
+  assert.equal(oldest.reply,'Answer 0');assert.equal(oldest.archived,true);
+  assert.deepEqual(oldest.targets,[]);
+  assert.equal(bridge.jobs.size,25);
+});

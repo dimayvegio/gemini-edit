@@ -1,0 +1,105 @@
+'use strict';
+const {createHash,createCipheriv,createDecipheriv,randomBytes}=require('node:crypto');
+const {route,isId}=require('./sessions');
+const {isConversation}=require('./conversation');
+
+const HISTORY='chatHistory.v1';
+const MAX_TURNS=100;
+function archiveTurn(job){
+  const {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,status,reply}=job;
+  return {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,status,reply,
+    filename:job.filename,archived:true,hadDiff:!!job.childIds?.length||job.hadDiff===true,
+    interrupted:job.interrupted===true,prompt:'',targets:[],childIds:[],delivery:null};
+}
+function snapshot(sessions,jobs){
+  const chats=sessions.snapshot();
+  const byId=new Map(chats.items.map(item=>[item.id,item]));
+  const turns=[];
+  for(const job of jobs.values()){
+    const chat=byId.get(job.sessionId);
+    if(!chat||!isConversation(job))continue;
+    const {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt}=job;
+    const interrupted=['pending','delivered'].includes(job.status);
+    if(interrupted&&job.delivery&&!chat.url&&job.send?.state!=='not-sent')chat.uncertain=true;
+    turns.push({id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,
+      status:interrupted?'cancelled':job.status,reply:job.reply||'',
+      interrupted:interrupted||job.interrupted===true,
+      hadDiff:!!job.childIds?.length||job.hadDiff===true});
+  }
+  return {chats,turns};
+}
+function restore(data,sessions,bridge){
+  if(!data)return;
+  const {chats,turns}=data;
+  if(!Array.isArray(chats?.items)||!chats.items.length||chats.items.length>30||
+     !Array.isArray(turns)||turns.length>MAX_TURNS+20)throw Error('Invalid chat history.');
+  const ids=new Set(),urls=new Set();
+  for(const item of chats.items){
+    if(!isId(item.id)||ids.has(item.id)||typeof item.title!=='string'||item.title.length>100||
+       (item.url!==null&&(!item.url||route(item.url)!==item.url||urls.has(item.url))))throw Error('Invalid chat route.');
+    ids.add(item.id);
+    if(item.url)urls.add(item.url);
+  }
+  if(!ids.has(chats.active))throw Error('Invalid active chat.');
+  const jobs=new Map();
+  for(const turn of turns){
+    if(!isId(turn.id)||jobs.has(turn.id)||!ids.has(turn.sessionId)||!isConversation(turn)||
+       !['completed','cancelled','failed','stale'].includes(turn.status)||
+       typeof turn.instruction!=='string'||typeof turn.reply!=='string')throw Error('Invalid saved turn.');
+    const {id,kind,instruction,sessionId,status,reply,requestedTool,requestedModel,createdAt,interrupted,hadDiff}=turn;
+    jobs.set(id,{id,kind,instruction,sessionId,status,reply,requestedTool,requestedModel,createdAt,interrupted,hadDiff,
+      archived:true,filename:kind==='chat'?'Chat':'Multi-file agent',prompt:'',targets:[],childIds:[],delivery:null,
+      error:interrupted?'Interrupted by restart. Check Gemini before sending again.':hadDiff?'Previous diffs expired. Check your files before requesting new edits.':''});
+  }
+  sessions.restore(chats);
+  for(const item of chats.items)if(item.url)bridge.sessionRoutes.set(item.id,item.url);
+  for(const [id,job] of jobs)bridge.jobs.set(id,job);
+}
+
+async function openStorage(context,report){
+  if(!context.storageUri)return null;
+  const scope=createHash('sha256').update(context.storageUri.toString()).digest('hex');
+  const {secrets,workspaceState}=context;
+  const pairing='pair.v2.'+scope,keyName='history.v1.'+scope;
+  const pair=JSON.parse(await secrets.get(pairing)||'null');
+  let data=null,key,disabled=false;
+  try{
+    const saved=workspaceState.get(HISTORY);
+    const secret=await secrets.get(keyName);
+    if(saved&&!secret)throw Error('Missing history key.');
+    key=secret?Buffer.from(secret,'base64'):randomBytes(32);
+    if(!secret)await secrets.store(keyName,key.toString('base64'));
+    if(saved){
+      const bytes=Buffer.from(saved,'base64');
+      const cipher=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
+      cipher.setAuthTag(bytes.subarray(12,28));
+      data=JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)),cipher.final()]).toString());
+    }
+  }catch{
+    disabled=true;
+    report(Error('Cannot unlock chat history. Saved data is unchanged. New chats are temporary.'));
+  }
+  let pending=Promise.resolve(),last,revision,metadata;
+  return {
+    pair,data,
+    remember:(token,port,preferred)=>secrets.store(pairing,JSON.stringify({token,port,preferred})),
+    forget:()=>secrets.delete(pairing),
+    save(sessions,jobs,version){
+      if(disabled)return;
+      const current=JSON.stringify(sessions.snapshot());
+      if(version!==undefined&&revision===version&&metadata===current)return;
+      revision=version;
+      metadata=current;
+      const json=JSON.stringify(snapshot(sessions,jobs));
+      if(json===last)return;
+      last=json;
+      pending=pending.then(async()=>{
+        const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
+        const body=Buffer.concat([cipher.update(json,'utf8'),cipher.final()]);
+        await workspaceState.update(HISTORY,Buffer.concat([iv,cipher.getAuthTag(),body]).toString('base64'));
+      }).catch(error=>{last=revision=undefined;report(error);});
+    },
+    flush:()=>pending
+  };
+}
+module.exports={openStorage,snapshot,restore,archiveTurn,MAX_TURNS};

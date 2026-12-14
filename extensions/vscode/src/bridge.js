@@ -8,6 +8,7 @@ const { boundedText, publicJob, TERMINAL } = require('./model');
 const { isConversation } = require('./conversation');
 const {route:sessionRoute}=require('./sessions');
 
+const {archiveTurn,MAX_TURNS}=require('./storage');
 const MAX_BODY = 1024 * 1024;
 const ORIGIN = /^chrome-extension:\/\/[a-p]{32}$/;
 
@@ -24,7 +25,7 @@ function routeAccount(value) {
 }
 
 class Bridge extends EventEmitter {
-  constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null }) {
+  constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null, retainHistory = false }) {
     super();
     this.auth = new RequestAuth(token);
     this.workspaceName = workspaceName;
@@ -34,6 +35,7 @@ class Bridge extends EventEmitter {
     this.importing = false;
     this.instanceId = randomUUID();
     this.jobs = new Map();
+    this.retainHistory=retainHistory;
     this.sessionRoutes = new Map();
     this.revision = 0;
     this.lastSeen = 0;
@@ -72,6 +74,7 @@ class Bridge extends EventEmitter {
 
   rotatePairing() {
     this.auth.rotate();
+    this.emit('revoked');
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
     for (const job of this.jobs.values()) {
@@ -88,9 +91,20 @@ class Bridge extends EventEmitter {
     for (const job of this.jobs.values()) {
       if (job.agentParentId && !TERMINAL.has(job.status)) keep.add(job.agentParentId);
     }
-    for (const [id, item] of this.jobs) {
-      if (this.jobs.size + count <= 20) break;
-      if (!keep.has(id) && TERMINAL.has(item.status)) this.jobs.delete(id);
+    let live=[...this.jobs.values()].filter(job=>!job.archived).length;
+    for (const [id,item] of this.jobs) {
+      if(live+count<=20)break;
+      if(item.archived||keep.has(id)||!TERMINAL.has(item.status))continue;
+      if(this.retainHistory&&isConversation(item))this.jobs.set(id,archiveTurn(item));
+      else this.jobs.delete(id);
+      live--;
+    }
+    // Archived turns carry no file snapshots or executable actions.
+    let retained=0,bytes=0;
+    for(const item of [...this.jobs.values()].reverse()){
+      if(!item.archived)continue;
+      bytes+=Buffer.byteLength(item.reply||'')+Buffer.byteLength(item.instruction||'');
+      if(++retained>MAX_TURNS||bytes>4*1024*1024)this.jobs.delete(item.id);
     }
   }
 
@@ -179,6 +193,7 @@ class Bridge extends EventEmitter {
       }
       if (req.method === 'POST' && url.pathname === '/v1/disconnect') {
         this.rotatePairing();
+        await this.revocation;
         return reply(200, { revoked: true });
       }
       if (req.method === 'GET' && url.pathname === '/v1/state') {
@@ -188,7 +203,7 @@ class Bridge extends EventEmitter {
         this.expireUncommittedClaims(this.lastSeen);
         const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
-        return reply(200, { ...metadata, jobs: [...this.jobs.values()].map(publicJob) });
+        return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob) });
       }
       if (req.method === 'POST' && url.pathname === '/v1/import') {
         if (!this.onImport) return reply(409, { error: 'Update the VS Code extension to import Gemini-only follow-ups.' });

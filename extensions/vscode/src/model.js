@@ -2,7 +2,7 @@
 
 const { randomUUID } = require('node:crypto');
 const MAX_TEXT = 256 * 1024;
-const TERMINAL = new Set(['applied', 'rejected', 'cancelled', 'stale']);
+const TERMINAL = new Set(['applied', 'rejected', 'cancelled', 'stale', 'completed', 'failed']);
 
 function boundedText(value, name = 'Text', max = MAX_TEXT) {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > max) {
@@ -64,7 +64,8 @@ function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
     language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
-    operation: job.start === job.end ? 'insert' : 'replace', delivery: job.delivery,
+    kind: job.kind || 'edit',
+    operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
     sendRequested: job.sendRequested === true,

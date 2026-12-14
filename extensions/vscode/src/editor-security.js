@@ -107,23 +107,29 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     if(!draft) throw new Error('No pending prompt preview.');
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(draft.uri),{preview:false});
   }
-  async function reviewBatch() {
+  async function reviewBatch(preselected = null) {
     const bridge=requireBridge();
     const pending=[...bridge.jobs.values()].filter(job=>job.status==='review');
     if(!pending.length) throw new Error('No pending proposals to review.');
-    const choices=await vscode.window.showQuickPick(pending.map(job=>({label:job.filename,description:job.instruction,job})),{canPickMany:true,title:'Gemini Edit: Review multiple files',placeHolder:'Select at most one proposal for each file'});
-    if(!choices?.length) return;
-    const jobs=choices.map(choice=>choice.job); assertDistinctJobs(jobs);
+    let jobs=preselected;
+    if(!jobs){
+      const choices=await vscode.window.showQuickPick(pending.map(job=>({label:job.filename,description:job.instruction,job})),{canPickMany:true,title:'Gemini Edit: Review multiple files',placeHolder:'Select at most one proposal for each file'});
+      if(!choices?.length) return;
+      jobs=choices.map(choice=>choice.job);
+    }
+    assertDistinctJobs(jobs);
+    if(jobs.some(job=>bridge.jobs.get(job.id)!==job))throw new Error('A proposal is no longer available.');
     // Two-step approval: users can inspect every diff before the modal.
     batch=null;
     for(const job of jobs) await preview(job,false);
     batch={jobs,bridge};
     void vscode.window.showInformationMessage('Gemini Edit: Inspect every diff, then run Apply Reviewed Batch. No file has changed.');
   }
-  async function applyBatch() {
+  async function applyBatch(expectedParentId = null) {
     if(!batch) throw new Error('Use Review Multiple Pending Files first.');
     const captured=batch;
     const {jobs,bridge}=captured;
+    if(expectedParentId && jobs.some(job=>job.agentParentId!==expectedParentId))throw new Error('Review this agent group before applying it.');
     if(requireBridge()!==bridge) throw new Error('The bridge session changed.');
     assertDistinctJobs(jobs);
     const confirm=await vscode.window.showWarningMessage(`Apply ${jobs.length} reviewed file edit(s)?`,{modal:true,detail:jobs.map(j=>j.filename).join('\n')},'Apply reviewed files');
@@ -134,6 +140,7 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     for(const job of jobs) {
       const uri=vscode.Uri.parse(job.uri);
       const canonical=assertFile(uri); const key=process.platform==='win32'?canonical.toLowerCase():canonical;
+      if(job.canonicalPath && job.canonicalPath!==canonical)throw new Error('An agent file path changed. Review again.');
       if(paths.has(key)) throw new Error('Two proposals resolve to the same file.'); paths.add(key);
       const document=await vscode.workspace.openTextDocument(uri);
       records.push({job,document,canonical});

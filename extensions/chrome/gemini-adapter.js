@@ -115,10 +115,11 @@
   }
   const after = (node, other) => Boolean(node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
 
-  function replyFor(requestId = null) {
+  function replyFor(requestId = null, exact = false) {
     if (requestId !== null && !REQUEST_ID.test(requestId)) throw new Error('Invalid request ID.');
     const users = nodes('user-query', '.user-query-container, [data-message-author-role="user"]');
-    const anchor = requestId === null ? users.at(-1) : users.filter((element) => (element.textContent || '').includes(marker(requestId))).at(-1);
+    const matching = requestId === null ? [] : users.filter((element) => exact ? (element.textContent || '').trimStart().startsWith(marker(requestId)) : (element.textContent || '').includes(marker(requestId)));
+    const anchor = requestId === null ? users.at(-1) : exact ? (matching.length === 1 ? matching[0] : null) : matching.at(-1);
     const busy = generating();
     if (!anchor) {
       const editor = composer();
@@ -128,8 +129,8 @@
       return { found: false, busy, blocks: [], canRestore,
         message: !editor ? 'Gemini’s chat is still loading or needs sign-in. Waiting for its message box.' : prepared ? 'Prompt ready. Send it in Gemini to begin.' : canRestore ? 'This request is not in the loaded chat. Refreshing may have cleared its unsent draft. Use Restore prompt, or open the original conversation if you already sent it.' : requestId === null ? 'Ask Gemini for code in this chat. Replacement code will appear here when it finishes.' : 'This request is not in the loaded chat. Your current Gemini draft has been kept.' };
     }
-    const nextRequest = users.find((element) => after(anchor, element) && /\[Gemini Edit request: [0-9a-f-]{36}\]/.test(element.textContent || ''));
-    const latestUser = users.filter((element) => (element === anchor || after(anchor, element)) && (!nextRequest || after(element, nextRequest))).at(-1);
+    const nextRequest = users.find((element) => after(anchor, element) && (exact || /\[Gemini Edit request: [0-9a-f-]{36}\]/.test(element.textContent || '')));
+    const latestUser = exact ? anchor : users.filter((element) => (element === anchor || after(anchor, element)) && (!nextRequest || after(element, nextRequest))).at(-1);
     const responses = nodes('model-response', '[data-message-author-role="model"], .model-response');
     const response = responses.filter((element) => after(latestUser, element) && (!nextRequest || after(element, nextRequest))).at(-1);
     if (!response) return { found: false, busy, blocks: [], message: 'Waiting for a response to this request.' };
@@ -152,10 +153,13 @@
     // Identifies the response across reloads, so already-reviewed code is not
     // offered again while a genuinely new turn (even identical code) is.
     let hash = 2166136261;
-    const identity = (latestUser.textContent || '') + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n');
+    const responseText = exact ? (response.innerText || response.textContent || '') : '';
+    const textOversized = bytes(responseText) > MAX_TEXT;
+    const identity = (latestUser.textContent || '') + '\n' + blocks.map((block) => `${block.index}:${block.size}:${block.text}`).join('\n') + (exact ? '\n' + responseText : '');
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
     const responseKey = `${users.indexOf(latestUser)}:${identity.length}:${hash >>> 0}`;
     return { found: true, busy: false, blocks, url: location.href, anchorId, responseKey,
+      ...(exact ? { exact: true, text: textOversized ? '' : responseText, textOversized } : {}),
       message: blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }
 
@@ -175,6 +179,7 @@
           );
           return true;
         case 'reply': result = replyFor(message.requestId); break;
+        case 'exactReply': result = replyFor(message.requestId, true); break;
         case 'latest': result = replyFor(); break;
         default: throw new Error('Unknown Gemini Edit command.');
       }

@@ -3,6 +3,7 @@
 const vscode = require('vscode');
 const { freshToken } = require('./auth');
 const { createEditorSecurity } = require('./editor-security');
+const { createChatPanel } = require('./chat-panel');
 const { Bridge } = require('./bridge');
 const { makeJob, replacementDocument, assertFresh, boundedText, publicJob, TERMINAL, continuationSnapshot } = require('./model');
 
@@ -38,8 +39,11 @@ async function activate(context) {
     status.tooltip = bridge?.port ? `Gemini Edit · ${connected ? 'Chrome connected' : 'Open the Chrome side panel to connect'}\n${attachments.size} context attachment(s) · local port ${bridge.port}` : 'Gemini Edit: bridge unavailable';
     status.command = 'geminiEdit.requests';
     status.show();
+    chat.render();
   }
   const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
+  const chat = createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report });
+  context.subscriptions.push({dispose:chat.dispose});
 
   function documentSnapshot(document) {
     return { uri: document.uri.toString(), version: document.version, text: document.getText() };
@@ -51,9 +55,14 @@ async function activate(context) {
       proposed: vscode.Uri.from({ scheme: 'gemini-edit', path: `/proposed/${filename}`, query: `id=${job.id}&side=proposed` })
     };
   }
+  function assertEditTarget(job) {
+    const canonical = security.assertFile(vscode.Uri.parse(job.uri));
+    if (job.canonicalPath && job.canonicalPath !== canonical) throw new Error('Agent file path changed. Review again.');
+  }
   async function preview(job, notify = true) {
-    security.assertFile(vscode.Uri.parse(job.uri));
+    assertEditTarget(job);
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
+    assertEditTarget(job);
     assertFresh(job, documentSnapshot(document));
     const uris = previewUris(job);
     snapshots.set(uris.original.toString(), job.fullText);
@@ -68,8 +77,9 @@ async function activate(context) {
   }
   async function accept(job) {
     if (!job || job.status !== 'review') throw new Error('This proposal is no longer available. Open Gemini Edit: Show Requests.');
-    security.assertFile(vscode.Uri.parse(job.uri));
+    assertEditTarget(job);
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
+    assertEditTarget(job);
     if (job.status !== 'review') throw new Error('This proposal is already being handled.');
     try { assertFresh(job, documentSnapshot(document)); }
     catch (error) { job.status = 'stale'; job.error = error.message; bridge.changed(job); throw error; }
@@ -227,6 +237,7 @@ async function activate(context) {
     try { return await handler(...args); } catch (error) { report(error); }
   }));
   register('edit', (instruction) => edit(typeof instruction === 'string' ? instruction : undefined));
+  register('openChat', () => chat.open());
   register('sendPrompt', () => security.sendActiveDraft());
   register('discardPrompt', () => security.discardActiveDraft());
   register('reviewPrompt', () => security.reviewPendingPrompt());
@@ -253,15 +264,18 @@ async function activate(context) {
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
     if (!bridge) return;
     for (const job of bridge.jobs.values()) {
-      if (['pending', 'delivered', 'review'].includes(job.status) && job.uri === event.document.uri.toString()) {
+      const changedUri = event.document.uri.toString();
+      const changedTarget = job.uri === changedUri || (job.kind === 'agent' && job.targets?.some(target => target.uri === changedUri));
+      if (['pending', 'delivered', 'review'].includes(job.status) && changedTarget) {
         job.status = 'stale';
+        if (job.kind === 'agent') { job.targets = []; job.prompt = ''; }
         job.error = 'The target document changed. Capture the code again.';
         bridge.changed(job);
       }
     }
   }));
   try {
-    bridge = new Bridge({ token, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget });
+    bridge = new Bridge({ token, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
     bridge.on('change', updateStatus);
     bridge.on('bridgeError', (error) => output.appendLine(error.message));
     await bridge.start(vscode.workspace.getConfiguration('geminiEdit').get('port', 17373));

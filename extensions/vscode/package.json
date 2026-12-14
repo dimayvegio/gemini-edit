@@ -2,7 +2,7 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code to the Gemini website and review edits in VS Code. No API key.",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "publisher": "gemini-edit-local",
   "license": "MIT",
   "engines": {
@@ -95,6 +95,11 @@
       {
         "command": "geminiEdit.createWorkspaceFile",
         "title": "Gemini Edit: Create Empty Workspace File"
+      },
+      {
+        "command": "geminiEdit.openChat",
+        "title": "Gemini Edit: Open Chat",
+        "icon": "$(comment-discussion)"
       }
     ],
     "keybindings": [
@@ -138,6 +143,11 @@
           "command": "geminiEdit.discardPrompt",
           "group": "navigation@2",
           "when": "resourceScheme == gemini-edit && resourcePath =~ /^\\/prompt\\//"
+        },
+        {
+          "command": "geminiEdit.openChat",
+          "group": "navigation@99",
+          "when": "resourceScheme == file"
         }
       ]
     },

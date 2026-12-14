@@ -3,7 +3,9 @@
 const { parsePairingCode, isGeminiUrl } = GeminiEditProtocol;
 const pages = GeminiEditPageClient.createPageClient(chrome);
 const $ = (id) => document.getElementById(id);
-const terminal = new Set(['applied', 'rejected', 'cancelled', 'stale']);
+const terminal = new Set(['applied', 'rejected', 'cancelled', 'stale', 'completed', 'failed']);
+const isConversation = job => job?.kind === 'chat' || job?.kind === 'agent';
+let conversationObservation = null;
 let credentials = null;
 let connected = false;
 let state = null;
@@ -137,7 +139,7 @@ function renderState() {
     if (job) {
       $('filename').textContent = job.filename;
       $('instruction').textContent = job.instruction;
-      $('operation').textContent = job.operation === 'insert' ? 'INSERT AT CURSOR' : 'REPLACE SELECTION';
+      $('operation').textContent = job.kind === 'chat' ? 'CHAT' : job.kind === 'agent' ? 'MULTI-FILE AGENT' : job.operation === 'insert' ? 'INSERT AT CURSOR' : 'REPLACE SELECTION';
       $('requestStatus').textContent = job.send?.state === 'sent' && job.status === 'delivered' ? 'sent' : job.status;
       $('promptPreview').textContent = job.prompt;
       $('promptPreview').closest('details').hidden = !job.prompt;
@@ -155,7 +157,11 @@ function renderState() {
   $('useResponse').disabled = !canUseResponse();
 }
 function currentBlock() { return reply?.blocks?.find((block) => String(block.index) === $('codeBlock').value); }
+function isDedicatedReply() {
+  return isConversation(activeJob()) || (state?.jobs || []).some(job => isConversation(job) && job.id === reply?.anchorId);
+}
 function canUseResponse() {
+  if (isDedicatedReply()) return false;
   const block = currentBlock();
   const source = sourceForReply();
   const duplicate = !chooseTarget && (state?.jobs || []).some((job) => ['review', 'applying', 'applied'].includes(job.status) && job.responseKey === blockIdentity() && job.delivery?.tabId === reply?.tabId && chatUrl(job.delivery.url) === chatUrl(reply?.url));
@@ -163,7 +169,7 @@ function canUseResponse() {
 }
 function renderReply() {
   const job = activeJob();
-  const blocks = reply?.blocks || [];
+  const blocks = isDedicatedReply() ? [] : reply?.blocks || [];
   const signature = JSON.stringify([reply?.requestId, reply?.busy, blocks]);
   if (signature !== replySignature) {
     const previous = $('codeBlock').value;
@@ -178,20 +184,25 @@ function renderReply() {
   }
   $('blockPicker').hidden = !blocks.length;
   if (blocks.length) $('emptyState').hidden = true;
-  $('codePreview').textContent = currentBlock()?.oversized ? 'This block exceeds the edit size limit. Ask Gemini for a smaller replacement.' : currentBlock()?.text || '';
+  $('codePreview').textContent = isDedicatedReply() ? '' : currentBlock()?.oversized ? 'This block exceeds the edit size limit. Ask Gemini for a smaller replacement.' : currentBlock()?.text || '';
   $('useResponse').disabled = !canUseResponse();
   const statuses = {
     pending: job?.sendRequested ? 'Queued to send in Gemini when the chat is ready.' : 'Insert the prompt to get started.',
     delivered: job?.send?.state === 'sent' ? 'Sent to Gemini. Waiting for its response.' : job?.send?.state === 'uncertain' ? 'Send may have completed. Check Gemini; this request will not be sent again automatically.' : 'Waiting for Gemini. Send the prepared prompt in the chat.',
     review: 'Diff sent to VS Code. Accept or reject it there.', applying: 'VS Code is applying the edit.',
     applied: 'Edit applied. You can undo it in VS Code.', rejected: 'Edit rejected. Your source file was kept.',
-    cancelled: 'Request cancelled in VS Code.', stale: 'The target document changed. Capture a new edit in VS Code.'
+    cancelled: 'Request cancelled in VS Code.', stale: 'The target document changed. Capture a new edit in VS Code.',
+    completed: 'Response delivered. Read the answer and proposals in Gemini Edit Chat in VS Code.', failed: 'Response rejected. See the error in Gemini Edit Chat in VS Code.'
   };
   const source = sourceForReply();
   const alreadyImported = !chooseTarget && (state?.jobs || []).some((item) => ['review', 'applying', 'applied'].includes(item.status) && item.responseKey === blockIdentity() && item.delivery?.tabId === reply?.tabId && chatUrl(item.delivery.url) === chatUrl(reply?.url));
   $('replyStatus').textContent = (pageNotice?.tabId === selectedTabId ? pageNotice.text : null) || (source?.status === 'review' ? 'Diff sent to VS Code. Accept or reject it there; new Gemini code will keep appearing here.' : alreadyImported ? 'This code was already imported. Ask Gemini a follow-up question to get another replacement.' : reply?.message) || job?.error || statuses[job?.status] || 'Ask Gemini for code in the connected chat.';
   $('editTarget').textContent = source ? `Target: ${source.filename}${source.status === 'applied' ? ' · continues the last accepted edit' : ''}` : 'Choose a file or selection in VS Code when reviewing this code.';
-  $('changeTarget').hidden = !reply?.blocks?.length || chooseTarget;
+  $('changeTarget').hidden = isDedicatedReply() || !reply?.blocks?.length || chooseTarget;
+  if (isConversation(job)) {
+    $('replyStatus').textContent = job.error || statuses[job.status] || 'Waiting for the exact Gemini response.';
+    $('editTarget').textContent = 'Use Gemini Edit Chat in VS Code to read answers or review the multi-file proposals.';
+  }
   $('insertPrompt').textContent = reply?.canRestore ? 'Restore prompt ↗' : 'Insert prompt ↗';
 }
 async function refreshTabs() {
@@ -243,6 +254,7 @@ async function page(tabId, type, data = {}) {
 }
 async function insert(job) {
   if (!job || !['pending', 'delivered'].includes(job.status)) throw new Error('Choose a waiting edit request.');
+  if (isConversation(job) && !state?.supportsConversation) throw new Error('Update both Gemini Edit extensions to v0.3.0.');
   const tab = await targetTab(true);
   const ready = await page(tab.id, 'ping', { requestId: job.id });
   if (!ready.composerFound) throw Object.assign(new Error('Gemini’s message box is not ready. Wait for the chat to load or sign in, then try again.'), { code: 'PAGE_NOT_READY' });
@@ -282,7 +294,7 @@ async function sendJob(job) {
     job.send = { state: 'uncertain' };
     throw new Error('Gemini received the Send click, but confirmation to VS Code failed. Check the chat; this request will not be sent again automatically.');
   }
-  message('notice', 'Sent to Gemini. Its code will appear here when it finishes.');
+  message('notice', isConversation(job) ? 'Sent to Gemini. The answer will appear in Gemini Edit Chat in VS Code.' : 'Sent to Gemini. Its code will appear here when it finishes.');
 }
 async function refreshReply() {
   const tabId = selectedTabId;
@@ -305,6 +317,34 @@ async function refreshReply() {
   pageNotice = null;
   renderReply();
 }
+// Dedicated chat/agent responses are matched to the exact request marker and
+// original delivery tab. Two identical, non-generating observations are required.
+async function collectConversation() {
+  const job = state?.jobs.find(item => isConversation(item) && item.status === 'delivered');
+  if (!job || !state.supportsConversation) { conversationObservation = null; return false; }
+  const epoch = generation, delivery = job.delivery;
+  if (!delivery) return true;
+  let result;
+  try { result = await page(delivery.tabId, 'exactReply', { requestId: job.id }); }
+  catch (error) { conversationObservation = null; $('replyStatus').textContent = errorText(error); return true; }
+  if (epoch !== generation || busy || !credentials) return true;
+  if (!result.found || result.busy || !result.exact || result.anchorId !== job.id || !result.responseKey || !isGeminiUrl(result.url)) { conversationObservation = null; return true; }
+  let format = 'invalid', text = '';
+  if (job.kind === 'chat' && !result.textOversized && typeof result.text === 'string' && result.text.trim()) { format = 'text'; text = result.text; }
+  if (job.kind === 'agent' && result.blocks?.length === 1 && !result.blocks[0].oversized) { format = 'json'; text = result.blocks[0].text; }
+  const observation = { requestId: job.id, deliveryId: delivery.id, tabId: delivery.tabId, url: result.url, responseKey: result.responseKey, format, text };
+  const stable = conversationObservation && JSON.stringify(conversationObservation) === JSON.stringify(observation);
+  conversationObservation = observation;
+  if (!stable) return true;
+  try {
+    const completed = await api(`/v1/jobs/${job.id}/complete`, observation);
+    if (epoch !== generation || !credentials) return true;
+    job.status = completed.status; job.prompt = ''; conversationObservation = null;
+    renderState(); renderReply();
+    message('notice', completed.status === 'completed' ? 'Response delivered to Gemini Edit Chat in VS Code.' : 'Response rejected; see details in VS Code.');
+  } catch (error) { $('replyStatus').textContent = errorText(error); }
+  return true;
+}
 async function action(fn) {
   if (busy) return;
   busy = true;
@@ -322,7 +362,7 @@ async function poll() {
       const cursor = state?.revision === undefined ? '' : `?since=${state.revision}&instance=${encodeURIComponent(state.instanceId)}`;
       const result = await api('/v1/state' + cursor);
       if (epoch !== generation || !credentials || busy) return;
-      if (state?.instanceId !== result.instanceId) { selectedId = null; selectedByUser = false; reply = null; requestSignature = ''; autoAttempts.clear(); }
+      if (state?.instanceId !== result.instanceId) { selectedId = null; selectedByUser = false; reply = null; requestSignature = ''; autoAttempts.clear(); conversationObservation = null; }
       if (!result.unchanged) state = result;
       connectionStatus(result.workspaceName, true);
       renderState();
@@ -331,6 +371,9 @@ async function poll() {
         try { await refreshTabs(); }
         catch (error) { $('tabStatus').textContent = `Gemini tab lookup failed. Retrying automatically. ${errorText(error)}`; }
       }
+      if (epoch !== generation || busy) return;
+      // Do not auto-send another turn while an exact conversation response is outstanding.
+      if (await collectConversation()) return;
       if (epoch !== generation || busy) return;
       const queuedSend = state.jobs.find((item) => item.status === 'pending' && item.sendRequested);
       if (queuedSend && queuedSend.id !== selectedId) {

@@ -40,6 +40,7 @@ async function activate(context) {
     return bridge;
   }
   function updateStatus() {
+    inline.prune();
     const jobs = bridge ? [...bridge.jobs.values()].filter((job) => !TERMINAL.has(job.status)) : [];
     const connected = bridge && Date.now() - bridge.lastSeen < 8000;
     status.text = `$(sparkle) Gemini${jobs.length ? ` · ${jobs.length}` : ''}${connected ? ' $(plug)' : ''}`;
@@ -54,7 +55,8 @@ async function activate(context) {
     chat.render();
   }
   const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
-  const chat = createChatPanel({ storage, vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report });
+  const chat = createChatPanel({ storage, vscode, security, requireBridge, captureTarget, documentSnapshot, preview,
+    reviewInline:job=>inline.start(job),acceptProposal:job=>inline.apply(job),rejectProposal:reject, report });
   context.subscriptions.push({dispose:chat.dispose});
 
   function documentSnapshot(document) {
@@ -68,6 +70,7 @@ async function activate(context) {
     };
   }
   function assertEditTarget(job) {
+    if (job.newFile) return security.checkNew(job);
     const canonical = security.assertFile(vscode.Uri.parse(job.uri));
     if (job.canonicalPath && job.canonicalPath !== canonical) throw new Error('Target file path changed. Capture the request again.');
   }
@@ -77,13 +80,15 @@ async function activate(context) {
   }
   async function preview(job, notify = true) {
     assertReviewable(job);
-    const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
-    assertReviewable(job);
-    assertFresh(job, documentSnapshot(document));
+    if (!job.newFile) {
+      const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
+      assertReviewable(job);
+      assertFresh(job, documentSnapshot(document));
+    }
     const uris = previewUris(job);
     snapshots.set(uris.original.toString(), job.fullText);
     snapshots.set(uris.proposed.toString(), replacementDocument(job, job.proposal.text));
-    await vscode.commands.executeCommand('vscode.diff', uris.original, uris.proposed, `Gemini Edit: ${job.filename}${job.selectionOnly?" · L"+job.lines:""}`, { preview: false });
+    await vscode.commands.executeCommand('vscode.diff', uris.original, uris.proposed, `Gemini Edit: ${job.newFile?'[New] ':''}${job.filename}${job.selectionOnly?" · L"+job.lines:""}`, { preview: false });
     if (notify && bridge.jobs.get(job.id)===job && job.status==='review') {
       void vscode.window.showInformationMessage('Gemini Edit: Review the diff, then accept or reject the edit.', 'Accept', 'Reject').then((choice) => {
         if (choice === 'Accept') return accept(job);
@@ -91,13 +96,31 @@ async function activate(context) {
       }).catch(report);
     }
   }
-  async function accept(job) {
+  async function accept(job,selected,stillCurrent) {
     assertReviewable(job);
+    if (job.newFile) {
+      const edit = new vscode.WorkspaceEdit();
+      security.addCreation(edit,job);
+      job.status='applying';
+      bridge.changed(job);
+      try {
+        if (!await vscode.workspace.applyEdit(edit)) throw Error('VS Code could not create the file.');
+        security.checkpoints.record([{job}]);
+        job.status='applied';
+      } catch(error) {
+        job.status='stale';
+        job.error=error.message;
+        throw error;
+      } finally { bridge.changed(job); }
+      if(!job.agentParentId)await vscode.window.showTextDocument(vscode.Uri.parse(job.uri),{preview:false});
+      return;
+    }
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
     assertReviewable(job);
     try { assertFresh(job, documentSnapshot(document)); }
     catch (error) { job.status = 'stale'; job.error = error.message; bridge.changed(job); throw error; }
-    const replacement = replacementDocument(job, job.proposal.text);
+    if(stillCurrent ? !stillCurrent() : job.inlineReview) throw Error('Use Apply selected in the current inline review, or close it first.');
+    const replacement = replacementDocument(job, selected ?? job.proposal.text);
     const edit = new vscode.WorkspaceEdit();
     edit.replace(document.uri, new vscode.Range(document.positionAt(job.start), document.positionAt(job.end)), replacement.slice(job.start, replacement.length - (job.fullText.length - job.end)));
     job.status = 'applying';
@@ -105,6 +128,7 @@ async function activate(context) {
     try {
       const applied = await vscode.workspace.applyEdit(edit, { isRefactoring: true });
       if (!applied) throw new Error('VS Code could not apply the edit.');
+      security.checkpoints.record([{job,replacement}]);
       const insertedLength = replacement.length - (job.fullText.length - (job.end - job.start));
       job.continuation = document.getText() === replacement ? {
         uri: job.uri, fullText: replacement, version: document.version,
@@ -112,6 +136,7 @@ async function activate(context) {
       } : null;
       job.status = 'applied';
       bridge.changed(job);
+      if(job.agentParentId)return;
       await vscode.window.showTextDocument(document, { preview: false });
       void vscode.window.showInformationMessage('Gemini Edit: Applied. Use Undo to revert. The file has not been saved automatically.');
     } catch (error) {
@@ -256,19 +281,30 @@ async function activate(context) {
   const register = (name, handler) => context.subscriptions.push(vscode.commands.registerCommand(`geminiEdit.${name}`, async (...args) => {
     try { return await handler(...args); } catch (error) { report(error); }
   }));
+  const inline=require('./inline-review').installInline({vscode,context,register,pickJob,assertReviewable,documentSnapshot,accept,reject,getBridge:()=>bridge});
   register('edit', (instruction) => edit(typeof instruction === 'string' ? instruction : undefined));
+  register('editInChat',()=>{
+    const editor=vscode.window.activeTextEditor;
+    if(!editor || editor.selections.length!==1)throw Error('Focus one workspace file or select a single range.');
+    chat.attach(editor.document.uri,editor,true);
+  });
   register('attachToChat',()=>{
     const editor=vscode.window.activeTextEditor;
     if(!editor||editor.selection.isEmpty)throw Error('Select a code range in the editor first.');
     chat.attach(editor.document.uri,editor);
   });
   register('attachFile',uri=>chat.attach(uri?.scheme?uri:vscode.window.activeTextEditor?.document.uri));
+  const terminal=require('./terminal').createTerminalActions(vscode,context,promptViews,changes);
+  register('openTerminal',terminal.open);
+  register('commitStaged',terminal.commit);
   register('openChat', () => chat.open());
+  register('searchWorkspace',()=>chat.search());
   register('sendPrompt', () => security.sendActiveDraft());
   register('discardPrompt', () => security.discardActiveDraft());
   register('reviewPrompt', () => security.reviewPendingPrompt());
   register('rotatePairing', async () => { requireBridge().rotatePairing(); await bridge.revocation; void vscode.window.showInformationMessage('Gemini Edit: Previous pairing revoked. Copy a new pairing code.'); });
   register('addWorkspaceContext', () => security.pickContext());
+  register('restoreCheckpoint',()=>security.checkpoints.restore());
   register('batchReview', () => security.reviewBatch());
   register('batchApply', () => security.applyBatch());
   register('createWorkspaceFile', () => security.createFile());
@@ -288,6 +324,28 @@ async function activate(context) {
     void vscode.window.showInformationMessage('Gemini Edit: Pairing code copied. Paste it in the Chrome extension’s side panel. Keep it private.');
   });
   register('requests', requests);
+  register('nextDiff', async (uri) => {
+    const jobs = [...requireBridge().jobs.values()].filter(job => job.status === 'review');
+    const current = uri instanceof vscode.Uri ? uri : vscode.window.activeTextEditor?.document.uri;
+    const id = current?.scheme === 'gemini-edit' ? new URLSearchParams(current.query).get('id') : null;
+    const index = jobs.findIndex(job => job.id === id);
+    if (!jobs.length || (jobs.length === 1 && index === 0)) {
+      void vscode.window.showInformationMessage('Gemini Edit: No other pending diffs.');
+      return;
+    }
+    await preview(jobs[(index + 1) % jobs.length], false);
+  });
+  register('openSource', async (uri) => {
+    const job = await pickJob(uri);
+    if (!job) return;
+    if (job.newFile) return vscode.window.showInformationMessage('This file will be created when you accept the proposal.');
+    assertReviewable(job);
+    const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
+    assertReviewable(job);
+    assertFresh(job, documentSnapshot(document));
+    const selection = new vscode.Range(document.positionAt(job.start), document.positionAt(job.end));
+    await vscode.window.showTextDocument(document, { preview: false, selection });
+  });
   register('accept', async (uri) => { const job = await pickJob(uri); if (job) await accept(job); });
   register('reject', async (uri) => { const job = await pickJob(uri); if (job) reject(job); });
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
@@ -315,6 +373,12 @@ async function activate(context) {
       bridge.revocation?.catch(report);
     });
     bridge.on('change', updateStatus);
+    bridge.on('change',job=>{
+      if(job?.kind!=='agent'||job.status!=='completed'||job.sessionId!==chat.sessions.active||job.childIds?.length!==1)return;
+      const child=bridge.jobs.get(job.childIds[0]);
+      if(child?.status==='review'&&!child.newFile)void inline.start(child,true).catch(error=>output.appendLine(error.message));
+    });
+    bridge.on('change',job=>void chat.notify(job).catch(report));
     bridge.on('bridgeError', (error) => output.appendLine(error.message));
     const port=saved?.preferred===preferred?saved.port:preferred;
     await bridge.start(port);

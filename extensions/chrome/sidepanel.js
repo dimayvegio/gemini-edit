@@ -172,6 +172,7 @@ async function api(path, body) {
 }
 function renderState() {
   const jobs = state?.jobs || [];
+  $('quietMode').disabled = busy;
   $('modelPreference').disabled = busy;
   const previous = activeJob();
   if (!previous || (!selectedByUser && terminal.has(previous.status) && jobs.some((job) => !terminal.has(job.status)))) {
@@ -463,6 +464,9 @@ $('geminiAccount').addEventListener('change', () => void action(async () => {
   await chrome.storage.local.set({geminiAccountRoute: geminiAccountRoute || null,geminiAccountEmail});
   renderAccounts();
 }));
+$('quietMode').addEventListener('change', () => void action(async () => {
+  await chrome.storage.local.set({quietMode: $('quietMode').value === 'normal' ? false : $('quietMode').value});
+}));
 $('modelPreference').addEventListener('change', () => void action(async () => {
   modelPreference = $('modelPreference').value === 'current' ? 'current' : 'neon-high';
   await chrome.storage.local.set({modelPreference});
@@ -523,9 +527,10 @@ async function initialize() {
   const manifestVersion = chrome.runtime?.getManifest?.()?.version;
   if (manifestVersion && $('panelVersion')) $('panelVersion').textContent = ' / ' + manifestVersion;
   if (chrome.storage.local.setAccessLevel) await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  const saved = await chrome.storage.local.get(['connection', 'geminiTabId', 'modelPreference', 'geminiAccountRoute', 'geminiAccountEmail']);
+  const saved = await chrome.storage.local.get(['connection', 'quietMode', 'geminiTabId', 'modelPreference', 'geminiAccountRoute', 'geminiAccountEmail']);
   geminiAccountRoute = /^(?:\/u\/[0-9]+|\/app)$/.test(saved.geminiAccountRoute || '') ? saved.geminiAccountRoute : '';
   geminiAccountEmail = geminiAccountRoute && typeof saved.geminiAccountEmail==='string' && emailPattern.test(saved.geminiAccountEmail) ? saved.geminiAccountEmail : null;
+  $('quietMode').value = saved.quietMode === false ? 'normal' : saved.quietMode === 'tab' ? 'tab' : 'mini';
   modelPreference = saved.modelPreference === 'current' ? 'current' : 'neon-high';
   $('modelPreference').value = modelPreference;
   $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model' : 'Will verify Neon · High before sending';

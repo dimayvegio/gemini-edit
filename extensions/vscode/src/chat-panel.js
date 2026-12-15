@@ -8,10 +8,31 @@ const { randomBytes } = require('node:crypto');
 const { assertFresh } = require('./model');
 const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
 
-function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, report, storage }) {
+function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, reviewInline, acceptProposal, rejectProposal, report, storage }) {
   const sessions=createSessions(), chatContexts=new Map();
   let panel = null, selected = [], draft = null, busy = false, notice = '', lastQueuedId = null;
-  let queueNotice = '';
+  let queueNotice = '',focusRequest=null;
+  const proposalView=require('./proposal-view').proposalView;
+  const notified=new WeakSet();
+  async function notify(job){
+    if(!job || !isConversation(job) || !job.sessionId || job.archived ||
+        !['completed','failed'].includes(job.status) || notified.has(job))return;
+    notified.add(job);
+    if(panel?.active && vscode.window.state?.focused!==false && sessions.active===job.sessionId)return;
+    if(!vscode.workspace.getConfiguration('geminiEdit').get('notifyOnCompletion',true))return;
+    const text=job.status==='failed'?'Gemini Edit: Request failed. Check the chat for details.':
+      job.kind==='agent'?'Gemini Edit: '+(job.childIds?.length||0)+' file proposals ready to review.':'Gemini Edit: Your reply is ready.';
+    const action=await vscode.window.showInformationMessage(text,'Open chat');
+    if(action!=='Open chat' || requireBridge().jobs.get(job.id)!==job)return;
+    if(busy)throw Error('Finish the current chat action before switching chats.');
+    sessions.get(job.sessionId);
+    open();
+    if(sessions.active!==job.sessionId)await handle({type:'switchChat',id:job.sessionId,activeChat:sessions.active},panel);
+  }
+  let lastEditor=vscode.window.activeTextEditor;
+  const editorTracker=vscode.window.onDidChangeActiveTextEditor?.(editor=>{
+    if(editor?.document.uri.scheme==='file')lastEditor=editor;
+  });
   // Never infer a Gemini conversation from an answer link or from the Chrome
   // account preference. Only use canonical routes from this chat's jobs.
   function sourceFor(job) {
@@ -38,12 +59,12 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     const queued=bridge.jobs.get(lastQueuedId);
     if(queued?.status!=='pending'||queued.sessionId!==sessions.active||queued.progress)queueNotice='';
     const jobs = [...bridge.jobs.values()].filter(job=>isConversation(job)&&job.sessionId===sessions.active).map(job => ({
-      id: job.id, kind: job.kind, requestedTool: job.requestedTool || 'chat',
+      id: job.id, contextLabels:job.contextLabels||[], kind: job.kind, requestedTool: job.requestedTool || 'chat',
       geminiUrl: sourceFor(job)||(job.archived?sessions.get().url:null),
       requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
-      files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({id:child.id, filename:child.filename+(child.selectionOnly?" · L"+child.lines:""), status:child.status}))
+      files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(proposalView)
     }));
-    void panel.webview.postMessage({type:'state', busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
+    void panel.webview.postMessage({type:'state', focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
   }
   async function openTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -54,7 +75,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if (doc.isClosed || security.assertFile(doc.uri) !== target.canonicalPath) throw new Error('A selected file path changed. Capture the request again.');
     return documentSnapshot(doc);
   }
-  function attach(uri,editor){
+  function attach(uri,editor,quick=false){
     if(busy||draft)throw Error('Finish the current action or discard the preview first.');
     if(!uri)throw Error('Open a workspace file first.');
     const canonicalPath=security.assertFile(uri);
@@ -72,7 +93,8 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if(rest.length>=MAX_FILES)throw Error('Choose at most five files.');
     open();
     selected=[...rest,item];
-    notice='Attached to this chat. Preview prompt to check what will be sent.';
+    if(quick)focusRequest={chat:sessions.active,id:randomBytes(8).toString('hex')};
+    notice=quick?'':'Attached to this chat. Preview prompt to check what will be sent.';
     render();
   }
   async function pickFiles() {
@@ -95,7 +117,31 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if(session.uncertain)throw Error('This chat has an uncertain first send. Start a New chat to avoid mixing conversations.');
     if ([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===session.id&&['pending','delivered'].includes(job.status))) throw new Error('Finish or cancel the current chat/agent request first.');
     const targets=[], canonicalPaths=new Set();
-    for (const item of selected) {
+    let items=selected;
+    if(message.type==='previewEditor'){
+      const visible=vscode.window.visibleTextEditors.filter(e=>e.document.uri.scheme==='file');
+      const editor=visible.includes(lastEditor)?lastEditor:visible.length===1?visible[0]:null;
+      if(!editor || editor.selections.length!==1)throw Error('Focus a visible workspace file with a single cursor or selection first.');
+      const {document,selection}=editor;
+      if(selection.isEmpty && selected.some(item=>item.target?.selectionOnly && item.target.uri===document.uri.toString())){
+        throw Error('Reselect the code or remove the attached selection before previewing the whole file.');
+      }
+      const canonicalPath=security.assertFile(document.uri);
+      const target={...captureTarget(document,selection.isEmpty?null:selection),canonicalPath};
+      if(!selection.isEmpty){
+        target.selectionOnly=true;
+        target.lines=(selection.start.line+1)+'–'+(selection.end.line+(selection.end.character?1:0));
+      }
+      target.diagnostics=vscode.languages.getDiagnostics(document.uri)
+        .filter(d=>d.severity<=vscode.DiagnosticSeverity.Warning && (selection.isEmpty || selection.contains(d.range)))
+        .slice(0,20).map(d=>({line:d.range.start.line+1,level:d.severity===0?'error':'warning',message:d.message.slice(0,500)}));
+      if(!message.instruction?.trim()){
+        if(!target.diagnostics.length)throw Error('No errors or warnings here. Enter a request to preview with editor context.');
+        message={...message,kind:'agent',requestedTool:'chat',instruction:'Fix the reported editor errors and warnings with minimal changes. Preserve unrelated behavior.'};
+      }
+      items=[...selected.filter(item=>item.uri.toString()!==target.uri),{uri:document.uri,target}];
+    }
+    for (const item of items) {
       const canonicalPath=security.assertFile(item.uri);
       const key=process.platform==='win32'?canonicalPath.toLowerCase():canonicalPath;
       if(canonicalPaths.has(key)) throw new Error('Two selected paths resolve to the same file.');
@@ -112,7 +158,9 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       targets.push({...captureTarget(doc),canonicalPath});
     }
     if(panel!==owner) throw new Error('The chat panel was closed.');
-    draft=makeConversation({kind:message.kind,instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null});
+    const folders=vscode.workspace?.workspaceFolders;
+    const createRoot=message.kind==='agent' && folders?.length===1 && vscode.workspace.isTrusted && folders[0].uri.scheme==='file' ? folders[0].uri.toString() : null;
+    draft=makeConversation({kind:message.kind,createRoot,instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null});
     notice='Review the exact prompt below. It has not been queued or sent.';
   }
   async function send(id, owner, direct = false) {
@@ -126,6 +174,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if(sessions.get().uncertain||item.sessionUrl!==sessions.get().url)throw Error('Chat context changed after preview. Discard and capture a new prompt.');
     const bridge=requireBridge();
     if([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===item.sessionId&&['pending','delivered'].includes(job.status))) throw new Error('Another conversation is still pending.');
+    focusRequest=null;
     bridge.add(item); sessions.titleFrom(item.sessionId,item.instruction); lastQueuedId=item.id; draft=null; selected=[];
     notice='';
     queueNotice=(direct?'Prompt queued.':'Reviewed prompt queued.')+' Keep Chrome running.' +
@@ -220,10 +269,26 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           if(!draft&&Number.isInteger(message.index)&&selected[message.index]?.label===message.label)selected.splice(message.index,1);
           break;
         case 'files': await pickFiles();break;
+        case 'openTerminal':
+        case 'commitStaged':
+          void vscode.commands.executeCommand('geminiEdit.'+message.type).catch(report);
+          break;
+        case 'searchWorkspace': {
+          if(draft)throw Error('Discard the preview before adding files.');
+          const added=await require('./workspace-search').pickSearchResults(vscode,security,selected,MAX_FILES);
+          if(added && panel===owner && message.activeChat===sessions.active){
+            selected.push(...added);
+            notice='Search results attached locally. Your next Send will open a preview.';
+          }
+          break;
+        }
+        case 'restoreCheckpoint': await security.checkpoints.restore();break;
         case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];break;
+        case 'previewEditor':
         case 'prepare': await prepare(message,owner);break;
         case 'sendDirect': {
           await prepare(message,owner);
+          if(selected.some(item=>item.fromSearch))break;
           await send(draft.id,owner,true);
           break;
         }
@@ -261,10 +326,20 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           if(message.type==='clearHistory'){const old=sessions.active; sessions.reset(old);chatContexts.delete(old);selected=[];draft=null;lastQueuedId=null;notice='Local messages cleared. This chat now starts with a fresh Gemini context.';}else notice=removed?'Local message removed. Gemini Web still retains its context. Clear messages to start fresh.':'No conversation history remains.';
           break;
         }
+        case 'acceptProposal':
+        case 'rejectProposal':
+        case 'reviewInline':
         case 'review': {
           const job=requireBridge().jobs.get(message.id);
           if(!job?.agentParentId||job.sessionId!==sessions.active||job.status!=='review')throw new Error('Proposal is no longer available.');
-          await preview(job,false);break;
+          if(message.type==='acceptProposal'){
+            if(job.partialReview)throw Error('Apply the selected changes from the editor.');
+            await acceptProposal(job);
+          }
+          else if(message.type==='rejectProposal')rejectProposal(job);
+          else if(message.type==='reviewInline')await reviewInline(job);
+          else await preview(job,false);
+          break;
         }
         case 'reviewGroup': {
           const bridge=requireBridge(), parent=bridge.jobs.get(message.id);
@@ -285,15 +360,19 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
   }
   function open(){
     requireBridge();
-    if(panel){panel.reveal(vscode.ViewColumn.Beside);render();return;}
+    if(panel){panel.reveal(panel.viewColumn||vscode.ViewColumn.Beside);render();return;}
     const owner=vscode.window.createWebviewPanel('geminiEdit.chat','Gemini Edit Chat',vscode.ViewColumn.Beside,{enableScripts:true,localResourceRoots:[],retainContextWhenHidden:true});
     panel=owner;
     owner.webview.html=html(randomBytes(18).toString('base64'));
     owner.webview.onDidReceiveMessage(message=>void handle(message,owner));
-    owner.onDidDispose(()=>{if(panel===owner){panel=null;draft=null;selected=[];chatContexts.clear();}});
+    owner.onDidDispose(()=>{if(panel===owner){panel=null;focusRequest=null;draft=null;selected=[];chatContexts.clear();}});
     owner.onDidChangeViewState(render);
   }
-  return {sessions,attach,open,render,dispose:()=>panel?.dispose(),onConversation:(job,body)=>prepareResult(job,body,async target=>targetSnapshot(target,await openTarget(target)))};
+  function search(){
+    open();
+    return handle({type:'searchWorkspace',activeChat:sessions.active},panel);
+  }
+  return {sessions,attach,open,render,search,notify,dispose:()=>{editorTracker?.dispose();panel?.dispose();},onConversation:(job,body)=>prepareResult(job,body,async target=>targetSnapshot(target,await openTarget(target)),name=>security.newTarget(job.createRoot,name))};
 }
 
 module.exports={createChatPanel,html};

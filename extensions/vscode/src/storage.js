@@ -8,7 +8,7 @@ const MAX_TURNS=100;
 function archiveTurn(job){
   const {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,status,reply}=job;
   return {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,status,reply,
-    filename:job.filename,archived:true,hadDiff:!!job.childIds?.length||job.hadDiff===true,
+    contextLabels:job.contextLabels,filename:job.filename,archived:true,hadDiff:!!job.childIds?.length||job.hadDiff===true,
     interrupted:job.interrupted===true,prompt:'',targets:[],childIds:[],delivery:null};
 }
 function snapshot(sessions,jobs){
@@ -21,7 +21,7 @@ function snapshot(sessions,jobs){
     const {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt}=job;
     const interrupted=['pending','delivered'].includes(job.status);
     if(interrupted&&job.delivery&&!chat.url&&job.send?.state!=='not-sent')chat.uncertain=true;
-    turns.push({id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,
+    turns.push({contextLabels:job.contextLabels,id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,
       status:interrupted?'cancelled':job.status,reply:job.reply||'',
       interrupted:interrupted||job.interrupted===true,
       hadDiff:!!job.childIds?.length||job.hadDiff===true});
@@ -47,7 +47,8 @@ function restore(data,sessions,bridge){
        !['completed','cancelled','failed','stale'].includes(turn.status)||
        typeof turn.instruction!=='string'||typeof turn.reply!=='string')throw Error('Invalid saved turn.');
     const {id,kind,instruction,sessionId,status,reply,requestedTool,requestedModel,createdAt,interrupted,hadDiff}=turn;
-    jobs.set(id,{id,kind,instruction,sessionId,status,reply,requestedTool,requestedModel,createdAt,interrupted,hadDiff,
+    const contextLabels=Array.isArray(turn.contextLabels)?turn.contextLabels.filter(label=>typeof label==="string"&&label.length<=4200).slice(0,5):[];
+    jobs.set(id,{id,kind,contextLabels,instruction,sessionId,status,reply,requestedTool,requestedModel,createdAt,interrupted,hadDiff,
       archived:true,filename:kind==='chat'?'Chat':'Multi-file agent',prompt:'',targets:[],childIds:[],delivery:null,
       error:interrupted?'Interrupted by restart. Check Gemini before sending again.':hadDiff?'Previous diffs expired. Check your files before requesting new edits.':''});
   }

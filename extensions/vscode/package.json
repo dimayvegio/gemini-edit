@@ -2,7 +2,7 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code to the Gemini website and review edits in VS Code. No API key.",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "publisher": "gemini-edit-local",
   "license": "MIT",
   "engines": {
@@ -108,14 +108,91 @@
       {
         "command": "geminiEdit.attachFile",
         "title": "Gemini Edit: Attach File to Chat"
+      },
+      {
+        "command": "geminiEdit.nextDiff",
+        "title": "Gemini Edit: Next Pending Diff",
+        "icon": "$(arrow-right)"
+      },
+      {
+        "command": "geminiEdit.openSource",
+        "title": "Gemini Edit: Open Source at Edit",
+        "icon": "$(go-to-file)"
+      },
+      {
+        "command": "geminiEdit.inlineReview",
+        "title": "Gemini Edit: Review Changes Inline",
+        "icon": "$(diff)"
+      },
+      {
+        "command": "geminiEdit.chooseChanges",
+        "title": "Gemini Edit: Choose Changes"
+      },
+      {
+        "command": "geminiEdit.applySelected",
+        "title": "Gemini Edit: Apply Selected Changes"
+      },
+      {
+        "command": "geminiEdit.closeInline",
+        "title": "Gemini Edit: Close Inline Review"
+      },
+      {
+        "command": "geminiEdit.restoreCheckpoint",
+        "title": "Gemini Edit: Restore Checkpoint"
+      },
+      {
+        "command": "geminiEdit.searchWorkspace",
+        "title": "Gemini Edit: Search Workspace and Attach Files"
+      },
+      {
+        "command": "geminiEdit.openTerminal",
+        "title": "Gemini Edit: Open Workspace Terminal"
+      },
+      {
+        "command": "geminiEdit.commitStaged",
+        "title": "Gemini Edit: Review and Commit Staged Changes"
+      },
+      {
+        "command": "geminiEdit.editInChat",
+        "title": "Gemini Edit: Edit in Chat"
       }
     ],
     "keybindings": [
       {
-        "command": "geminiEdit.edit",
+        "command": "geminiEdit.editInChat",
         "key": "ctrl+k",
         "mac": "cmd+k",
         "when": "editorTextFocus && !editorReadonly && resourceScheme != gemini-edit"
+      },
+      {
+        "command": "geminiEdit.accept",
+        "key": "ctrl+alt+enter",
+        "mac": "cmd+alt+enter",
+        "when": "editorTextFocus && resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+      },
+      {
+        "command": "geminiEdit.reject",
+        "key": "ctrl+alt+backspace",
+        "mac": "cmd+alt+backspace",
+        "when": "editorTextFocus && resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+      },
+      {
+        "command": "geminiEdit.nextDiff",
+        "key": "ctrl+alt+right",
+        "mac": "cmd+alt+right",
+        "when": "editorTextFocus && resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+      },
+      {
+        "command": "geminiEdit.openSource",
+        "key": "ctrl+alt+o",
+        "mac": "cmd+alt+o",
+        "when": "editorTextFocus && resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+      },
+      {
+        "command": "geminiEdit.inlineReview",
+        "key": "ctrl+alt+i",
+        "mac": "cmd+alt+i",
+        "when": "editorTextFocus && resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
       }
     ],
     "menus": {
@@ -131,7 +208,7 @@
           "when": "resourceScheme == file && !editorHasSelection"
         },
         {
-          "command": "geminiEdit.edit",
+          "command": "geminiEdit.editInChat",
           "group": "gemini@1",
           "when": "!editorReadonly && resourceScheme != gemini-edit"
         },
@@ -150,6 +227,21 @@
         {
           "command": "geminiEdit.reject",
           "group": "navigation@2",
+          "when": "resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+        },
+        {
+          "command": "geminiEdit.inlineReview",
+          "group": "navigation@2.5",
+          "when": "resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+        },
+        {
+          "command": "geminiEdit.nextDiff",
+          "group": "navigation@3",
+          "when": "resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+        },
+        {
+          "command": "geminiEdit.openSource",
+          "group": "navigation@4",
           "when": "resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
         },
         {
@@ -198,6 +290,11 @@
           "default": true,
           "scope": "application",
           "description": "Clear attached snapshots after a reviewed prompt is queued."
+        },
+        "geminiEdit.notifyOnCompletion": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a VS Code notification when a background Gemini chat or agent request finishes."
         }
       }
     }

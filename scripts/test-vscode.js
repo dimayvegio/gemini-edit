@@ -11,6 +11,8 @@ fs.mkdirSync(path.join(workspace, '.vscode'), { recursive: true });
 fs.writeFileSync(path.join(workspace, '.vscode/settings.json'), JSON.stringify({ 'security.workspace.trust.enabled': false, 'workbench.startupEditor': 'none', 'geminiEdit.port': 18373 }));
 const code = process.env.VSCODE_PATH || 'code';
 const env = { ...process.env, GEMINI_EDIT_TEST_DIR: temp };
+// Electron on Windows can drop empty Git config values when spawning the test host.
+env.GEMINI_EDIT_TEST_EMPTY_CONFIG=JSON.stringify(Object.keys(env).filter(key=>/^GIT_CONFIG_VALUE_\d+$/.test(key)&&env[key]===''));
 delete env.ELECTRON_RUN_AS_NODE;
 const child = spawn(code, [
   '--wait', '--new-window', '--disable-extensions', '--skip-welcome', '--skip-release-notes', '--disable-workspace-trust',
@@ -25,7 +27,7 @@ child.on('close', (exitCode) => {
   const report = path.join(temp, 'results.json');
   if (fs.existsSync(report)) {
     const results = JSON.parse(fs.readFileSync(report));
-    console.log(results.ok ? 'PASS VS Code: capture → bridge → diff → accept → undo; reject; stale edits; insertion; browser-only imports and follow-ups using the updated accepted range.' : `FAIL VS Code: ${results.error}`);
+    console.log(results.ok ? 'PASS VS Code: capture → bridge → diff → accept → undo; reject; stale edits; insertion; browser-only follow-ups; inline selection and undo; nested creation; checkpoint restoration; isolated terminal commit.' : `FAIL VS Code: ${results.error}`);
     if (!results.ok) process.exitCode = 1;
   } else { console.error('VS Code did not report test results. Check that the code CLI is available.'); process.exitCode = 1; }
   if (exitCode) process.exitCode = exitCode;

@@ -133,8 +133,14 @@ test('plan and failed or blocked research states veto stale ready flags and neve
   assert.equal(job.status,'completed');assert.equal(job.reply,'Final report');assert.equal(submits(s).length,1);
 });
 
-test('inactive Gemini model selection failure activates only the original tab then sends once',async t=>{
+test('quiet mode never activates an inactive tab or sends with an unverified model',async t=>{
  const s=await setup(t),job=s.bridge.add(chat());s.tabs[0].active=false;s.flags.requiresActive=true;
+ await s.step();await s.step();
+ assert.equal(job.progress.phase,'blocked');
+ assert.equal(s.calls.some(c=>c[0]==='navigate'||c[0]==='submit'),false);
+});
+test('inactive Gemini model selection failure activates only the original tab then sends once',async t=>{
+ const s=await setup(t),job=s.bridge.add(chat());s.stored.quietMode=false;s.tabs[0].active=false;s.flags.requiresActive=true;
  await s.step();assert.equal(job.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').length,2);
  assert.deepEqual(s.calls.filter(c=>c[0]==='navigate'),[['navigate',7,{active:true}]]);assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);
 });
@@ -143,7 +149,7 @@ test('successful background model selection does not switch tabs',async t=>{
  await s.step();assert.equal(job.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='navigate').length,0);
 });
 test('unavailable model remains blocked after one activation, never downgrades or sends',async t=>{
- const s=await setup(t),job=s.bridge.add(chat());s.tabs[0].active=false;s.flags.modelReady=false;
+ const s=await setup(t),job=s.bridge.add(chat());s.stored.quietMode=false;s.tabs[0].active=false;s.flags.modelReady=false;
  await s.step();await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').length,2);assert.equal(s.calls.filter(c=>c[0]==='navigate').length,1);assert.equal(s.calls.filter(c=>c[0]==='submit').length,0);
 });
 
@@ -716,7 +722,7 @@ test('pinned /app route opens an inactive Gemini tab in the background and verif
 test('hidden background tab in an unfocused window is briefly woken to flush reply and previous tab is restored',async t=>{
   const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
   const url=accountOne+'/conv1';
-  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:7,geminiAccountRoute:'/u/1',modelPreference:'current',managedGeminiTabId:8};
+  const stored={quietMode:true,connection:{protocol:2,port:bridge.port,token},geminiTabId:7,geminiAccountRoute:'/u/1',modelPreference:'current',managedGeminiTabId:8};
   const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true},{id:8,windowId:1,url,status:'complete',active:false}];
   const calls=[];let clock=1000,flushed=false;
   const browser={
@@ -753,6 +759,14 @@ test('hidden background tab in an unfocused window is briefly woken to flush rep
   const job=bridge.add(managed(sessionA,url));
   await step();
   assert.equal(job.status,'delivered');
+  tabs[1].frozen=true;
+  await step();
+  assert.match(job.progress.text,/suspended/);
+  tabs[1].frozen=false;
+  for(let i=0;i<5;i++)await step();
+  assert.equal(job.status,'delivered');
+  assert.equal(calls.some(([name])=>name==='update'),false);
+  stored.quietMode=false;
   for(let i=0;i<5;i++)await step();
   assert.equal(job.status,'completed');
   assert.equal(job.reply,'Flushed reply');
@@ -802,9 +816,10 @@ test('hidden background tab in a focused browser window never steals active tab 
   assert.match(job.progress.text,/background tab hidden/i);
 });
 
-test('managedTarget opens one dedicated unfocused popup window and reuses it across turns',async t=>{
+for(const mode of ['mini','tab','normal'])test('managedTarget opens and reuses a single '+mode+' target without focusing it',async t=>{
   const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
   const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',modelPreference:'current'};
+  if(mode!=='mini')stored.quietMode=mode==='tab'?'tab':false;
   const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true}];
   const winCalls=[];let clock=1000,nextTabId=8,nextWinId=2;
   const browser={
@@ -816,7 +831,12 @@ test('managedTarget opens one dedicated unfocused popup window and reuses it acr
     tabs:{
       query:async q=>tabs.filter(tab=>(q?.windowId===undefined||tab.windowId===q.windowId)&&(q?.active===undefined||tab.active===q.active)),
       update:async(id,opt)=>{const tab=tabs.find(item=>item.id===id);Object.assign(tab,opt);return tab;},
-      create:async()=>{throw Error('should use windows.create');},
+      create:async opt=>{
+        assert.equal(mode,'tab');
+        winCalls.push(opt);
+        const tab={id:nextTabId++,windowId:1,url:opt.url,status:'complete',active:opt.active};
+        tabs.push(tab);return tab;
+      },
       reload:async()=>{}
     }
   };
@@ -840,7 +860,8 @@ test('managedTarget opens one dedicated unfocused popup window and reuses it acr
   await step();await step();await step();await step();
   assert.equal(first.status,'completed');
   assert.equal(winCalls.length,1);
-  assert.deepEqual(winCalls[0],{url:accountOne,type:'popup',focused:false,width:1024,height:520});
+  assert.deepEqual(winCalls[0],mode==='tab'?{url:accountOne,active:false}:
+    {url:accountOne,type:'popup',focused:false,width:mode==='mini'?256:1024,height:mode==='mini'?1:520});
   const second=bridge.add(managed(sessionB));
   await step();await step();await step();await step();
   assert.equal(second.status,'completed');

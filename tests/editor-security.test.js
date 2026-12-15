@@ -22,7 +22,7 @@ function setup(t){
   function create(name,text){const full=path.join(root,name);fs.writeFileSync(full,text);return document(fileUri(full),text);}
   const bridge={jobs:new Map(),add(job){this.jobs.set(job.id,job);return job;},changed(job){events.push(job.status);}};
   const vscode={
-    Uri:{parse:uri,from:({scheme,path:p,query})=>uri(`${scheme}:${p}?${query}`),joinPath:(u,p)=>fileUri(path.join(u.fsPath,p))},
+    Uri:{parse:uri,from:({scheme,path:p,query})=>uri(`${scheme}:${p}?${query}`),joinPath:(u,...parts)=>fileUri(path.join(u.fsPath,...parts))},
     Range:class{constructor(start,end){this.start=start;this.end=end;}},
     WorkspaceEdit:class{constructor(){this.edits=[];}replace(uri,range,text){this.edits.push({uri,range,text});}},
     workspace:{isTrusted:true,workspaceFolders:[folder],getWorkspaceFolder(target){if(target.scheme!=='file')return undefined;const rel=path.relative(root,target.fsPath);return rel&&!rel.startsWith('..')&&!path.isAbsolute(rel)?folder:undefined;},asRelativePath:target=>path.relative(root,target.fsPath),
@@ -203,4 +203,85 @@ test('chat Markdown export saves only visible turns in a new local workspace fil
   s.vscode.window.showSaveDialog=async()=>{disposed();return fileUri(late);};
   await run({close:true});
   assert.equal(fs.existsSync(late),false);
+});
+
+test('cancelling a new review invalidates the previous batch',async t=>{
+  const s=setup(t),job=s.capture(s.create('a.sv','old'));
+  job.status='review';job.proposal={text:'new'};s.bridge.add(job);
+  await s.security.reviewBatch([job]);
+  await s.security.reviewBatch();
+  s.settings.confirm='Apply reviewed files';
+  await assert.rejects(s.security.applyBatch(),/Review Multiple/);
+  assert.equal(s.settings.applyCalls,0);
+});
+
+test('agent new files stay virtual until approved and cannot overwrite a late file',async t=>{
+  const {makeConversation,prepareResult}=require('../extensions/vscode/src/conversation');
+  const s=setup(t),root=fileUri(s.root).toString();
+  const resolve=name=>s.security.newTarget(root,name);
+  const job=makeConversation({kind:'agent',instruction:'Create new.js',createRoot:root});
+  const make=names=>prepareResult(job,{format:'json',text:JSON.stringify({summary:'create',edits:names.map(create=>({create,content:'hello'}))})},()=>{},resolve);
+  for(const name of ['../other.js','/absolute','CON.txt','file:ads','.env','.git/config','a/../b'])assert.throws(()=>resolve(name));
+  assert.ok(resolve('missing/path/file.js').newFile);
+  assert.equal(fs.existsSync(path.join(s.root,'missing')),false);
+  await assert.rejects(make(['lib','lib/index.js']),/directory/);
+  await assert.rejects(make(['new.js','NEW.js']),/Duplicate/);
+  const {children:[child]}=await make(['new.js']);
+  assert.equal(child.fullText,'');
+  assert.equal(child.proposal.text,'hello');
+  assert.equal(fs.existsSync(child.canonicalPath),false);
+  s.bridge.add(child);
+  await s.security.reviewBatch([child]);
+  fs.writeFileSync(child.canonicalPath,'mine');
+  s.settings.confirm='Apply reviewed files';
+  await assert.rejects(s.security.applyBatch(),/already exists/);
+  assert.equal(s.settings.applyCalls,0);
+  assert.equal(fs.readFileSync(child.canonicalPath,'utf8'),'mine');
+});
+
+test('workspace search ranks name and text, respects unsaved edits, skips secrets and cancellation',async t=>{
+  const {searchWorkspace,pickSearchResults}=require('../extensions/vscode/src/workspace-search');
+  const s=setup(t);
+  const a=s.create('needle.js','line one\nNeedle()'),b=s.create('tool.js','old text');
+  s.create('needle.bin','\0needle');
+  s.create('credentials.json','needle');
+  s.create('needle-private.js','AIza'+'x'.repeat(35));
+  s.create('needle-large.js','x'.repeat(65537));
+  s.create('needle-name.txt','name only');
+  b.text='unsaved NEEDLE';
+  s.vscode.workspace.textDocuments=[b];
+  const results=await searchWorkspace(s.vscode,s.security,'needle',{},()=>{});
+  assert.deepEqual(results.map(r=>r.label),['needle.js','needle-name.txt','tool.js']);
+  assert.match(results[0].detail,/L2/);
+  assert.match(results[2].detail,/unsaved/);
+  assert.deepEqual(await searchWorkspace(s.vscode,s.security,'needle',{isCancellationRequested:true},()=>{}),[]);
+  s.vscode.ProgressLocation={Notification:1};
+  s.vscode.window.showInputBox=async()=> 'needle';
+  s.vscode.window.withProgress=async(_,fn)=>fn({report(){}},{});
+  s.vscode.window.showQuickPick=async choices=>choices.slice(0,1);
+  const picked=await pickSearchResults(s.vscode,s.security,[{uri:a.uri}],5);
+  assert.equal(picked[0].label,'needle-name.txt');
+  assert.equal(picked[0].fromSearch,true);
+  assert.equal(s.bridge.jobs.size,0);
+});
+
+test('checkpoint groups individual accepts and refuses to overwrite later editor changes',async t=>{
+  const s=setup(t),a=s.create('part1.js','a'),b=s.create('part2.js','b');
+  const jobs=[a,b].map(doc=>s.capture(doc,{agentParentId:'turn',canonicalPath:doc.uri.fsPath}));
+  for(const [i,doc] of [a,b].entries()){
+    const job=jobs[i];
+    s.bridge.add(job);job.status='applied';doc.text+='!';
+    s.security.checkpoints.record([{job,replacement:doc.text}]);
+  }
+  s.vscode.window.showQuickPick=async choices=>{assert.equal(choices.length,1);return choices[0];};
+  s.settings.confirm='Restore checkpoint';
+  b.text='manual change';
+  await assert.rejects(s.security.checkpoints.restore(),/changed since/);
+  assert.equal(a.text,'a!');assert.equal(s.settings.applyCalls,0);
+  b.text='b!';
+  await s.security.checkpoints.restore();
+  assert.equal(a.text,'a');assert.equal(b.text,'b');
+  assert.equal(s.settings.applyCalls,1);
+  assert.ok(jobs.every(j=>j.restored));
+  await assert.rejects(s.security.checkpoints.restore(),/No checkpoints/);
 });

@@ -19,7 +19,7 @@ test('encrypted workspace restart restores routes, active chat and answers witho
   const first=sessions.active;
   sessions.rename(first,'Private chat');
   const completed=makeConversation({kind:'chat',instruction:'Explain this',sessionId:first});
-  Object.assign(completed,{status:'completed',reply:'private answer',conversationUrl:'https://gemini.google.com/u/2/app/abc',childIds:['draft']});
+  Object.assign(completed,{contextLabels:['test.sva · L6–9'],status:'completed',reply:'private answer',conversationUrl:'https://gemini.google.com/u/2/app/abc',childIds:['draft']});
   const second=sessions.create();
   const pending=makeConversation({kind:'chat',instruction:'Please wait',sessionId:second.id});
   Object.assign(pending,{status:'delivered',delivery:{tabId:42},send:{state:'sent'},prompt:'HIDDEN PROMPT',targets:[{fullText:'PRIVATE FILE'}]});
@@ -37,6 +37,7 @@ test('encrypted workspace restart restores routes, active chat and answers witho
   assert.equal(loaded.get(first).title,'Private chat');
   assert.equal(bridge.sessionRoutes.get(first),completed.conversationUrl);
   assert.equal(bridge.jobs.get(completed.id).reply,'private answer');
+  assert.deepEqual(bridge.jobs.get(completed.id).contextLabels,['test.sva · L6–9']);
   assert.equal(bridge.jobs.get(pending.id).status,'cancelled');
   assert.equal(bridge.jobs.get(pending.id).delivery,null);
   assert.ok([...bridge.jobs.values()].every(job=>!job.sendRequested&&!job.prompt&&!job.proposal));

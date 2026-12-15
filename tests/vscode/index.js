@@ -51,6 +51,11 @@ async function run() {
     assert.equal(api.getStatus().jobs.find((job) => job.id === id).sendRequested, true, 'Submitting a VS Code prompt must request Gemini Send.');
     assert.match(api.getStatus().jobs.find((job) => job.id === id).prompt, /READ-ONLY attachment/);
     await stage(id, '"new"');
+    await vscode.commands.executeCommand('geminiEdit.openSource');
+    assert.equal(vscode.window.activeTextEditor.document.uri.toString(), document.uri.toString());
+    assert.equal(document.getText(vscode.window.activeTextEditor.selection), '"old"');
+    await vscode.commands.executeCommand('geminiEdit.nextDiff');
+    assert.equal(new URLSearchParams(vscode.window.activeTextEditor.document.uri.query).get('id'), id);
     assert.equal(document.getText(), original, 'A proposal must not edit the file.');
     assert.equal(vscode.window.activeTextEditor.document.uri.scheme, 'gemini-edit');
     await vscode.commands.executeCommand('geminiEdit.accept');
@@ -144,13 +149,96 @@ async function run() {
     assert.equal(document.getText(), prefix + '// direct Gemini prompt\n');
     await vscode.commands.executeCommand('geminiEdit.clearContext');
     assert.equal(api.getStatus().attachments, 0);
+    editor=await vscode.window.showTextDocument(document);
+    const beforeInline=document.getText();
+    const sample='const a = 1;\n// stable\nconst b = 2;\n';
+    assert.ok(await editor.edit(edit=>edit.insert(document.positionAt(beforeInline.length),sample)));
+    editor.selection=new vscode.Selection(document.positionAt(beforeInline.length),document.positionAt(document.getText().length));
+    const inlineId=await captureAndSend('Update both constants');
+    await stage(inlineId,sample.replace('1','3').replace('2','4'));
+    await vscode.commands.executeCommand('geminiEdit.inlineReview');
+    assert.equal(vscode.window.activeTextEditor.document.uri.toString(),document.uri.toString());
+    const lenses=await vscode.commands.executeCommand('vscode.executeCodeLensProvider',document.uri,50);
+    const toggles=lenses.filter(l=>l.command?.command==='geminiEdit.toggleChange');
+    assert.equal(toggles.length,2);
+    await vscode.commands.executeCommand(toggles[1].command.command,...toggles[1].command.arguments);
+    assert.equal(document.getText(),beforeInline+sample);
+    await vscode.commands.executeCommand('geminiEdit.applySelected');
+    assert.equal(document.getText(),beforeInline+sample.replace('1','3'));
+    await vscode.commands.executeCommand('undo');
+    assert.equal(document.getText(),beforeInline+sample);
     await document.save();
     editor=await vscode.window.showTextDocument(document);
     editor.selection=new vscode.Selection(0,0,0,5);
-    await vscode.commands.executeCommand('geminiEdit.attachToChat');
+    await vscode.commands.executeCommand('geminiEdit.editInChat');
     for(let i=0;i<40&&!vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat'));i++)await new Promise(resolve=>setTimeout(resolve,25));
     assert.ok(vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat')));
+    assert.ok(vscode.window.visibleTextEditors.some(e=>e.document===document),'Quick edit keeps the source visible.');
     await vscode.commands.executeCommand('geminiEdit.attachFile',document.uri);
+    const {createEditorSecurity}=require('../../extensions/vscode/src/editor-security');
+    const security=createEditorSecurity({vscode});
+    const root=vscode.workspace.workspaceFolders[0].uri.toString();
+    const created=security.newTarget(root,'generated.js');
+    const edit=new vscode.WorkspaceEdit();
+    const text='// Tiếng Việt\nexport const answer = 42;\n';
+    security.addCreation(edit,{...created,proposal:{text}});
+    assert.equal(fs.existsSync(created.canonicalPath),false);
+    assert.ok(await vscode.workspace.applyEdit(edit));
+    assert.equal(fs.readFileSync(created.canonicalPath,'utf8'),text);
+    assert.throws(()=>security.checkNew(created),/already exists/);
+    const {makeConversation,prepareResult}=require('../../extensions/vscode/src/conversation');
+    const initial=document.getText();
+    const target={uri:document.uri.toString(),canonicalPath:security.assertFile(document.uri),
+      filename:'example.js',language:'javascript',fullText:initial,selectedText:initial,
+      version:document.version,start:0,end:initial.length,eol:'\n'};
+    const group=makeConversation({kind:'agent',instruction:'Update and create files',targets:[target],createRoot:root});
+    const snapshot=doc=>({uri:doc.uri.toString(),version:doc.version,text:doc.getText()});
+    const {children}=await prepareResult(group,{format:'json',text:JSON.stringify({summary:'mixed',edits:[
+      {id:'F1',content:'export const updated = true;'}, {create:'new-folder/lib/second.js',content:text}
+    ]})},()=>snapshot(document),name=>security.newTarget(root,name));
+    const bridge={jobs:new Map(children.map(job=>[job.id,job])),changed(){}};
+    const batch=createEditorSecurity({vscode:{workspace:vscode.workspace,Uri:vscode.Uri,Range:vscode.Range,
+      WorkspaceEdit:vscode.WorkspaceEdit,window:{showInformationMessage(){},showQuickPick:async items=>items[0],showWarningMessage:async(msg,opts,button)=>button}},
+      requireBridge:()=>bridge,preview:async()=>{},documentSnapshot:snapshot});
+    await batch.reviewBatch(children);
+    await batch.applyBatch();
+    assert.equal(document.getText(),'export const updated = true;');
+    assert.equal(fs.readFileSync(children[1].canonicalPath,'utf8'),text);
+    assert.ok(children.every(job=>job.status==='applied'));
+    await document.save();
+    fs.writeFileSync(children[1].canonicalPath,'external changes');
+    await assert.rejects(batch.checkpoints.restore(),/changed since/);
+    assert.equal(document.getText(),'export const updated = true;');
+    fs.writeFileSync(children[1].canonicalPath,text);
+    await batch.checkpoints.restore();
+    assert.equal(document.getText(),initial);
+    assert.equal(fs.existsSync(children[1].canonicalPath),false);
+    await document.save();
+    // Only the isolated workspace created by scripts/test-vscode.js is used.
+    const cwd=path.join(temp,'workspace');
+    for(const key of JSON.parse(process.env.GEMINI_EDIT_TEST_EMPTY_CONFIG||'[]')){
+      if(/^GIT_CONFIG_VALUE_\d+$/.test(key))process.env[key]??='';
+    }
+    assert.equal(path.relative(cwd,vscode.workspace.workspaceFolders[0].uri.fsPath),'');
+    const git=(...args)=>require('node:child_process').execFileSync('git',args,{cwd,windowsHide:true,encoding:'utf8'});
+    git('init','-q');
+    git('config','user.name','Gemini Test');
+    git('config','user.email','test@example.invalid');
+    git('config','commit.gpgSign','false');
+    git('config','core.hooksPath',path.join(cwd,'no-hooks'));
+    git('add','--','generated.js');
+    const views=new Map(), subscriptions=[];
+    const terminal=require('../../extensions/vscode/src/terminal').createTerminalActions({
+      workspace:vscode.workspace,Uri:vscode.Uri,EventEmitter:vscode.EventEmitter,
+      window:{createTerminal:options=>vscode.window.createTerminal(options),
+        showTextDocument:async()=>assert.match([...views.values()][0],/generated.js/),
+        showInformationMessage:async()=> 'Enter commit message',
+        showInputBox:async()=> 'Isolated test commit',showWarningMessage:async()=> 'Commit staged'}
+    },{subscriptions},views,{fire(){}});
+    await terminal.commit();
+    assert.equal(git('log','-1','--format=%s').trim(),'Isolated test commit');
+    assert.equal(git('ls-tree','--name-only','HEAD').trim(),'generated.js');
+    for(const disposable of subscriptions)disposable.dispose();
     report({ ok: true });
   } catch (error) { report({ ok: false, error: error.stack || error.message }); throw error; }
   finally { await vscode.env.clipboard.writeText(previousClipboard); }

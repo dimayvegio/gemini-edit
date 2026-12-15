@@ -5,16 +5,42 @@ const { boundedText, assertFresh, replacementDocument } = require('./model');
 const { assertWorkspacePath, assertSafeText, assertDistinctJobs } = require('./security');
 
 function createEditorSecurity({vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview}) {
+  const checkpoints=require('./checkpoints').createCheckpoints(vscode,assertFile,requireBridge);
   let draft = null;
   let batch = null;
   let reviewSequence = 0;
-  function assertFile(uri, create = false) {
+  function assertFile(uri, create = false, nested = false) {
     if (!vscode.workspace.isTrusted || uri.scheme !== 'file') throw new Error('Use a trusted, local workspace and a saved file. Remote and unsaved files are not supported.');
     const folder = vscode.workspace.getWorkspaceFolder(uri);
     if (!folder || folder.uri.scheme !== 'file') throw new Error('Select a file inside the current workspace.');
-    return assertWorkspacePath(folder.uri.fsPath, uri.fsPath, {create});
+    return assertWorkspacePath(folder.uri.fsPath, uri.fsPath, {create,nested});
   }
   function isAllowed(uri) { try { assertFile(uri); return true; } catch { return false; } }
+  function newTarget(root, filename) {
+    const folders = vscode.workspace.workspaceFolders;
+    if (!root || folders?.length !== 1 || folders[0].uri.toString() !== root ||
+        typeof filename !== 'string' || filename.length > 240 ||
+        filename.split('/').some(part => !part || /[<>:"\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|[. ]$|^ |^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) {
+      throw Error('Invalid new file path or workspace changed.');
+    }
+    const uri = vscode.Uri.joinPath(folders[0].uri, ...filename.split('/'));
+    const canonicalPath = assertFile(uri, true, true);
+    if (fs.lstatSync(canonicalPath,{throwIfNoEntry:false}) ||
+        vscode.workspace.textDocuments?.some(doc=>doc.uri.toString()===uri.toString())) {
+      throw Error('New file already exists or is open: '+filename);
+    }
+    return {createRoot:root, newFile:true, uri:uri.toString(), canonicalPath, filename,
+      language:'text', fullText:'', selectedText:'', start:0, end:0, version:0, eol:'\n'};
+  }
+  function checkNew(job) {
+    const target = newTarget(job.createRoot,job.filename);
+    if (target.uri!==job.uri || target.canonicalPath!==job.canonicalPath) throw Error('New file path changed.');
+    return target.canonicalPath;
+  }
+  function addCreation(edit,job) {
+    checkNew(job);
+    edit.createFile(vscode.Uri.parse(job.uri), {overwrite:false,ignoreIfExists:false,contents:Buffer.from(job.proposal.text)});
+  }
   function assertNoDraft() { if (draft) throw new Error('Send or discard the existing prompt preview before capturing another request.'); }
   function attach(document, selection) {
     const canonicalPath=assertFile(document.uri);
@@ -116,10 +142,12 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
   }
   function checkBatch(bridge,jobs) {
     assertDistinctJobs(jobs);
+    if(jobs.some(job=>job.inlineReview))throw Error('Finish or close inline review before applying a batch.');
     if(requireBridge()!==bridge || jobs.some(job=>bridge.jobs.get(job.id)!==job))throw new Error('A proposal is no longer available.');
   }
   async function reviewBatch(preselected = null) {
     const sequence=++reviewSequence;
+    batch=null;
     const bridge=requireBridge();
     const pending=[...bridge.jobs.values()].filter(job=>job.status==='review');
     if(!pending.length) throw new Error('No pending proposals to review.');
@@ -135,7 +163,6 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     }
     // Opening a diff can yield to another review, rejection or history clear.
     checkCurrent();
-    batch=null;
     for(const job of jobs) { await preview(job,false); checkCurrent(); }
     batch={jobs,bridge};
     void vscode.window.showInformationMessage('Gemini Edit: Inspect every diff, then run Apply Reviewed Batch. No file has changed.');
@@ -146,24 +173,25 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     const {jobs,bridge}=captured;
     if(expectedParentId && jobs.some(job=>job.agentParentId!==expectedParentId))throw new Error('Review this agent group before applying it.');
     checkBatch(bridge,jobs);
-    const confirm=await vscode.window.showWarningMessage(`Apply ${jobs.length} reviewed file edit(s)?`,{modal:true,detail:jobs.map(j=>j.filename).join('\n')},'Apply reviewed files');
+    const confirm=await vscode.window.showWarningMessage(`Apply ${jobs.length} reviewed file edit(s)?`,{modal:true,detail:jobs.map(j=>(j.newFile?'Create on disk: ':'Edit: ')+j.filename).join('\n')},'Apply reviewed files');
     if(confirm!=='Apply reviewed files') return;
     if(batch!==captured) throw new Error('Batch selection changed. Review again.');
     checkBatch(bridge,jobs);
     const records=[];const paths=new Set();
     for(const job of jobs) {
       const uri=vscode.Uri.parse(job.uri);
-      const canonical=assertFile(uri); const key=process.platform==='win32'?canonical.toLowerCase():canonical;
+      const canonical=job.newFile?checkNew(job):assertFile(uri); const key=process.platform==='win32'?canonical.toLowerCase():canonical;
       if(job.canonicalPath && job.canonicalPath!==canonical)throw new Error('An agent file path changed. Review again.');
       if(paths.has(key)) throw new Error('Two proposals resolve to the same file.'); paths.add(key);
-      const document=await vscode.workspace.openTextDocument(uri);
+      const document=job.newFile?null:await vscode.workspace.openTextDocument(uri);
       records.push({job,document,canonical});
     }
-    // No awaits between final freshness checks and dispatch of the text-only edit.
+    // No awaits between final freshness checks and dispatch.
     checkBatch(bridge,jobs);
     const edit=new vscode.WorkspaceEdit();
     for(const record of records) {
       const {job,document,canonical}=record;
+      if(job.newFile){addCreation(edit,job);continue;}
       if(document.isClosed || assertFile(document.uri)!==canonical) throw new Error('A target path changed. Review again.');
       assertFresh(job,documentSnapshot(document));
       record.replacement=replacementDocument(job,job.proposal.text);
@@ -175,8 +203,9 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     for(const {job} of records) {job.status='applying';bridge.changed(job);}
     try {
       if(!await vscode.workspace.applyEdit(edit,{isRefactoring:true})) throw new Error('VS Code rejected the batch edit.');
+      checkpoints.record(records);
       for(const {job,document,replacement} of records) {
-        job.continuation=document.getText()===replacement?{uri:job.uri,fullText:replacement,version:document.version,start:job.start,end:job.start+replacement.length-(job.fullText.length-(job.end-job.start))}:null;
+        job.continuation=document && document.getText()===replacement?{uri:job.uri,fullText:replacement,version:document.version,start:job.start,end:job.start+replacement.length-(job.fullText.length-(job.end-job.start))}:null;
         job.status='applied';bridge.changed(job);
       }
       void vscode.window.showInformationMessage(`Gemini Edit: Applied ${records.length} reviewed edits. Review before saving or running code.`);
@@ -186,6 +215,7 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     }
   }
   function forgetJobs(ids) {
+    checkpoints.forget(ids);
     if(batch?.jobs.some(job=>ids.has(job.id)))batch=null;
     for(const key of snapshots.keys()) {
       const uri=vscode.Uri.parse(key);
@@ -206,6 +236,6 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     await fs.promises.writeFile(canonical,'',{flag:'wx'});
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
   }
-  return {assertFile,isAllowed,assertNoDraft,attach,pickContext,stageDraft,sendActiveDraft,discardActiveDraft,reviewPendingPrompt,reviewBatch,applyBatch,forgetJobs,createFile};
+  return {checkpoints,assertFile,newTarget,checkNew,addCreation,isAllowed,assertNoDraft,attach,pickContext,stageDraft,sendActiveDraft,discardActiveDraft,reviewPendingPrompt,reviewBatch,applyBatch,forgetJobs,createFile};
 }
 module.exports={createEditorSecurity};

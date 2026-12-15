@@ -12,6 +12,23 @@
   try {
     check('webview handshake',last()?.type==='ready');
     state('a');
+    for(const id of ['searchWorkspace','restoreCheckpoint','openTerminal','commitStaged']){
+      $(id).click();
+      check(id+' stays scoped to this chat',last().type===id&&last().activeChat==='a');
+    }
+    check('history and tool picker collapse by default',$('layout').classList.contains('sidebar-hidden')&&$('tools').hidden);
+    $('more').click();
+    check('tools menu sits inside the viewport',!$('tools').hidden&&$('tools').getBoundingClientRect().top>=0&&$('tools').getBoundingClientRect().bottom<=innerHeight);
+    $('more').click();
+    state('a',{focusRequest:'quick',files:['test.sva · L6–9']});
+    check('quick edit focuses Agent with a removable line reference',document.activeElement===$('message')&&$('mode').value==='agent'&&$('fileList').textContent.includes('test.sva · L6–9'));
+    const testTurn={id:'agent-test',kind:'agent',status:'completed',instruction:'Fix this',contextLabels:['test.sva · L6–9'],files:[{id:'change1',filename:'test.sva',status:'review',plus:1,minus:1,rows:[{sign:'-',line:'before'},{sign:'+',line:'after'}]}]};
+    state('a',{jobs:[testTurn]});
+    check('sent line reference stays with message',document.querySelector('.user-bubble .sent-context')?.textContent==='test.sva · L6–9');
+    check('compact preview shows inserted and removed lines',document.querySelector('.added')?.textContent==='+ after'&&document.querySelector('.removed')?.textContent==='- before');
+    document.querySelector('.accept').click();
+    check('accept is bound to this exact proposal',last().type==='acceptProposal'&&last().id==='change1');
+    state('a');
     const mode=$('mode'),model=$('modelPreference');
     const request='Find a reference';
     $('message').value=request;

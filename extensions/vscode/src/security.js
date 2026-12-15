@@ -12,13 +12,24 @@ function inside(root, target) {
   const rel = path.relative(root, target);
   return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel);
 }
-function assertWorkspacePath(root, candidate, { create = false } = {}) {
+function assertWorkspacePath(root, candidate, { create = false, nested = false } = {}) {
   const lexicalRoot = path.resolve(root);
   const lexicalFile = path.resolve(candidate);
   if (!inside(lexicalRoot, lexicalFile) || isSensitivePath(path.relative(lexicalRoot, lexicalFile))) throw new Error('File is outside the workspace or has a sensitive path.');
   const canonicalRoot = fs.realpathSync(lexicalRoot);
   let canonicalFile;
-  if (create) {
+  if (create && nested) {
+    const parts=path.relative(lexicalRoot,lexicalFile).split(path.sep);
+    let parent=canonicalRoot;
+    for(const dir of parts.slice(0,-1)){
+      parent=path.join(parent,dir);
+      const stat=fs.lstatSync(parent,{throwIfNoEntry:false});
+      if(stat && (!stat.isDirectory() || stat.isSymbolicLink() || fs.realpathSync(parent)!==parent)){
+        throw Error('New files require regular workspace directories. Check the folder name and casing.');
+      }
+    }
+    canonicalFile=path.join(parent,parts.at(-1));
+  } else if (create) {
     // Require an existing directory and exclusive creation by the caller.
     const parent = fs.realpathSync(path.dirname(lexicalFile));
     canonicalFile = path.join(parent, path.basename(lexicalFile));

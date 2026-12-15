@@ -52,10 +52,12 @@
       lastLogKey = key;
       if (typeof console !== 'undefined' && console.info) console.info('[Gemini Edit]', event, detail || '');
     }
-    async function openManagedTab(url) {
+    async function openManagedTab(url, mode) {
+      if(mode==='tab')return browser.tabs.create({url,active:false});
       if (browser.windows?.create) {
         try {
-          const win = await browser.windows.create({ url, type: 'popup', focused: false, width: 1024, height: 520 });
+          const win = await browser.windows.create({url,type:'popup',focused:false,
+            ...(mode==='mini'?{width:256,height:1}:{width:1024,height:520})});
           const created = win?.tabs?.[0];
           if (created && Number.isInteger(created.id)) {
             logEvent('opened-dedicated-window', { windowId: win.id, tabId: created.id });
@@ -86,16 +88,17 @@
     }
     const serialize = fn => { const result = tail.then(fn, fn); tail = result.catch(() => {}); return result; };
     async function config() {
-      const stored = await browser.storage.local.get(['connection','geminiTabId','modelPreference','geminiAccountRoute','geminiAccountEmail']);
+      const stored = await browser.storage.local.get(['connection','quietMode','geminiTabId','modelPreference','geminiAccountRoute','geminiAccountEmail']);
       const c = stored.connection;
       if (c?.protocol !== 2 || !Number.isInteger(c.port) || c.port < 1024 || c.port > 65535 || !/^[A-Za-z0-9_-]{43}$/.test(c.token || '')) return null;
       const account = stored.geminiAccountRoute ?? null;
       if (account !== null && (typeof account !== 'string' || !/^(?:\/u\/\d+|\/app)$/.test(account))) throw failure('Choose a valid Gemini account in Chrome settings.');
       const accountEmail = account !== null && typeof stored.geminiAccountEmail==='string' ? stored.geminiAccountEmail.trim().toLowerCase() : '';
-      return {connection:c, account, accountEmail, tabId:Number.isInteger(stored.geminiTabId)?stored.geminiTabId:null, model:stored.modelPreference==='current'?'current':'neon-high'};
+      const mode=stored.quietMode===false?'normal':stored.quietMode==='tab'?'tab':'mini';
+      return {connection:c, mode, quiet:mode!=='normal', account, accountEmail, tabId:Number.isInteger(stored.geminiTabId)?stored.geminiTabId:null, model:stored.modelPreference==='current'?'current':'neon-high'};
     }
     const key = c => c.connection.port + ':' + c.connection.token;
-    const signature = c => `${key(c)}:${c.tabId}:${c.model}:${c.account}:${c.accountEmail}`;
+    const signature = c => `${key(c)}:${c.tabId}:${c.model}:${c.account}:${c.accountEmail}:${c.mode}`;
     async function guard(c) {
       const current = await config();
       if (!current || signature(current)!==signature(c)) throw failure('Connection or Gemini settings changed. Check the original request before retrying.','CONFIG_CHANGED');
@@ -309,7 +312,7 @@
       if(!tab){
         if(job.status==='delivered')throw failure('Original delivery tab is unavailable. Cancel this request before starting another.');
         if(navigating)throw failure('The managed tab closed while opening. Retry the unsent request to reopen it.');
-        await guard(c);tab=await openManagedTab(wanted);
+        await guard(c);tab=await openManagedTab(wanted,c.mode);
         await managedStorage.set({managedGeminiTabId:tab.id, managedNavigation:navigation});
         throw failure('Opening the managed Gemini tab…','PAGE_LOADING');
       }
@@ -317,7 +320,10 @@
       if(tab.status==='loading'||tab.pendingUrl)throw failure('Waiting for the managed Gemini tab to load.','PAGE_LOADING');
       if(!protocol.isGeminiUrl(tab.url))throw failure('The managed Gemini tab needs sign-in or was navigated away. Open that tab and return to Gemini.','PAGE_NOT_READY');
       if(tab.discarded){logEvent('tab-sleeping',{tabId:tab.id,discarded:true});await guard(c);await browser.tabs.reload(tab.id);throw failure('Gemini tab is sleeping (discarded). Restoring…','PAGE_LOADING');}
-      if(tab.frozen===true)logEvent('tab-frozen',{tabId:tab.id,frozen:true});
+      if(tab.frozen===true){
+        logEvent('tab-frozen',{tabId:tab.id,frozen:true});
+        if(c.quiet)throw failure('Gemini is suspended. Restore its window to resume the same request.','PAGE_LOADING');
+      }
       if(tab.autoDiscardable===true){try{await browser.tabs.update(tab.id,{autoDiscardable:false});}catch{}}
       if(chatRoute(tab.url)?.url!==wanted){
         if(job.status==='delivered')throw failure('Gemini moved to another conversation; do not resend this delivery.');
@@ -364,7 +370,7 @@
       catch(error){
         // Background tabs can delay UI initialization and submenu events.
         // Activate only the exact Gemini tab, once, before any Send claim.
-        if(!['MODEL_NOT_READY','PAGE_TIMEOUT'].includes(error.code))throw error;
+        if(c.quiet||!['MODEL_NOT_READY','PAGE_TIMEOUT'].includes(error.code))throw error;
         const tab=await pages.getTab(tabId);
         if(tab.active!==false||tab.status!=='complete'||!protocol.isGeminiUrl(tab.url)||pageRoute(tab.url)!==pageRoute(original.url))throw error;
         await guard(c);
@@ -518,7 +524,7 @@
         if(!known || recovery || id!==d.tabId)throw failure('Open the original chat from Gemini history, select that tab in Chrome settings and click Refresh. No prompt was resent.');
         if(conversationUrl(known)!==known || chatRoute(known).fresh!==chatRoute(d.url)?.fresh)throw failure('Cannot verify the original Gemini account and conversation.');
         await guard(c);
-        const opened=await openManagedTab(known);
+        const opened=await openManagedTab(known,c.mode);
         await managedStorage.set({managedGeminiTabId:opened.id, managedRecovery:{deliveryId:d.id,tabId:opened.id}});
         throw failure('Reopening the original conversation to read its answer. No prompt was resent.','PAGE_LOADING');
       }
@@ -532,7 +538,10 @@
         await guard(c);await browser.tabs.reload(tab.id);
         throw failure('Gemini tab is sleeping (discarded). Restoring…','PAGE_LOADING');
       }
-      if(tab.frozen===true)logEvent('tab-frozen',{tabId:tab.id,frozen:true});
+      if(tab.frozen===true){
+        logEvent('tab-frozen',{tabId:tab.id,frozen:true});
+        if(c.quiet)throw failure('Gemini is suspended. Restore its window to resume the same request.','PAGE_LOADING');
+      }
       const pin=(await loadBindings())[job.sessionId];
       const tabChangeAt=tabChanges.get(tab.id)||0;
       const alreadyVerified=verifiedRead && verifiedRead.deliveryId===d.id && verifiedRead.tabId===tab.id && verifiedRead.url===tab.url && verifiedRead.tabChangeAt===tabChangeAt;
@@ -554,7 +563,7 @@
           if(r.hidden===true||currentTab?.frozen===true){
             if(!hiddenWait||hiddenWait.jobId!==job.id)hiddenWait={jobId:job.id,since:now(),lastWake:0};
             logEvent(currentTab?.frozen?'tab-frozen-waiting':'tab-hidden-waiting',{jobId:job.id,tabId,visibilityState:r.visibilityState||'hidden',frozen:Boolean(currentTab?.frozen),active:currentTab?.active});
-            if(now()-hiddenWait.since>=6000&&now()-hiddenWait.lastWake>=6000){
+            if(!c.quiet&&now()-hiddenWait.since>=6000&&now()-hiddenWait.lastWake>=6000){
               hiddenWait.lastWake=now();
               const restore=await wakeHiddenTab(tabId);
               if(restore){
@@ -590,7 +599,7 @@
         observation=null;
         if(tabId===delivery.tabId&&!r.busy&&r.completion!=='streaming'){try{if(await recoverUnsent(c,job))return;}catch(e){await progress(c,job,canAutoRetry(job)&&['SEND_NOT_READY','SEND_BLOCKED'].includes(e.code)?'waiting':'blocked',e.message);return;}}
         let waitText=(r.busy||r.completion==='streaming')?'Gemini is thinking…':r.message||'Waiting for the original response.';
-        if(currentTab?.frozen===true)waitText='Gemini tab is frozen by browser. Waiting to wake…';
+        if(currentTab?.frozen===true)waitText='Gemini is suspended. Restore its window to resume the same request.';
         else if((r.busy||r.completion==='streaming')&&r.hidden===true){
           waitText=hiddenWait&&now()-hiddenWait.since>=6000
             ?'Gemini is thinking… (background tab hidden — switch to Gemini tab if stuck)'

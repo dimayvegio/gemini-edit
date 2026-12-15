@@ -1,8 +1,29 @@
 # Gemini Edit
 
-## v1.0.0 (VS Code 1.0.0 + Chrome / Edge 1.0.0)
+## VS Code 1.0.5 + Chrome / Edge 1.0.3
 
-- **Dedicated background window (`1024×520`)**: New managed chats open once in a dedicated unfocused desktop-width popup window separate from your main browser tabs, keeping Gemini’s account and model controls visible with zero resizing flicker while you browse freely in other tabs.
+### Workspace tools
+
+Open **Gemini Edit: Open Chat** and use the **＋** button beside the message field to find these actions.
+
+- **Search workspace** looks for literal text or paths locally, including unsaved editor text. It scans up to 2,000 files of up to 64 KiB each and skips common build folders, binary files and detected secrets. Select whole files to attach. The next Send opens a prompt preview.
+- **Restore checkpoint** lists recent applied edits in this workspace. The extension groups edits from the same Agent turn and keeps up to ten checkpoints in memory, subject to a size limit. Review the paths before confirming. Changed targets block restoration. Restoring returns existing text to the editor and deletes unchanged files created by that turn. Empty folders remain. Save restored text manually. Closing the extension host clears checkpoints.
+- **Terminal** opens a normal integrated terminal in the selected workspace folder for manual commands.
+- **Commit staged** uses local Git. Open the repository root, save changes and stage the files you want in Source Control. Read the staged diff, choose **Enter commit message**, then confirm. Git runs in a dedicated VS Code terminal after a second branch and index check. Hooks and signing settings apply. Use the regular terminal for interactive prompts. The extension never stages automatically or pushes.
+
+Background chat and Agent completions show a notification with **Open chat**. Disable this in **Gemini Edit › Notify On Completion**. Notifications omit prompt and response text.
+
+### Review individual changes
+
+Choose **Inline** beside a proposed edit in chat or press **Ctrl+Alt+I** (**Cmd+Option+I** on macOS) from a Gemini diff. The source stays unchanged while you review. Hover over a change for the full replacement. Changes start included. Select **Skip** to leave a block unchanged, or **Choose…** to select several blocks. **Apply selected** makes one undoable edit. With no blocks selected, the action becomes **Reject all**. **Close review** discards the selection and keeps the original proposal available.
+
+If CodeLens is disabled, use **Gemini Edit: Choose Changes**, **Apply Selected Changes** or **Close Inline Review** from the Command Palette with the source focused. Finish or close the review before applying a batch. Adjacent changed lines form one block. Large rewrites may be grouped into one block. New files use whole-file review.
+
+### Preview the current editor and problems
+
+In chat, click **Editor + issues** to preview the last focused visible source selection or the whole file if nothing is selected. The preview includes existing attachments and up to 20 errors or warnings within the editor context. Leave the message blank to request fixes in Agent mode. Check the preview before sending. Ordinary Send never adds editor context automatically.
+
+- **Mini** requests an unfocused 256 DIP wide popup (320 physical pixels at 125% scaling) with the minimum available height. Edge and Windows may enforce larger minimum dimensions. Choose **Quiet** for an inactive tab or **Standard** for desktop controls.
 - **Reliable MV3 background execution**: Session timestamps persist in `chrome.storage.session` across service-worker idle restarts, `/app` can be pinned alongside `/u/<n>` slots in the Side Panel, alarms wake every 30s, and tab sleeping/hidden/frozen states are logged (`[Gemini Edit]` in the service-worker console) and surfaced in VS Code.
 - **VS Code Dark+/Light+ code highlighting & clean tables**: Full syntax highlighting (including SystemVerilog / SVA `$rose`, `$stable`, `|->`, `##`, macros, and types), `<br>` line breaks and `\vert{}` pipe cleanup in tables and code blocks, balanced column widths, and one-column metric filtering.
 
@@ -37,13 +58,17 @@
 
 > **Chrome hotfix v0.3.1:** Fix Send button discovery (localized labels, test IDs and composer icons), wait up to 8 seconds with a bounded client deadline, preserve changed drafts and acknowledge manual sends without clicking twice. Compatible with VS Code v0.3.0; reload the Chrome extension and Gemini tab. See [CHROME-0.3.1.md](CHROME-0.3.1.md).
 
+### Edit or create files in VS Code
+
+Open **Gemini Edit: Open Chat** and choose **Edit / create files**. Attach existing files for full replacements or attach a selection for a scoped change. In a trusted single-folder workspace, you can also request new files without attachments. Specify relative paths such as `src/components/Button.js`. Missing directories are created when you approve the file. Review up to five proposals per turn (64 KiB each), individually or with **Review group** and **Apply reviewed batch**. Accepting a new file writes it to disk. Existing files stay unsaved. If a mixed batch fails, check the workspace for partial changes before retrying.
+
 > **v0.3.0 Chat + multi-file agent:** Open `Gemini Edit: Open Chat` from the VS Code Command Palette. Ask questions or select up to five files for a single coordinated edit request. Responses and proposals appear directly in VS Code. Both extensions must be updated together; keep the paired Chrome side panel open. See [UPGRADE-0.3.0.md](UPGRADE-0.3.0.md).
 
 > **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing in that release was per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
 
 A small VS Code + Chrome extension that brings selected-code editing to the **Gemini website**. Use your normal signed-in Gemini account. No API key, agent harness, third-party npm packages, build step, or separate server process.
 
-Select code → **Cmd+K / Ctrl+K** → describe a change and press **Enter** → the prompt is inserted and sent in Gemini → choose its replacement code → review and accept the diff in VS Code.
+Select code → **Cmd+K / Ctrl+K** → type an instruction → **Enter** → review the suggested changes in chat and in your editor.
 
 You can also ask directly in Gemini. The Chrome panel detects its latest code reply without requiring a VS Code prompt.
 
@@ -88,31 +113,20 @@ A sent request reconnects from its marker in the restored chat history. Refreshi
 
 Chromium browsers (Edge / Chrome) throttle rendering and timers when a window is minimized or 100% covered (occluded) by another window, which can stall Gemini at `Gemini is thinking… (background tab hidden)` until that window is shown.
 
-- **General rule:** Do **not** click the Minimize (`-`) button on the dedicated `1024×520` Gemini popup window. Windows always marks minimized windows `hidden`, which pauses Gemini’s DOM rendering.
-- **With Admin rights (Windows + Microsoft Edge — allows covering the popup 100% behind VS Code):**
-  1. Open **PowerShell as Administrator** and run:
-     ```powershell
-     New-Item -Path "HKLM:\Software\Policies\Microsoft\Edge" -Force | Out-Null
-     New-ItemProperty -Path "HKLM:\Software\Policies\Microsoft\Edge" -Name "WindowOcclusionEnabled" -Value 0 -PropertyType DWord -Force
-     ```
-  2. Completely close and restart Microsoft Edge, then open `edge://policy` and confirm `WindowOcclusionEnabled` shows `false` (`OK`).
-  3. Open `edge://settings/system` and add `gemini.google.com` under **Never put these sites to sleep**.
-  4. Leave the dedicated popup un-minimized behind VS Code — answers will stream back automatically even when fully covered.
-- **Without Admin rights (company PC):**
-  1. Keep the dedicated `1024×520` popup visible on a second monitor, **or** on a single monitor leave a small corner/edge (~10–20 px) uncovered by VS Code so Windows does not mark it 100% occluded.
-  2. In `edge://settings/system` (no Admin required), add `gemini.google.com` under **Never put these sites to sleep**.
-  3. *Optional (for Chrome or older Edge builds that still honor launch flags):* turn off **Startup boost** in `edge://settings/system` and append `--disable-backgrounding-occluded-windows --disable-features=CalculateNativeWinOcclusion` to your user browser shortcut **Target**.
+Choose **Background behavior** in the browser side panel. Mini and Quiet do not automatically switch tabs. The setting controls new targets. Existing windows keep their size. Keep Edge running. The panel can close after pairing.
+
+If a reply stalls, restore the Gemini window to resume the same request. Avoid sending it again. For frequent stalls choose **Standard** and restore the existing window. The setting controls newly opened windows and whether automatic tab activation is allowed.
+
 - **Checking background logs:** Open `edge://extensions` (or `chrome://extensions`), click **service worker** under **Gemini Edit · VS Code Bridge**, and check the **Console** for `[Gemini Edit]` events (`opened-dedicated-window`, `tab-hidden-waiting`, `tab-sleeping`, `tab-frozen`, `waking-hidden-tab`).
 
 ## Use
 
-1. Highlight one code selection in VS Code. With no selection, the edit inserts at the captured cursor.
-2. Press **Cmd+K** on macOS or **Ctrl+K** elsewhere, type an instruction, and press **Enter**.
-3. Enter inserts the prompt into the selected Gemini tab and triggers Gemini’s **Send** button. If Gemini is already generating, the request waits until it finishes. Another draft is never overwritten or submitted.
-4. **Insert prompt** remains a draft-only action. Use **Send in Gemini** or the website’s Send button when you deliberately want to submit a manually inserted draft.
-5. Continue with follow-up questions in the same chat if needed. Wait for Gemini to finish.
-6. Select the desired code block in the side panel and click **Review diff in VS Code**.
-7. Review the diff. Use its check / close toolbar buttons, the **Accept / Reject** notification, or the **Gemini Edit: Accept Edit / Reject Edit** commands. Accept is undoable and does not save automatically.
+1. Select code and press **Ctrl+K** (**Cmd+K** on macOS). The shortcut opens Agent chat with a removable source reference. With no selection, it attaches the whole file (up to 64 KiB).
+2. Check the reference and type your instruction. Press **Enter** to send or choose **＋ → Preview prompt** to inspect first. **Shift+Enter** inserts a newline. New turns keep relative filenames and original selected line ranges in encrypted local history.
+3. Read the proposed changes in chat. For a single existing file already visible, the source shows inline review controls. Accept or reject from chat or the editor. Use **Full diff** for larger changes.
+4. For the original manual prompt and cursor insertion workflow, use **Gemini Edit: Edit Selection / Insert at Cursor** from the Command Palette.
+
+With focus inside a Gemini Edit diff, use Ctrl+Alt (Cmd+Option on macOS) with Enter to accept, Backspace to reject, Right Arrow to cycle through pending diffs, or O to select the original range in the source file. Editing that file invalidates its pending proposal. Run **Gemini Edit: Next Pending Diff** from the Command Palette to return to review.
 
 **Prompts typed in Gemini:** Keep chatting in the website before or after accepting an edit. The panel keeps watching for the latest completed code response. After you accept, the next import replaces the updated range from the last accepted edit, including when its length changed. Each follow-up gets its own immutable diff and Undo step. Already-imported replies are not offered repeatedly. Finish or reject an open diff before importing a further follow-up.
 
@@ -124,7 +138,7 @@ Chromium browsers (Edge / Chrome) throttle rendering and timers when a window is
 
 **Requests:** Click Gemini in the VS Code status bar or run **Gemini Edit: Show Requests** to inspect, re-open a diff, or cancel a waiting request. One Gemini conversation can handle a sequence of edits; avoid sending another captured request until you finish the current edit. Request markers keep responses and follow-ups associated with their original edit target.
 
-**Shortcuts:** Cmd/Ctrl+K is editor-only. It takes priority over some VS Code K-prefixed chords. Change the binding in Keyboard Shortcuts by searching for `geminiEdit.edit` if you use those chords. The Command Palette and editor context menu also work.
+**Shortcuts:** Cmd/Ctrl+K is editor-only. It takes priority over some VS Code K-prefixed chords. Change the binding in Keyboard Shortcuts by searching for `geminiEdit.editInChat` if you use those chords. The Command Palette and editor context menu also work.
 
 ## What it does
 
@@ -132,12 +146,12 @@ Chromium browsers (Edge / Chrome) throttle rendering and timers when a window is
 - VS Code’s built-in editor APIs capture selections, display immutable before/after snapshots, and apply accepted edits.
 - A Node `http` server runs **inside the VS Code extension**, bound to `127.0.0.1` only. No Express, WebSocket package, daemon, or globally installed CLI.
 - The Chrome side panel uses `fetch` to poll the authenticated local bridge. A Manifest V3 content script fills Gemini’s visible composer and reads code blocks from its rendered responses.
-- Model access uses the website’s normal UI. No API key, cookie extraction, private Gemini endpoints, hidden requests to its backend, or terminal execution.
+- Model access uses the website’s normal UI. No API key, cookie extraction, private Gemini endpoints, hidden requests to its backend, or model-controlled terminal execution.
 - All npm scripts, including ZIP / VSIX packaging and tests, use Node built-ins. VS Code provides `require('vscode')`; it is not an npm dependency.
 
 ## Edit boundaries
 
-Chrome can stage a replacement, but the bridge exposes **no endpoint that applies edits or accesses arbitrary files**. Every target is captured in VS Code. A document change after capture invalidates its pending request or proposal. A response for an old delivery, a different request, or a different tab is rejected. Code is displayed as text and never evaluated by the extension.
+Chrome can stage a replacement, but the bridge exposes **no endpoint that applies edits or accesses arbitrary files**. Existing targets are captured in VS Code. New paths are checked inside the workspace before review and again before creation. A document change after capture invalidates its pending request or proposal. A response for an old delivery, a different request, or a different tab is rejected. Code is displayed as text and never evaluated by the extension.
 
 The bridge checks its Host header, extension origins, and a random bearer token. The token is stored in VS Code SecretStorage and locally in the Chrome extension’s storage, never in the Gemini page. Code context is sent to Gemini when you press Enter in the VS Code prompt or submit its draft manually; Gemini account data settings apply. There is no project telemetry or additional remote backend.
 

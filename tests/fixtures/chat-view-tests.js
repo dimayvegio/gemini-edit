@@ -124,6 +124,10 @@
      if(!spans.includes(expected))throw Error('Missing '+cls+' '+expected+': '+JSON.stringify(spans));
    }
  });
+ test('Windows path segments stay literal alongside pipe operators',()=>{
+   renderMarkdown(out,'C:\\mid\\vert.txt and \\vert{}x and \\mid->',()=>{});
+   if(out.textContent!=='C:\\mid\\vert.txt and |x and |->')throw Error(out.textContent);
+ });
  test('tables render <br> breaks, clean \\vert{} pipes, preserve code literals and balance column widths',()=>{
    const bt=String.fromCharCode(96);
    const md=[

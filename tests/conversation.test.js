@@ -153,3 +153,10 @@ test('visible preface survives the wire parser alongside a complete source block
   const result=await prepareResult(chat,{format:'text',text},fresh);
   assert.equal(result.reply,'Verify your location first.\n\n## Forecast\n\nBring a coat.');
 });
+
+test('agent skips EOL-only diffs but keeps changes to the final newline',()=>{
+  const t={...target('win.sv','a\r\nb\r\n'),fileId:'F1',eol:'\r\n'};
+  const edits=content=>parseAgentReply(result([{id:'F1',content}]),[t]).edits;
+  assert.equal(edits('a\nb\n').length,0);
+  assert.equal(edits('a\nb').length,1);
+});

@@ -38,7 +38,8 @@ const vsix = [
 if (release) {
   vsix.find(([name]) => name === 'extension/package.json')[1] = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
 }
-fs.writeFileSync(path.join(dist, `gemini-edit-${manifest.version}.vsix`), zip(vsix));
+const vsixName = (release ? 'gemini-edit-' : 'gemini-edit-local-') + manifest.version + '.vsix';
+fs.writeFileSync(path.join(dist, vsixName), zip(vsix));
 if (!release) fs.writeFileSync(path.join(dist, `gemini-edit-chrome-${chromeManifest.version}.zip`), zip(files(path.join(root, 'extensions/chrome'))));
-console.log(`Built dist/gemini-edit-${manifest.version}.vsix`);
+console.log('Built dist/' + vsixName + ' (' + manifest.publisher + '.' + manifest.name + ')');
 if (!release) console.log(`Built dist/gemini-edit-chrome-${chromeManifest.version}.zip (unzip, then Load unpacked in Chrome)`);

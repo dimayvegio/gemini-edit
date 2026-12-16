@@ -159,3 +159,49 @@ test('real Accept All aborts before dispatch when an earlier file changes or aut
     assert.equal(writes,mode==='ok'?1:0);
   }
 });
+
+test('ZIP without Git accepts plain folders but blocks repository and nested ignore rules',async t=>{
+  const {root,write}=temp(t);
+  const uri=write('sub/lib/index.js','example');
+  const cwd=path.join(root,'sub');
+  const ws={workspaceFolders:[{uri:{fsPath:cwd,scheme:'file'}}],isTrusted:true,
+    findFiles:async()=>[uri],asRelativePath:()=> 'lib/index.js'};
+  const build=()=>createProjectZip(ws,{assertFile:u=>u.fsPath});
+  const old={...process.env};
+  for(const key of ['PATH','HOME','GIT_CONFIG_GLOBAL','XDG_CONFIG_HOME'])process.env[key]=key==='GIT_CONFIG_GLOBAL'?path.join(root,'absent'):root;
+  try{
+    assert.equal((await build()).fileCount,1);
+    for(const name of ['sub/lib/.gitignore','sub/.gitignore','.git','git/ignore','.gitconfig']){
+      const rule=write(name,name==='.gitconfig'?'[core]\n excludesFile = ignored':'*.js');
+      await assert.rejects(build(),/Install Git/);
+      fs.unlinkSync(rule.fsPath);
+    }
+  }finally{
+    for(const key of ['PATH','HOME','GIT_CONFIG_GLOBAL','XDG_CONFIG_HOME']){
+      const orig=Object.keys(old).find(k=>k.toLowerCase()===key.toLowerCase());
+      if(orig)process.env[key]=old[orig];else delete process.env[key];
+    }
+  }
+});
+
+test('scoped log finds deleted paths and skips excluded history even past the first page',async t=>{
+  const {root,write,git}=temp(t);
+  git('init','-q');
+  const commit=msg=>{
+    git('add','-f','--','.');
+    git('-c','user.name=Test','-c','user.email=test@example.invalid','-c','commit.gpgsign=false','-c','core.hooksPath='+path.join(root,'no-hooks'),'commit','-qm',msg);
+  };
+  const file=write('sub/removed.js','abc');
+  commit('created');
+  fs.unlinkSync(file.fsPath);commit('deleted only');
+  write('outside.js','outside');commit('outside root');
+  write('sub/.env','example');commit('hidden');
+  for(let i=0;i<10;i++){write('sub/private.js',String(i));commit('excluded '+i);}
+  const cwd=path.join(root,'sub');
+  for(const target of ['','removed.js']){
+    const output=await workspaceGit(cwd,'log',target,new Set(['private.js']));
+    assert.match(output,/deleted only[\s\S]*created/);
+    assert.doesNotMatch(output,/outside root|excluded|hidden/);
+  }
+  assert.equal(await workspaceGit(cwd,'log','../outside.js'),'');
+});

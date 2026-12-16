@@ -19,6 +19,37 @@ function git(cwd,args,input){
   });
 }
 
+// Without Git, only accept plain folders. Check the actual parent chain of
+// every candidate even when findFiles omitted hidden files and directories.
+async function plainFolder(root,names){
+  const dirs=new Set();
+  const base=path.resolve(root);
+  for(const name of names){
+    const file=path.resolve(base,name);
+    if(!file.startsWith(base.endsWith(path.sep)?base:base+path.sep))return false;
+    for(let dir=path.dirname(file);;dir=path.dirname(dir)){
+      if(dirs.has(dir))break;
+      dirs.add(dir);
+      if(path.dirname(dir)===dir)break;
+    }
+  }
+  const exists=async file=>{
+    try{await fs.promises.lstat(file);return true;}
+    catch(error){if(error.code==='ENOENT')return false;throw error;}
+  };
+  const home=process.env.HOME || os.homedir();
+  const config=path.join(process.env.XDG_CONFIG_HOME || path.join(home,'.config'),'git');
+  if(await exists(path.join(config,'ignore')))return false;
+  for(const file of [process.env.GIT_CONFIG_GLOBAL,path.join(home,'.gitconfig'),path.join(config,'config')]){
+    if(file && await exists(file) && /excludesfile|^\s*\[include/im.test(await fs.promises.readFile(file,'utf8')))return false;
+  }
+  for(const dir of dirs){
+    if((await fs.promises.lstat(dir)).isSymbolicLink() ||
+       await exists(path.join(dir,'.git')) || await exists(path.join(dir,'.gitignore')))return false;
+  }
+  return true;
+}
+
 // Check even tracked files. Let Git interpret nested rules, escapes, brackets,
 // directory-only patterns, negation, and the repository's own exclude file.
 async function ignoredFiles(root,names){
@@ -28,6 +59,10 @@ async function ignoredFiles(root,names){
   let out;
   try { out=await check([]); }
   catch(err){
+    if(err.code==='ENOENT'){
+      if(await plainFolder(root,names))return new Set();
+      throw Error('Install Git to verify repository or ignore rules before creating the project ZIP.');
+    }
     if(err.code!==128 || !/not a git repository/i.test(err.stderr||''))throw Error('Cannot verify Git exclusions for the project ZIP. Check Git and the workspace.');
     // A plain folder can also contain .gitignore. Keep Git metadata outside it.
     const temp=await fs.promises.mkdtemp(path.join(os.tmpdir(),'gemini-ignore-'));
@@ -51,16 +86,47 @@ function eligible(root,name,ignored){
   }catch{return false;}
 }
 
+// Filter historical names locally before exposing a subject. Walking scoped
+// history avoids enumerating today's index and includes deleted files.
+async function scopedLog(cwd,requested,ignored,run){
+  const lines=[];
+  const prefix=requested.replace(/\/$/,'');
+  if(prefix && (path.isAbsolute(prefix) || prefix.split(/[\\/]/).includes('..')))return '';
+  const seen=new Map();
+  const allowed=name=>{
+    if(prefix && name!==prefix && !name.startsWith(prefix+'/'))return false;
+    if(!seen.has(name))seen.set(name,eligible(cwd,name,ignored));
+    return seen.get(name);
+  };
+  let skip=0;
+  for(const count of [10,40,150,300]){
+    const raw=await run(cwd,['log','--relative','--no-renames','--no-ext-diff','--no-textconv',
+      '--name-only','-z','--format=%x00%h %s','--skip='+skip,'-n',String(count),'--',prefix||'.']);
+    if(!raw)break;
+    const records=raw.slice(1).split('\0\0');
+    for(const record of records){
+      const marker=record.indexOf('\0\n');
+      if(marker<0)continue;
+      const subject=record.slice(0,marker);
+      if(!record.slice(marker+2).split('\0').some(allowed))continue;
+      lines.push(secretFindings(subject).length?'[redacted: possible secret]':subject);
+      if(lines.length===10)return lines.join('\n');
+    }
+    if(records.length<count)break;
+    skip+=count;
+  }
+  return lines.join('\n');
+}
+
 // Restrict every query to literal, individually approved paths. Never ask Git
 // for an unrestricted diff, even when the workspace is below the repo root.
 async function workspaceGit(cwd,action,requested='',ignored=new Set(),run=git){
+  if(action==='log')return scopedLog(cwd,requested,ignored,run);
   const list=async args=>(await run(cwd,[...args,'--','.'])).split('\0').filter(Boolean);
-  const names=new Set(await list(['ls-files',...(action==='log'?['--cached']:['--others','--exclude-standard']),'-z']));
-  if(action!=='log'){
-    for(const flags of [[],['--cached']]){
-      const changed=await list(['diff',...flags,'--relative','--name-only','--no-renames','--no-ext-diff','--no-textconv','-z']);
-      for(const file of changed)names.add(file);
-    }
+  const names=new Set(await list(['ls-files','--others','--exclude-standard','-z']));
+  for(const flags of [[],['--cached']]){
+    const changed=await list(['diff',...flags,'--relative','--name-only','--no-renames','--no-ext-diff','--no-textconv','-z']);
+    for(const file of changed)names.add(file);
   }
   const batches=[];
   let length=0;
@@ -86,10 +152,6 @@ async function workspaceGit(cwd,action,requested='',ignored=new Set(),run=git){
         ? '[redacted: possible secret]' : line).join('\n').trim();
   };
   if(action==='status')return query(['status','--short','--no-renames','--untracked-files=all']);
-  if(action==='log'){
-    const lines=await query(['log','-n','10','--format=%ct %h %s']);
-    return [...new Set(lines.split('\n'))].sort((a,b)=>parseInt(b)-parseInt(a)).slice(0,10).map(line=>line.replace(/^\d+ /,'')).join('\n');
-  }
   const flags=['--relative','--no-renames','--no-ext-diff','--no-textconv','--no-color'];
   const unstaged=await query(['diff',...flags]);
   const staged=await query(['diff','--cached',...flags]);

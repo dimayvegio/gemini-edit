@@ -19,7 +19,7 @@ function snapshot(sessions,jobs){
     const chat=byId.get(job.sessionId);
     if(!chat||!isConversation(job))continue;
     const {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt}=job;
-    const interrupted=['pending','delivered'].includes(job.status);
+    const interrupted=['pending','delivered','tool-confirm'].includes(job.status);
     if(interrupted&&job.delivery&&!chat.url&&job.send?.state!=='not-sent')chat.uncertain=true;
     turns.push({contextLabels:job.contextLabels,id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,
       status:interrupted?'cancelled':job.status,reply:job.reply||'',

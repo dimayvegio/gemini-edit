@@ -1,7 +1,7 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const MAX_CONTEXT = 1024 * 1024;
+const MAX_CONTEXT = 128 * 1024;
 const MAX_PROMPT = 2 * MAX_CONTEXT;
 const MAX_TEXT = 256 * 1024;
 const TERMINAL = new Set(['applied', 'rejected', 'cancelled', 'stale', 'completed', 'failed']);
@@ -41,9 +41,10 @@ function buildPrompt(job) {
 function makeJob(snapshot) {
   const job = { ...snapshot, id: randomUUID(), status: 'pending', createdAt: Date.now(), delivery: null, proposal: null };
   boundedText(job.fullText, 'Active file', 2 * 1024 * 1024);
-  boundedText(job.selectedText, 'Selection', MAX_CONTEXT);
+  const limit=job.origin==='gemini' && job.agentParentId ? MAX_TEXT : MAX_CONTEXT;
+  boundedText(job.selectedText, 'Selection', limit);
   const attached=(job.attachments || []).reduce((n,a)=>n+Buffer.byteLength(a.text),0);
-  if(attached + Buffer.byteLength(job.selectedText)>MAX_CONTEXT)throw Error('Combined prompt context exceeds 1 MiB.');
+  if(attached + Buffer.byteLength(job.selectedText)>limit)throw Error('Combined prompt context exceeds 128 KiB.');
   boundedText(job.instruction, 'Instruction', 16 * 1024);
   if (!job.instruction.trim()) throw new Error('Enter an instruction.');
   if (!Number.isInteger(job.start) || !Number.isInteger(job.end) || job.start < 0 || job.end < job.start || job.end > job.fullText.length) throw new Error('Invalid edit range.');
@@ -68,8 +69,8 @@ function assertFresh(job, current) {
 function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
-    language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
-    ...(job.preferTasks ? {preferTasks:true} : {}), kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null, ...(job.sessionTitle ? {sessionTitle:job.sessionTitle} : {}),
+    language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) || job.status === 'tool-confirm' ? '' : job.prompt,
+    ...(job.preferTasks ? {preferTasks:true} : {}), ...(job.fileUpload ? { fileUpload: { name: job.fileUpload.name, mimeType: job.fileUpload.mimeType, size: job.fileUpload.bytes, fileCount: job.fileUpload.fileCount } } : {}), kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null, ...(job.sessionTitle ? {sessionTitle:job.sessionTitle} : {}),
     operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,

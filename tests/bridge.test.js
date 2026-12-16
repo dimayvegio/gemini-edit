@@ -253,3 +253,88 @@ test('a late preview error never rolls back an already handled review', async (t
   assert.equal(response.status, 409);
   assert.equal(item.status, 'rejected');
 });
+
+test('SSE endpoints stream incremental chunks and state changes with auth and clean close', async (t) => {
+  const { bridge, request } = await setup(t);
+  const item = bridge.add(job());
+  const delivery = await deliver(request, item);
+  assert.equal((await request(`/v1/jobs/${item.id}/stream`, undefined, { Authorization: '' })).status, 401);
+
+  const ac = new AbortController();
+  t.after(() => ac.abort());
+  const sseRes = await fetch(`http://127.0.0.1:${bridge.port}/v1/jobs/${item.id}/stream`, {
+    headers: { Authorization: requestAuthorization(bridge.auth.token, 'GET', `/v1/jobs/${item.id}/stream`, ''), Origin: origin },
+    signal: ac.signal
+  });
+  assert.equal(sseRes.status, 200);
+  assert.match(sseRes.headers.get('content-type'), /text\/event-stream/);
+  const reader = sseRes.body.getReader();
+  const dec = new TextDecoder();
+  let buf = '';
+  const readUntil = async (needle) => {
+    while (!buf.includes(needle)) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+    }
+    assert.ok(buf.includes(needle), `Expected SSE output to contain ${needle}`);
+  };
+  await readUntil('event: ready');
+
+  const events = [];
+  bridge.on('stream', e => events.push(e));
+  assert.equal((await request(`/v1/jobs/${item.id}/stream`, { deliveryId: delivery.id, text: 'Hello' })).status, 200);
+  await readUntil('"delta":"Hello"');
+  assert.equal((await request(`/v1/jobs/${item.id}/stream`, { deliveryId: delivery.id, text: 'Hello world' })).status, 200);
+  await readUntil('"delta":" world"');
+  assert.equal(events.length, 2);
+  assert.equal(events[1].delta, ' world');
+  assert.equal(item.streamText, 'Hello world');
+});
+
+test('attachment endpoint serves fileUpload while active and clears on completion', async (t) => {
+  const { bridge, request } = await setup(t, { onConversation: async () => ({ reply: 'Done', children: [], commands: [] }) });
+  const item = bridge.add(job());
+  item.kind = 'chat';
+  item.fileUpload = { name: 'proj.zip', mimeType: 'application/zip', base64: Buffer.from('PK').toString('base64'), bytes: 2, fileCount: 1 };
+  const state = await (await request('/v1/state')).json();
+  assert.equal(state.supportsFileUpload, true);
+  assert.deepEqual(state.jobs[0].fileUpload, { name: 'proj.zip', mimeType: 'application/zip', size: 2, fileCount: 1 });
+  assert.equal((await request(`/v1/jobs/${item.id}/attachment`, undefined, { Authorization: '' })).status, 401);
+  const fetched = await request(`/v1/jobs/${item.id}/attachment`);
+  assert.equal(fetched.status, 200);
+  assert.equal((await fetched.json()).name, 'proj.zip');
+  const delivery = await deliver(request, item);
+  const done = await request(`/v1/jobs/${item.id}/complete`, { requestId: item.id, deliveryId: delivery.id, tabId: 42, url: delivery.url, responseKey: 'turn:1', format: 'text', text: 'Done' });
+  assert.equal(done.status, 200);
+  assert.equal((await request(`/v1/jobs/${item.id}/attachment`)).status, 404);
+});
+
+test('rotating pairing closes every existing event stream before new state is broadcast',async t=>{
+  const {bridge,request}=await setup(t);
+  const item=bridge.add(job());
+  const streams=[];
+  for(const url of ['/v1/events','/v1/jobs/'+item.id+'/stream']){
+    const reader=(await request(url)).body.getReader();
+    assert.match(new TextDecoder().decode((await reader.read()).value),/event: ready/);
+    streams.push(reader);
+  }
+  bridge.rotatePairing();
+  assert.equal(bridge.sseClients.size,0);
+  bridge.changed({...item,reply:'new session'});
+  for(const reader of streams)assert.equal((await reader.read()).done,true);
+  assert.equal((await request('/v1/events')).status,401);
+});
+
+test('a new agent step cannot inherit a partial answer or a previous ZIP',async t=>{
+  const id=require('node:crypto').randomUUID();
+  const {bridge,request}=await setup(t,{onConversation:async()=>({next:{id,prompt:'[Gemini Edit request: '+id+']'}})});
+  const item=bridge.add({...job(),kind:'agent',sessionId:require('node:crypto').randomUUID(),sessionUrl:'https://gemini.google.com/app/abc',agentPlan:{},fileUpload:{name:'demo.zip'}});
+  const delivery=await deliver(request,item);
+  const base='/v1/jobs/'+item.id+'/';
+  assert.equal((await request(base+'send',{deliveryId:delivery.id,tabId:42,action:'claim',clickProtocol:1})).status,409);
+  assert.equal((await request(base+'stream',{deliveryId:delivery.id,text:'prior'})).status,200);
+  assert.equal((await request(base+'complete',{requestId:item.id,deliveryId:delivery.id,tabId:42,url:delivery.url,responseKey:'r',format:'json',text:'{}'})).status,200);
+  assert.equal(bridge.jobs.get(id).streamText,'');
+  assert.equal(bridge.jobs.get(id).fileUpload,null);
+});

@@ -40,6 +40,14 @@ class Bridge extends EventEmitter {
     this.sessionRoutes = new Map();
     this.finishedSteps = new Map();
     this.remoteDeletions = [];
+    this.sseClients = new Set();
+    this.ssePing = setInterval(() => {
+      for (const client of this.sseClients) {
+        if (!client.res.destroyed && !client.res.writableEnded) client.res.write(': ping\n\n');
+        else this.sseClients.delete(client);
+      }
+    }, 25000);
+    this.ssePing.unref();
     this.revision = 0;
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
@@ -67,6 +75,9 @@ class Bridge extends EventEmitter {
   }
 
   close() {
+    clearInterval(this.ssePing);
+    for (const client of this.sseClients) { try { client.res.end(); } catch {} }
+    this.sseClients.clear();
     this.server.closeAllConnections();
     return new Promise((resolve) => this.server.close(resolve));
   }
@@ -75,13 +86,19 @@ class Bridge extends EventEmitter {
     return 'gemini-edit:' + Buffer.from(JSON.stringify({ protocol: 2, port: this.port, token: this.auth.token })).toString('base64url');
   }
 
+  editCapacity() {
+    return Math.max(0, 10 - [...this.jobs.values()].filter(i => !TERMINAL.has(i.status)).length);
+  }
+
   rotatePairing() {
     this.auth.rotate();
+    for (const {res} of this.sseClients) res.end();
+    this.sseClients.clear();
     this.emit('revoked');
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
     for (const job of this.jobs.values()) {
-      if (['pending', 'delivered'].includes(job.status)) { job.status = 'cancelled'; job.error = 'Pairing changed; capture and approve a new prompt.'; }
+      if (['pending', 'delivered', 'tool-confirm'].includes(job.status)) { job.status = 'cancelled'; job.pendingTool = null; job.fileUpload = null; job.streamText = ''; job.error = 'Pairing changed; capture and approve a new prompt.'; }
     }
     this.revision++;
     this.emit('change');
@@ -113,6 +130,9 @@ class Bridge extends EventEmitter {
 
   add(job) {
     if(isConversation(job)&&job.sessionId){
+      if([...this.jobs.values()].some(other=>other.sessionId===job.sessionId && other.status==='tool-confirm')){
+        throw Error('Finish or cancel the pending Agent command first.');
+      }
       const bound=this.sessionRoutes.get(job.sessionId);
       if(bound&&job.sessionUrl!==bound)throw Error('Chat context changed. Reopen the chat before sending.');
       if(job.sessionUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===job.sessionUrl))throw Error('Gemini conversation belongs to another chat.');
@@ -125,7 +145,54 @@ class Bridge extends EventEmitter {
     return job;
   }
 
-  changed(job) { this.revision++; this.emit('change', job); }
+  broadcastSse(event, data, targetJobId = null) {
+    if (!this.sseClients.size) return;
+    const payload = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const client of this.sseClients) {
+      if (client.res.destroyed || client.res.writableEnded) { this.sseClients.delete(client); continue; }
+      if (client.jobId && (!targetJobId || client.jobId !== targetJobId)) continue;
+      client.res.write(payload);
+    }
+  }
+
+  resumeAgentStep(jobId, next) {
+    const job = this.jobs.get(jobId);
+    if (!job || job.kind !== 'agent' || job.status !== 'tool-confirm' || !job.conversationUrl) {
+      throw Error('Agent tool confirmation is no longer active.');
+    }
+    if (!next?.id || this.jobs.has(next.id) || !next.prompt?.startsWith('[Gemini Edit request: ' + next.id + ']')) {
+      throw Error('Invalid Agent continuation.');
+    }
+    const turn = {
+      ...job,
+      ...next,
+      initialId: job.initialId || job.id,
+      sessionUrl: job.conversationUrl,
+      conversationUrl: job.conversationUrl,
+      pendingTool: null,
+      fileUpload: null,
+      status: 'pending',
+      delivery: null,
+      completing: false,
+      send: null,
+      progress: null,
+      streamText: '',
+      retryRequested: false,
+      sessionTitle: undefined
+    };
+    this.jobs.delete(job.id);
+    this.jobs.set(turn.id, turn);
+    this.changed(turn);
+    return turn;
+  }
+
+  changed(job) {
+    this.revision++;
+    this.emit('change', job);
+    if (job && this.sseClients.size) {
+      this.broadcastSse('state', { jobId: job.id, status: job.status, progress: job.progress || null, reply: job.reply || '' }, job.id);
+    }
+  }
 
   queueRemoteDelete(url) {
     const normalized = sessionRoute(url);
@@ -215,10 +282,46 @@ class Bridge extends EventEmitter {
         // Run before the revision short-circuit even on a resumed worker's
         // conditional poll. A vanished worker cannot acknowledge its own timeout.
         this.expireUncommittedClaims(this.lastSeen);
-        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true };
+        const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true, supportsStream: true, supportsFileUpload: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
         return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob), remoteDeletions: this.remoteDeletions,
           titleRequests:this.sessions?.titleRequests().filter(item=>this.sessionRoutes.get(item.id)===item.url) });
+      }
+      const attachMatch = /^\/v1\/jobs\/([0-9a-f-]{36})\/attachment$/.exec(url.pathname);
+      if (req.method === 'GET' && attachMatch) {
+        const job = this.jobs.get(attachMatch[1]);
+        if (!job || !['pending', 'delivered'].includes(job.status) || !job.fileUpload) {
+          return reply(404, { error: 'Attachment is unavailable.' });
+        }
+        const { name, mimeType, base64 } = job.fileUpload;
+        return reply(200, { name, mimeType, base64 });
+      }
+      const streamMatch = /^\/v1\/jobs\/([0-9a-f-]{36})\/stream$/.exec(url.pathname);
+      if (req.method === 'GET' && (url.pathname === '/v1/events' || streamMatch)) {
+        const jobId = streamMatch ? streamMatch[1] : null;
+        if (jobId && !this.jobs.has(jobId)) return reply(404, { error: 'Request no longer exists.' });
+        req.socket?.setTimeout?.(0);
+        res.writeHead(200, {
+          'Content-Type': 'text/event-stream; charset=utf-8',
+          'Cache-Control': 'no-cache, no-transform',
+          Connection: 'keep-alive',
+          'X-Accel-Buffering': 'no'
+        });
+        const client = { res, jobId };
+        this.sseClients.add(client);
+        const drop = () => this.sseClients.delete(client);
+        req.on('close', drop);
+        res.on('close', drop);
+        res.write(`event: ready\ndata: ${JSON.stringify({ instanceId: this.instanceId, revision: this.revision })}\n\n`);
+        if (jobId) {
+          const current = this.jobs.get(jobId);
+          if (current?.streamText) {
+            res.write(`event: stream\ndata: ${JSON.stringify({ jobId, text: current.streamText, delta: current.streamText })}\n\n`);
+          } else if (current?.reply) {
+            res.write(`event: state\ndata: ${JSON.stringify({ jobId, status: current.status, progress: current.progress || null, reply: current.reply })}\n\n`);
+          }
+        }
+        return;
       }
       if(req.method==='POST' && url.pathname==='/v1/chat-titles'){
         if(!this.sessions || !Array.isArray(decoded?.titles) || decoded.titles.length>30)return reply(400,{error:'Invalid chat titles.'});
@@ -279,7 +382,7 @@ class Bridge extends EventEmitter {
         }
         return reply(200, { ok: true });
       }
-      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress|reconnect|rename-error)$/.exec(req.url);
+      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress|reconnect|rename-error|stream)$/.exec(req.url);
       if (req.method !== 'POST' || !match) return reply(404, { error: 'Unknown route.' });
       const step=this.finishedSteps.get(match[1]);
       if(step && match[2]==='complete' && decoded?.requestId===match[1] && decoded.deliveryId===step.delivery &&
@@ -295,6 +398,16 @@ class Bridge extends EventEmitter {
         job.renameError = body.reason.trim();
         this.changed();
         return reply(200,{ok:true});
+      }
+      if (match[2] === 'stream') {
+        if (job.status !== 'delivered' || !job.delivery || body.deliveryId !== job.delivery.id) return reply(409, { error: 'Request or delivery changed.' });
+        try { boundedText(body.text, 'Stream chunk'); } catch (error) { return reply(400, { error: error.message }); }
+        const prev = typeof job.streamText === 'string' ? job.streamText : '';
+        const delta = body.text.startsWith(prev) ? body.text.slice(prev.length) : body.text;
+        job.streamText = body.text;
+        this.emit('stream', { job, text: body.text, delta });
+        this.broadcastSse('stream', { jobId: job.id, text: body.text, delta }, job.id);
+        return reply(200, { ok: true });
       }
       if (match[2] === 'progress') {
         if (!['pending','delivered'].includes(job.status) || (job.delivery?.id || null) !== body.deliveryId) return reply(409,{error:'Request or delivery changed.'});
@@ -343,13 +456,33 @@ class Bridge extends EventEmitter {
         try {
           const result = await this.onConversation(job, body);
           if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
+          if (result.pendingTool) {
+            const pt = result.pendingTool;
+            if (job.kind !== 'agent' || !job.agentPlan || !conversationUrl || !pt.command) {
+              throw Error('Invalid Agent tool request.');
+            }
+            this.sessionRoutes.set(job.sessionId, conversationUrl);
+            this.finishedSteps.set(job.id, { delivery: delivery.id, tab: body.tabId, url: conversationUrl });
+            if (this.finishedSteps.size > 100) this.finishedSteps.delete(this.finishedSteps.keys().next().value);
+            job.status = 'tool-confirm';
+            job.conversationUrl = conversationUrl;
+            job.sessionUrl = conversationUrl;
+            job.pendingTool = pt;
+            job.steps = pt.steps;
+            job.delivery = null;
+            job.progress = null;
+            job.fileUpload = null;
+            job.streamText = '';
+            this.changed(job);
+            return reply(200, { status: 'completed' });
+          }
           if(result.next){
             const next=result.next;
             if(job.kind!=='agent' || !job.agentPlan || !conversationUrl || this.jobs.has(next.id) ||
                !next.prompt.startsWith('[Gemini Edit request: '+next.id+']'))throw Error('Invalid Agent continuation.');
             // Consume each delivery once. Only the new request is visible to the browser and local history.
             const turn={...job,...next,initialId:job.initialId||job.id,sessionUrl:conversationUrl,conversationUrl,
-              status:'pending',delivery:null,completing:false,send:null,progress:null,retryRequested:false,sessionTitle:undefined};
+              fileUpload:null,streamText:'',status:'pending',delivery:null,completing:false,send:null,progress:null,retryRequested:false,sessionTitle:undefined};
             this.sessionRoutes.set(job.sessionId,conversationUrl);
             this.finishedSteps.set(job.id,{delivery:delivery.id,tab:body.tabId,url:conversationUrl});
             if(this.finishedSteps.size>100)this.finishedSteps.delete(this.finishedSteps.keys().next().value);
@@ -359,11 +492,11 @@ class Bridge extends EventEmitter {
             return reply(200,{status:'completed'});
           }
           const children = result.children;
-          if (!Array.isArray(children) || children.length > 5 || children.some(child => child.status !== 'review' || child.agentParentId !== job.id || this.jobs.has(child.id)) || new Set(children.map(child => child.id)).size !== children.length) throw new Error('Invalid conversation proposals.');
+          if (!Array.isArray(children) || children.length > 10 || children.some(child => child.status !== 'review' || child.agentParentId !== job.id || this.jobs.has(child.id)) || new Set(children.map(child => child.id)).size !== children.length) throw new Error('Invalid conversation proposals.');
           if ([...this.jobs.values()].filter(item => !TERMINAL.has(item.status)).length - 1 + children.length > 10) throw new Error('Too many pending edits. Finish or cancel existing proposals before retrying.');
           // Commit the result and all children together, only after validation.
           if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
-          job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.commands = Array.isArray(result.commands) ? result.commands : []; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
+          job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.fileUpload = null; job.streamText = ''; job.commands = Array.isArray(result.commands) ? result.commands : []; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
           this.reserveSnapshots(children.length, job.id);
           for (const child of children) this.jobs.set(child.id, child);
           this.changed(job);
@@ -371,7 +504,7 @@ class Bridge extends EventEmitter {
         } catch (error) {
           if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
           if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
-          job.status = 'failed'; job.conversationUrl=conversationUrl; job.error = error.message; job.targets = []; job.prompt = '';
+          job.status = 'failed'; job.conversationUrl=conversationUrl; job.error = error.message; job.fileUpload = null; job.streamText = ''; job.targets = []; job.prompt = '';
           this.changed(job);
           return reply(200, { status: job.status });
         } finally { job.completing = false; }
@@ -384,6 +517,7 @@ class Bridge extends EventEmitter {
         if (!job.delivery || body.deliveryId !== job.delivery.id || body.tabId !== job.delivery.tabId) return reply(409, { error: 'Send does not match the current Gemini delivery.' });
         if (job.status !== 'delivered') return reply(409, {error:'This request is no longer waiting to be sent.'});
         if (body.action === 'claim') {
+          if(job.fileUpload && body.attachmentName!==job.fileUpload.name)return reply(409,{error:'Verify the ZIP attachment before sending.'});
           // Legacy workers would click immediately after their reservation.
           if (body.clickProtocol !== 1) return reply(409, {error:'Update both Gemini Edit extensions before sending.'});
           if(job.requestedModel&&body.requestedModel!==job.requestedModel)return reply(409,{error:'Model preference not verified. Update both Gemini Edit extensions.'});
@@ -438,6 +572,7 @@ class Bridge extends EventEmitter {
       try { boundedText(body.text, 'Replacement'); }
       catch (error) { return reply(400, { error: error.message }); }
       job.proposal = { text: body.text, receivedAt: Date.now() };
+      job.streamText = '';
       job.status = 'review';
       this.changed(job);
       // A response only stages a proposal. The browser has no apply-edit endpoint.

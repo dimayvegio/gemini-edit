@@ -27,7 +27,7 @@ function createSessions(){
   }
   function remove(id){get(id);items.delete(id);if(active===id){active=[...items.keys()].at(-1)||null;if(!active)create();}}
   function reset(id=active){const previous=get(id),replacement={id:randomUUID(),title:previous.title,url:null,uncertain:false};items.delete(id);items.set(replacement.id,replacement);if(active===id)active=replacement.id;return replacement;}
-  function list(jobs){return [...items.values()].reverse().map(item=>({id:item.id,title:item.title,uncertain:item.uncertain,active:[...jobs.values()].some(j=>j.sessionId===item.id&&['pending','delivered'].includes(j.status))}));}
+  function list(jobs){return [...items.values()].reverse().map(item=>{let active=false,hasJobs=false;for(const j of jobs.values()){if(j.sessionId!==item.id)continue;if(['chat','agent'].includes(j.kind))hasJobs=true;if(['pending','delivered','tool-confirm'].includes(j.status))active=true;}return {id:item.id,title:item.title,uncertain:item.uncertain,tasks:item.tasks===true,started:Boolean(item.url||item.uncertain||hasJobs),active};});}
   function snapshot(){return {active,items:[...items.values()].map(item=>({...item}))};}
   function restore(saved){
     items.clear();

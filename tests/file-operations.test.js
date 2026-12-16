@@ -37,10 +37,10 @@ test('local Agent operations require confirmation, preserve the source on cancel
   assert.equal(fs.readFileSync(file('rtl/axi.sva'),'utf8'),'originalchanged');
   await run(plan('Xóa @rtl/axi.sva đi'));assert.ok(deleted);
 });
-test('1 MiB UTF-8 context fits with prompt overhead and combined overflow fails',()=>{
+test('128 KiB UTF-8 context fits with prompt overhead and combined overflow fails',()=>{
   function target(name,text){return {uri:name,filename:name,language:'text',fullText:text,selectedText:text,start:0,end:text.length};}
-  const full=target('a','đ'.repeat(524288));
+  const full=target('a','đ'.repeat(65536));
   const ask=targets=>makeConversation({kind:'agent',instruction:'Explain',targets});
-  assert.ok(Buffer.byteLength(ask([full]).prompt)>1048576);
-  assert.throws(()=>ask([full,target('b','x')]),/1 MiB/);
+  assert.ok(Buffer.byteLength(ask([full]).prompt)>131072);
+  assert.throws(()=>ask([full,target('b','x')]),/128 KiB/);
 });

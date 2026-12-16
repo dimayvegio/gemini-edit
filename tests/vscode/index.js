@@ -176,14 +176,32 @@ async function run() {
         }
       }
     }
+    const originalVersion=document.version;
     const lenses=await queryProvider('vscode.executeCodeLensProvider',document.uri,50);
-    const toggles=lenses.filter(l=>l.command?.command==='geminiEdit.toggleChange');
-    assert.equal(toggles.length,2);
-    await vscode.commands.executeCommand(toggles[1].command.command,...toggles[1].command.arguments);
+    const undoLenses=lenses.filter(l=>l.command?.command==='geminiEdit.undoHunk');
+    assert.equal(undoLenses.length,2);
+    assert.equal(lenses.filter(l=>l.command?.command==='geminiEdit.keepHunk').length,2);
+    assert.equal(document.getText(),beforeInline+sample,'Inline preview must leave the source untouched');
+    await vscode.commands.executeCommand('geminiEdit.nextDiff');
+    assert.equal(vscode.window.activeTextEditor.document.uri.scheme,'gemini-edit');
+    const inlineDiff = vscode.window.activeTextEditor.document;
+    await vscode.commands.executeCommand('geminiEdit.closeInline',inlineId);
+    assert.equal(document.version,originalVersion);
+    await vscode.commands.executeCommand('geminiEdit.inlineReview');
+    await vscode.commands.executeCommand(undoLenses[1].command.command,...undoLenses[1].command.arguments);
+    assert.equal(document.version,originalVersion);
     assert.equal(document.getText(),beforeInline+sample);
+    const kept=beforeInline+sample.replace('1','3');
+    for(let i=0;i<50 && inlineDiff.getText()!==kept;i++)await new Promise(resolve=>setTimeout(resolve,30));
+    assert.equal(inlineDiff.getText(),kept,'An open Full diff reflects rejected blocks');
     await vscode.commands.executeCommand('geminiEdit.applySelected');
-    assert.equal(document.getText(),beforeInline+sample.replace('1','3'));
-    await vscode.commands.executeCommand('undo');
+    assert.equal(document.getText(),kept);
+    await vscode.commands.executeCommand('workbench.action.focusActiveEditorGroup');
+    await vscode.commands.executeCommand('undo',document.uri);
+    assert.equal(document.getText(),beforeInline+sample);
+    await vscode.commands.executeCommand('redo',document.uri);
+    assert.equal(document.getText(),kept);
+    await vscode.commands.executeCommand('undo',document.uri);
     assert.equal(document.getText(),beforeInline+sample);
     await document.save();
     editor=await vscode.window.showTextDocument(document);

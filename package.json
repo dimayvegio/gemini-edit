@@ -1,6 +1,6 @@
 {
   "name": "gemini-edit",
-  "version": "1.9.6",
+  "version": "1.9.19",
   "private": true,
   "description": "A dependency-free bridge between VS Code and the Gemini website.",
   "scripts": {

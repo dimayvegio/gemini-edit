@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { MAX_CONTEXT, boundedText, assertFresh, replacementDocument } = require('./model');
+const { MAX_CONTEXT, MAX_TEXT, boundedText, assertFresh, replacementDocument } = require('./model');
 const { assertWorkspacePath, assertSafeText, assertDistinctJobs } = require('./security');
 
 function createEditorSecurity({vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview}) {
@@ -41,7 +41,7 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     const stat = fs.lstatSync(canonicalPath, { throwIfNoEntry: false });
     if (stat) {
       if (!stat.isFile()) throw Error('Target path is not a regular file: ' + filename);
-      if (stat.size > 64 * 1024) throw Error('Target file exceeds 64 KiB: ' + filename);
+      if (stat.size > MAX_TEXT) throw Error('Target file exceeds 256 KiB: ' + filename);
       return { exists: true, uri, canonicalPath, filename, createRoot: root };
     }
     return { exists: false, target: newTarget(root, filename) };
@@ -77,7 +77,7 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     for(const item of selected) {
       assertFile(item.uri);
       // Size check before opening large local files. Unsaved editor text is checked again.
-      if(fs.statSync(assertFile(item.uri)).size>MAX_CONTEXT) throw new Error('Context attachment exceeds 1 MiB: '+item.label);
+      if(fs.statSync(assertFile(item.uri)).size>MAX_CONTEXT) throw new Error('Context attachment exceeds 128 KiB: '+item.label);
       const doc=await vscode.workspace.openTextDocument(item.uri);
       assertSafeText(boundedText(doc.getText(),'Context attachment',MAX_CONTEXT));
       docs.push(doc);

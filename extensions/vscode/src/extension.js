@@ -7,6 +7,7 @@ const { createChatPanel } = require('./chat-panel');
 const { Bridge } = require('./bridge');
 const { registerCodeActions } = require('./code-actions');
 const { makeJob, replacementDocument, assertFresh, boundedText, publicJob, TERMINAL, continuationSnapshot } = require('./model');
+const { errorCounts, diffErrors } = require('./diagnostics-diff');
 
 const {openStorage,restore}=require('./storage');
 let flush;
@@ -40,8 +41,19 @@ async function activate(context) {
     if (!bridge?.port) throw new Error('The local bridge is unavailable. Check the Gemini Edit output channel and reload this window.');
     return bridge;
   }
-  function updateStatus() {
+  function updateStatus(changedJob) {
     inline.prune();
+    if (changedJob?.status === 'review' && changedJob.proposal) {
+      const {proposed} = previewUris(changedJob);
+      const key = proposed.toString();
+      if (snapshots.has(key)) {
+        const text = inline.expectedText(changedJob.id) ?? replacementDocument(changedJob, changedJob.proposal.text);
+        if (text !== snapshots.get(key)) {
+          snapshots.set(key, text);
+          changes.fire(proposed);
+        }
+      }
+    }
     const jobs = bridge ? [...bridge.jobs.values()].filter((job) => !TERMINAL.has(job.status)) : [];
     const connected = bridge && Date.now() - bridge.lastSeen < 8000;
     status.text = `$(sparkle) Gemini${jobs.length ? ` · ${jobs.length}` : ''}${connected ? ' $(plug)' : ''}`;
@@ -55,9 +67,10 @@ async function activate(context) {
     }
     chat.render();
   }
+  let inline = null;
   const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
   const chat = createChatPanel({ storage, workspaceState:context.workspaceState, vscode, security, requireBridge, captureTarget, documentSnapshot, preview,
-    reviewInline:job=>inline.start(job),acceptProposal:job=>inline.apply(job),rejectProposal:reject, report });
+    reviewInline:job=>inline.start(job),acceptProposal:job=>inline.apply(job),acceptGroup:(parent,children)=>acceptGroup(parent,children),openMultiDiff:children=>openMultiDiff(children),viewAppliedDiff:job=>viewAppliedDiff(job),rejectProposal:reject, report });
   context.subscriptions.push({dispose:chat.dispose});
 
   function documentSnapshot(document) {
@@ -88,13 +101,84 @@ async function activate(context) {
     }
     const uris = previewUris(job);
     snapshots.set(uris.original.toString(), job.fullText);
-    snapshots.set(uris.proposed.toString(), replacementDocument(job, job.proposal.text));
+    snapshots.set(uris.proposed.toString(), inline.expectedText(job.id) ?? replacementDocument(job, job.proposal.text));
+    changes.fire(uris.proposed);
     await vscode.commands.executeCommand('vscode.diff', uris.original, uris.proposed, `Gemini Edit: ${job.newFile?'[New] ':''}${job.filename}${job.selectionOnly?" · L"+job.lines:""}`, { preview: false });
     if (notify && bridge.jobs.get(job.id)===job && job.status==='review') {
       void vscode.window.showInformationMessage('Gemini Edit: Review the diff, then accept or reject the edit.', 'Accept', 'Reject').then((choice) => {
-        if (choice === 'Accept') return accept(job);
+        if (choice === 'Accept') return inline.apply(job);
         if (choice === 'Reject') return reject(job);
       }).catch(report);
+    }
+  }
+  const autoApplied = new WeakSet();
+  const diagTimers = new Set();
+  context.subscriptions.push({ dispose: () => { for (const d of diagTimers) { clearTimeout(d); d?.dispose?.(); } diagTimers.clear(); } });
+  function snapshotDiagnostics(uris) {
+    const map = new Map();
+    if (!vscode.languages?.getDiagnostics) return map;
+    for (const u of uris) {
+      if (!u) continue;
+      try {
+        map.set(u, errorCounts(vscode.languages.getDiagnostics(vscode.Uri.parse(u)) || []));
+      } catch {}
+    }
+    return map;
+  }
+  function schedulePostEditCheck(parentJob, appliedChildren, preErrors) {
+    if (!parentJob || !vscode.languages?.getDiagnostics || !appliedChildren.length) return;
+    const watched = new Set(appliedChildren.map(c => c.uri).filter(Boolean));
+    let debounceTimer = null, maxTimer = null, sub = null, finished = false;
+    const cleanup = () => {
+      if (debounceTimer) { clearTimeout(debounceTimer); diagTimers.delete(debounceTimer); debounceTimer = null; }
+      if (maxTimer) { clearTimeout(maxTimer); diagTimers.delete(maxTimer); maxTimer = null; }
+      if (sub) { try { sub.dispose(); } catch {} diagTimers.delete(sub); sub = null; }
+    };
+    const evaluate = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      if (bridge?.jobs.get(parentJob.id) !== parentJob) return;
+      const existing = Array.isArray(parentJob.postEditErrors) ? parentJob.postEditErrors : [];
+      const seen = new Set(existing.map(e => `${e.uri}:${e.line}:${e.message}`));
+      const combined = [...existing];
+      for (const child of appliedChildren) {
+        if (combined.length >= 15) break;
+        try {
+          const uri = vscode.Uri.parse(child.uri);
+          const prev = preErrors.get(child.uri) || new Map();
+          const nowList = vscode.languages.getDiagnostics(uri) || [];
+          for (const err of diffErrors(prev, nowList, 15 - combined.length)) {
+            const dedup = `${child.uri}:${err.line}:${err.message}`;
+            if (seen.has(dedup)) continue;
+            seen.add(dedup);
+            combined.push({ uri: child.uri, filename: child.filename, line: err.line, message: err.message });
+            if (combined.length >= 15) break;
+          }
+        } catch {}
+      }
+      if (combined.length > existing.length) {
+        parentJob.postEditErrors = combined;
+        bridge.changed(parentJob);
+      }
+    };
+    const arm = (delayMs) => {
+      if (finished) return;
+      if (debounceTimer) { clearTimeout(debounceTimer); diagTimers.delete(debounceTimer); }
+      debounceTimer = setTimeout(evaluate, delayMs);
+      debounceTimer.unref?.();
+      diagTimers.add(debounceTimer);
+    };
+    arm(1500);
+    maxTimer = setTimeout(evaluate, 6000);
+    maxTimer.unref?.();
+    diagTimers.add(maxTimer);
+    if (typeof vscode.languages.onDidChangeDiagnostics === 'function') {
+      sub = vscode.languages.onDidChangeDiagnostics((e) => {
+        if (finished) return;
+        if (e?.uris?.some(u => watched.has(u?.toString?.()))) arm(800);
+      });
+      if (sub) diagTimers.add(sub);
     }
   }
   async function accept(job,selected,stillCurrent) {
@@ -113,9 +197,15 @@ async function activate(context) {
         job.error=error.message;
         throw error;
       } finally { bridge.changed(job); }
-      if(!job.agentParentId)await vscode.window.showTextDocument(vscode.Uri.parse(job.uri),{preview:false});
+      if(job.agentParentId){
+        const parent = bridge.jobs.get(job.agentParentId);
+        if (parent && !autoApplied.has(parent)) schedulePostEditCheck(parent, [job], new Map());
+        return;
+      }
+      await vscode.window.showTextDocument(vscode.Uri.parse(job.uri),{preview:false});
       return;
     }
+    const preErrors = job.agentParentId ? snapshotDiagnostics([job.uri]) : new Map();
     const document = await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
     assertReviewable(job);
     try { assertFresh(job, documentSnapshot(document)); }
@@ -136,8 +226,15 @@ async function activate(context) {
         start: job.start, end: job.start + insertedLength
       } : null;
       job.status = 'applied';
+      if (job.agentParentId && job.continuation && vscode.workspace.getConfiguration('geminiEdit').get('autoSaveAppliedEdits', false) && document.isDirty) {
+        await document.save?.();
+      }
       bridge.changed(job);
-      if(job.agentParentId)return;
+      if (job.agentParentId) {
+        const parent = bridge.jobs.get(job.agentParentId);
+        if (parent && !autoApplied.has(parent)) schedulePostEditCheck(parent, [job], preErrors);
+        return;
+      }
       await vscode.window.showTextDocument(document, { preview: false });
       void vscode.window.showInformationMessage('Gemini Edit: Applied. Use Undo to revert. The file has not been saved automatically.');
     } catch (error) {
@@ -145,8 +242,67 @@ async function activate(context) {
       throw error;
     }
   }
+  async function viewAppliedDiff(job) {
+    if (!job || typeof job.fullText !== 'string' || !job.uri) {
+      throw new Error('Original snapshot is no longer available for this file.');
+    }
+    const uris = previewUris(job);
+    snapshots.set(uris.original.toString(), job.fullText);
+    changes.fire(uris.original);
+    let rightUri = vscode.Uri.parse(job.uri);
+    if (job.status !== 'applied') {
+      const text = job.proposal ? replacementDocument(job, job.proposal.text) : job.fullText;
+      snapshots.set(uris.proposed.toString(), text);
+      changes.fire(uris.proposed);
+      rightUri = uris.proposed;
+    }
+    await vscode.commands.executeCommand('vscode.diff', uris.original, rightUri, `Gemini Edit: ${job.filename} (Before ↔ Applied)`, { preview: false });
+  }
+  async function openMultiDiff(childJobs) {
+    const all = (childJobs || []).filter(Boolean);
+    const rev = all.filter(c => c.status === 'review');
+    const targets = rev.length ? rev : all.filter(c => c.status === 'applied' && typeof c.fullText === 'string' && c.uri);
+    if (!targets.length) throw new Error('No proposals available to compare.');
+    const resources = [];
+    for (const child of targets) {
+      const fileUri = vscode.Uri.parse(child.uri);
+      const uris = previewUris(child);
+      if (child.status === 'review') {
+        assertReviewable(child);
+        if (!child.newFile) {
+          const doc = await vscode.workspace.openTextDocument(fileUri);
+          assertReviewable(child);
+          assertFresh(child, documentSnapshot(doc));
+        }
+        snapshots.set(uris.original.toString(), child.fullText);
+        const proposed = inline?.has?.(child.id) ? inline.expectedText(child.id) : replacementDocument(child, child.proposal.text);
+        snapshots.set(uris.proposed.toString(), proposed);
+        changes.fire(uris.original);
+        changes.fire(uris.proposed);
+        resources.push([fileUri, uris.original, uris.proposed]);
+      } else {
+        snapshots.set(uris.original.toString(), child.fullText);
+        changes.fire(uris.original);
+        resources.push([fileUri, uris.original, fileUri]);
+      }
+    }
+    try {
+      await vscode.commands.executeCommand('vscode.changes', `Gemini Edit: ${resources.length} changed file(s)`, resources);
+    } catch {
+      for (const child of targets) {
+        if (child.status === 'review') await preview(child, false);
+        else await viewAppliedDiff(child);
+      }
+    }
+  }
+  function acceptGroup(parentJob, childJobs, automatic = false) {
+    return require('./agent-batch').acceptGroup(parentJob, childJobs, automatic, {
+      vscode, bridge, security, inline, chat, assertReviewable, documentSnapshot, snapshotDiagnostics, schedulePostEditCheck
+    });
+  }
   function reject(job) {
     if (!job || job.status !== 'review') throw new Error('This proposal is no longer available.');
+    if (inline?.has?.(job.id)) return inline.revert(job, true);
     job.status = 'rejected';
     bridge.changed(job);
   }
@@ -266,7 +422,7 @@ async function activate(context) {
     if (job.status === 'review') {
       const action = await vscode.window.showQuickPick(['Preview diff', 'Accept edit', 'Reject edit']);
       if (action === 'Preview diff') return preview(job, false);
-      if (action === 'Accept edit') return accept(job);
+      if (action === 'Accept edit') return inline.apply(job);
       if (action === 'Reject edit') return reject(job);
     } else if (['pending', 'delivered'].includes(job.status)) {
       const action = await vscode.window.showQuickPick(['Keep waiting', 'Cancel request']);
@@ -282,7 +438,7 @@ async function activate(context) {
   const register = (name, handler) => context.subscriptions.push(vscode.commands.registerCommand(`geminiEdit.${name}`, async (...args) => {
     try { return await handler(...args); } catch (error) { report(error); }
   }));
-  const inline=require('./inline-review').installInline({vscode,context,register,pickJob,assertReviewable,documentSnapshot,accept,reject,getBridge:()=>bridge});
+  inline=require('./inline-review').installInline({vscode,context,register,pickJob,assertReviewable,documentSnapshot,accept,reject,getBridge:()=>bridge});
   registerCodeActions(vscode, context);
   register('explainSelection', (uri, range) => chat.runQuickAction({ action: 'explain', uri, range }));
   register('fixSelection', (uri, range) => chat.runQuickAction({ action: 'fix', uri, range }));
@@ -354,12 +510,12 @@ async function activate(context) {
     const selection = new vscode.Range(document.positionAt(job.start), document.positionAt(job.end));
     await vscode.window.showTextDocument(document, { preview: false, selection });
   });
-  register('accept', async (uri) => { const job = await pickJob(uri); if (job) await accept(job); });
-  register('reject', async (uri) => { const job = await pickJob(uri); if (job) reject(job); });
+  register('accept', async (uri) => { const job = await pickJob(uri); if (job) await inline.apply(job); });
+  register('reject', async (uri) => { const job = await pickJob(uri); if (job) await reject(job); });
   context.subscriptions.push(vscode.workspace.onDidChangeTextDocument((event) => {
     if (!bridge) return;
+    const changedUri = event.document.uri.toString();
     for (const job of bridge.jobs.values()) {
-      const changedUri = event.document.uri.toString();
       const target = job.uri === changedUri ? job : job.kind === 'agent' && job.targets?.find(item => item.uri === changedUri);
       if (target && ['pending', 'delivered', 'review'].includes(job.status)) {
         // Saving a dirty editor can fire an empty change event. A real
@@ -380,7 +536,6 @@ async function activate(context) {
       bridge.revocation=storage?.forget();
       bridge.revocation?.catch(report);
     });
-    const autoApplied = new WeakSet();
     bridge.on('remoteDeleteResult', ({url,done}) => {
       if (done) void vscode.window.showInformationMessage('Gemini Edit: Entire conversation deleted in Gemini.');
       else void vscode.window.showWarningMessage('Gemini Edit: Local chat deleted. Could not verify deletion in Gemini. Check '+url);
@@ -388,21 +543,18 @@ async function activate(context) {
     bridge.on('change', updateStatus);
     bridge.on('change', async job => {
       if (job?.kind !== 'agent' || job.status !== 'completed' || !job.childIds?.length) return;
-      if (job.autoAccept || chat.isAutoAccept?.()) {
+      if (job.autoAccept === true && chat.isAutoAccept()) {
         if (autoApplied.has(job)) return;
         autoApplied.add(job);
-        let applied = 0;
-        for (const id of job.childIds) {
-          const child = bridge.jobs.get(id);
-          if (child?.status !== 'review') continue;
-          try { await accept(child); applied++; }
-          catch (error) { output.appendLine(error.message); report(error); }
-        }
-        if (applied > 0) {
-          updateStatus();
-          if (vscode.workspace.getConfiguration('geminiEdit').get('notifyOnCompletion',false))
-            void vscode.window.showInformationMessage(`Gemini Edit: Auto-accepted ${applied} file change(s). Use Restore checkpoint or Undo to revert.`);
-        }
+        const childJobs = job.childIds.map(id => bridge.jobs.get(id)).filter(Boolean);
+        try {
+          const applied = await acceptGroup(job, childJobs, true);
+          if (applied > 0) {
+            updateStatus();
+            if (vscode.workspace.getConfiguration('geminiEdit').get('notifyOnCompletion',false))
+              void vscode.window.showInformationMessage(`Gemini Edit: Auto-accepted ${applied} file change(s). Use Restore checkpoint or Undo to revert.`);
+          }
+        } catch (error) { output.appendLine(error.message); report(error); }
         return;
       }
       if (job.sessionId !== chat.sessions.active || job.childIds.length !== 1) return;
@@ -410,6 +562,7 @@ async function activate(context) {
       if (child?.status === 'review' && !child.newFile) void inline.start(child, true).catch(error => output.appendLine(error.message));
     });
     bridge.on('change',job=>void chat.notify(job).catch(report));
+    bridge.on('stream', payload => chat.onStream?.(payload));
     bridge.on('bridgeError', (error) => output.appendLine(error.message));
     const port=saved?.preferred===preferred?saved.port:preferred;
     await bridge.start(port);

@@ -2,148 +2,194 @@
 const {diffHunks,combine}=require('./hunks');
 const {assertFresh,replacementDocument}=require('./model');
 
+// Preview against the captured source. Only accept() ever writes to the document.
 function installInline({vscode,context,register,pickJob,assertReviewable,documentSnapshot,accept,reject,getBridge}) {
   const reviews=new Map();
   const refresh=new vscode.EventEmitter();
-  const removal=vscode.window.createTextEditorDecorationType({
-    backgroundColor:new vscode.ThemeColor('diffEditor.removedTextBackground')
+  const decoration=kind=>vscode.window.createTextEditorDecorationType({
+    isWholeLine:true,backgroundColor:new vscode.ThemeColor('diffEditor.'+kind+'LineBackground'),
+    borderWidth:'0 0 0 3px',borderStyle:'solid',
+    borderColor:new vscode.ThemeColor('editorGutter.'+(kind==='inserted'?'added':'deleted')+'Background'),
+    after:{color:new vscode.ThemeColor('editorCodeLens.foreground'),margin:'0 0 0 1.5em'}
   });
-  const addition=vscode.window.createTextEditorDecorationType({
-    after:{backgroundColor:new vscode.ThemeColor('diffEditor.insertedTextBackground'),margin:'0 0 0 2em'}
-  });
-  const range=(doc,job,h)=>new vscode.Range(doc.positionAt(job.start+h.start),doc.positionAt(job.start+h.end));
+  const addedLine=decoration('inserted'),removedLine=decoration('removed');
+  const byId=id=>[...reviews.values()].find(r=>r.job.id===id);
+  const expectedText=id=>byId(id)?.expected??null;
+  function recompute(r){
+    const {job,hunks,states}=r;
+    const included=new Set();
+    r.pending=[];
+    for(const [index,h] of hunks.entries()){
+      if(states[index]!=='reverted')included.add(index);
+      if(states[index]==='pending')r.pending.push({...h,index,start:job.start+h.start,end:job.start+h.end});
+    }
+    r.slice=combine(job.fullText.slice(job.start,job.end),hunks,included);
+    r.expected=job.fullText.slice(0,job.start)+r.slice+job.fullText.slice(job.end);
+    job.partialReview=states.includes('reverted');
+  }
+  function active(doc){
+    const r=reviews.get(doc.uri.toString());
+    return r && !r.busy && doc.version===r.job.version && doc.getText()===r.job.fullText?r:null;
+  }
   function paint(){
     for(const editor of vscode.window.visibleTextEditors){
-      const doc=editor.document,review=reviews.get(doc.uri.toString());
-      const red=[],green=[];
-      if(review && review.job.version===doc.version){
-        const {job,hunks,kept}=review;
-        for(const [index,h] of hunks.entries()){
-          if(!kept.has(index))continue;
-          const span=range(doc,job,h);
-          const hover=new vscode.MarkdownString();
-          if(h.removed)hover.appendText('Remove\n').appendCodeblock(h.removed,doc.languageId);
-          if(h.added)hover.appendText('Insert\n').appendCodeblock(h.added,doc.languageId);
-          if(h.removed)red.push({range:span,hoverMessage:hover});
-          const text=h.added.replace(/\r?\n/g,' ↵ ').replace(/\t/g,'    ');
-          const summary=text?'＋ '+text.slice(0,140)+(text.length>140?'…':''):'− Delete';
-          green.push({range:new vscode.Range(span.start,span.start),hoverMessage:hover,
-            renderOptions:{after:{contentText:summary}}});
-        }
+      const doc=editor.document,added=[],removed=[];
+      for(const h of active(doc)?.pending || []){
+        const hover=new vscode.MarkdownString();
+        if(h.removed)hover.appendText('Original\n').appendCodeblock(h.removed,doc.languageId);
+        if(h.added)hover.appendText('Proposed\n').appendCodeblock(h.added,doc.languageId);
+        const last=Math.max(h.start,h.end-(h.removed.endsWith('\n')?1:0));
+        const label=h.added?'→ '+h.added.trim().replace(/\s+/g,' ').slice(0,110):'− Delete';
+        (h.added?added:removed).push({
+          range:new vscode.Range(doc.positionAt(h.start),doc.positionAt(last)),hoverMessage:hover,
+          renderOptions:{after:{contentText:label+' (hover for diff)'}}
+        });
       }
-      editor.setDecorations(removal,red);
-      editor.setDecorations(addition,green);
+      editor.setDecorations(addedLine,added);
+      editor.setDecorations(removedLine,removed);
     }
     refresh.fire();
   }
-  function clear(review){
-    delete review.job.inlineReview;
-    delete review.job.partialReview;
-    reviews.delete(review.job.uri);
+  function syncContext(){
+    void vscode.commands.executeCommand('setContext','geminiEdit.inlineReviewActive',reviews.size>0);
+    paint();
+  }
+  function clear(r){
+    delete r.job.inlineReview;
+    delete r.job.partialReview;
+    reviews.delete(r.job.uri);
   }
   function prune(){
-    let changed=false;
-    for(const review of reviews.values()){
-      const job=review.job;
-      if(job.status!=='review'||getBridge()?.jobs.get(job.id)!==job){clear(review);changed=true;}
+    const count=reviews.size;
+    for(const r of reviews.values()){
+      if(r.job.status!=='review'||getBridge()?.jobs.get(r.job.id)!==r.job)clear(r);
     }
-    if(changed)paint();
+    if(count!==reviews.size)syncContext();
   }
   const provider=vscode.languages.registerCodeLensProvider({scheme:'file'},{
     onDidChangeCodeLenses:refresh.event,
     provideCodeLenses(doc){
-      const review=reviews.get(doc.uri.toString());
-      if(!review || review.job.version!==doc.version)return [];
-      const {job,hunks,kept}=review;
+      const r=active(doc);
+      if(!r)return [];
       const lenses=[];
-      for(const [index,h] of hunks.entries()){
-        const pos=range(doc,job,h).start;
-        const lens=(title,command)=>lenses.push(new vscode.CodeLens(new vscode.Range(pos,pos),
-          {title,command:'geminiEdit.'+command,arguments:[job.id,index]}));
-        if(hunks.length>1)lens((kept.has(index)?'Skip ':'Include ')+(index+1)+'/'+hunks.length,'toggleChange');
-        if(kept.size)lens(hunks.length===1?'$(check) Accept':'$(check) Apply '+kept.size+' selected','applySelected');
-        lens(hunks.length===1?'$(close) Reject':'$(close) Reject all','rejectInline');
-        lens('Hide','closeInline');
+      for(const h of r.pending){
+        const p=doc.positionAt(h.start),span=new vscode.Range(p,p);
+        const lens=(title,command)=>lenses.push(new vscode.CodeLens(span,{
+          title,command:'geminiEdit.'+command,arguments:[r.job.id,h.index]
+        }));
+        lens('$(check) Keep','keepHunk');
+        lens('$(discard) Undo','undoHunk');
+        if(r.pending.length>1){
+          lens('$(arrow-up) Prev','prevHunk');
+          lens('$(arrow-down) Next','nextHunk');
+          lens('$(check-all) Keep all','applySelected');
+          lens('$(close-all) Undo all','rejectInline');
+        }
       }
       return lenses;
     }
   });
-  context.subscriptions.push(provider,refresh,removal,addition,vscode.window.onDidChangeVisibleTextEditors(paint));
+  context.subscriptions.push(provider,refresh,addedLine,removedLine,vscode.window.onDidChangeVisibleTextEditors(paint));
+  const visible=job=>vscode.window.visibleTextEditors.find(e=>e.document.uri.toString()===job.uri);
   async function start(job,automatic=false){
-    if(!job)return;
-    const visible=()=>vscode.window.visibleTextEditors.find(e=>e.document.uri.toString()===job.uri);
-    if(automatic && (!visible() || reviews.has(job.uri)))return;
+    if(!job || (automatic && (!visible(job)||reviews.has(job.uri))))return;
     assertReviewable(job);
-    if(job.newFile)throw Error('Review a new file as a whole in the diff editor.');
+    if(job.newFile)throw Error('Review a new file in the diff editor.');
     const doc=await vscode.workspace.openTextDocument(vscode.Uri.parse(job.uri));
+    const editor=automatic?visible(job):await vscode.window.showTextDocument(doc,{preview:false,viewColumn:visible(job)?.viewColumn||vscode.ViewColumn.One});
+    if(!editor)return;
     assertReviewable(job);
     assertFresh(job,documentSnapshot(doc));
-    let review=reviews.get(job.uri);
-    if(review && review.job!==job)throw Error('Finish the existing inline review for this file first.');
-    if(!review){
+    let r=reviews.get(job.uri);
+    if(r && r.job!==job)throw Error('Finish the existing inline review for this file first.');
+    if(!r){
       const full=replacementDocument(job,job.proposal.text);
-      const before=job.fullText.slice(job.start,job.end);
       const after=full.slice(job.start,full.length-(job.fullText.length-job.end));
-      const hunks=diffHunks(before,after);
+      const hunks=diffHunks(job.fullText.slice(job.start,job.end),after);
       if(!hunks.length)return vscode.window.showInformationMessage('Gemini Edit: No changes in this proposal.');
-      review={job,before,hunks,kept:new Set(hunks.keys())};
-      reviews.set(job.uri,review);
+      r={job,hunks,states:hunks.map(()=>'pending'),busy:false};
+      recompute(r);
+      reviews.set(job.uri,r);
       job.inlineReview=true;
+      getBridge().changed(job);
     }
-    try {
-      const editor=automatic?visible():await vscode.window.showTextDocument(doc,{
-        preview:false,viewColumn:visible()?.viewColumn||vscode.ViewColumn.One
-      });
-      if(!editor){clear(review);return;}
-      assertReviewable(job);
-      assertFresh(job,documentSnapshot(doc));
-      paint();
-      if(!automatic)editor.revealRange(range(doc,job,review.hunks[0]),vscode.TextEditorRevealType.InCenterIfOutsideViewport);
-    }catch(e){if(reviews.get(job.uri)===review)clear(review);paint();throw e;}
+    syncContext();
+    if(!automatic && r.pending[0]){
+      const p=doc.positionAt(r.pending[0].start);
+      editor.revealRange(new vscode.Range(p,p),vscode.TextEditorRevealType.InCenterIfOutsideViewport);
+    }
+  }
+  function current(id){
+    const r=id?byId(id):reviews.get(vscode.window.activeTextEditor?.document.uri.toString());
+    if(!r||r.busy)throw Error('Focus the file with the active inline review.');
+    assertReviewable(r.job);
+    return r;
+  }
+  function nearest(r,index){
+    if(Number.isInteger(index))return r.pending.find(h=>h.index===index);
+    const editor=visible(r.job);
+    if(!editor)return r.pending[0];
+    const cursor=editor.document.offsetAt(editor.selection.active);
+    const dist=h=>Math.max(0,h.start-cursor,cursor-h.end);
+    return r.pending.reduce((best,h)=>!best||dist(h)<dist(best)?h:best,null);
+  }
+  function revert(job,markRejected=true){
+    const r=byId(job.id);
+    if(r){clear(r);syncContext();}
+    if(markRejected)return reject(job);
+    getBridge().changed(job);
+  }
+  async function apply(job){
+    const r=byId(job.id);
+    if(!r)return accept(job);
+    if(r.busy)return;
+    if(r.states.every(s=>s==='reverted'))return revert(job);
+    r.busy=true;
+    try{await accept(job,r.slice,()=>byId(job.id)===r);}
+    finally{r.busy=false;prune();paint();}
+  }
+  function update(r){
+    recompute(r);
+    if(!r.pending.length)return apply(r.job);
+    getBridge().changed(r.job);
+    paint();
+  }
+  function decide(id,index,state){
+    const r=current(id),h=nearest(r,index);
+    if(!h)return;
+    r.states[h.index]=state;
+    return update(r);
+  }
+  function step(id,index,delta){
+    const r=current(id),editor=visible(r.job),h=nearest(r,index);
+    if(!editor||!h)return;
+    const next=r.pending[(r.pending.indexOf(h)+delta+r.pending.length)%r.pending.length];
+    const p=editor.document.positionAt(next.start);
+    editor.selection=new vscode.Selection(p,p);
+    editor.revealRange(new vscode.Range(p,p),vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }
   register('inlineReview',async uri=>start(await pickJob(uri)));
-  function current(id){
-    const review=reviews.get(vscode.window.activeTextEditor?.document.uri.toString());
-    if(!review || (id && typeof id==='string' && review.job.id!==id))throw Error('Focus the source file with the current inline review.');
-    assertReviewable(review.job);
-    return review;
-  }
-  register('toggleChange',(id,index)=>{
-    const {kept,hunks,job}=current(id);
-    if(!Number.isInteger(index)||!hunks[index])return;
-    if(kept.has(index))kept.delete(index);else kept.add(index);
-    job.partialReview=kept.size!==hunks.length;
-    getBridge().changed(job);
-    paint();
-  });
-  register('closeInline',id=>{const review=current(id);clear(review);paint();getBridge().changed(review.job);});
-  register('chooseChanges',async id=>{
-    const review=current(id);
-    const doc=vscode.window.activeTextEditor.document;
-    const {job,hunks,kept}=review;
-    const choices=hunks.map((h,index)=>({
-      label:'Line '+(doc.positionAt(job.start+h.start).line+1)+' · '+(h.removed?h.added?'Replace':'Delete':'Insert'),
-      description:h.removed.slice(0,140).replace(/\s+/g,' '),
-      detail:h.added.slice(0,180).replace(/\s+/g,' '),
-      index,picked:kept.has(index)
-    }));
-    const picked=await vscode.window.showQuickPick(choices,{canPickMany:true,title:'Select changes to keep, then use Apply Selected Changes'});
-    if(!picked || current(job.id)!==review)return;
-    review.kept=new Set(picked.map(item=>item.index));
-    job.partialReview=review.kept.size!==hunks.length;
-    getBridge().changed(job);
-    paint();
-  });
-  register('rejectInline',id=>reject(current(id).job));
-  async function apply(job){
-    const review=reviews.get(job.uri);
-    if(review?.job!==job)return accept(job);
-    const {before,hunks,kept}=review;
-    if(!kept.size)return reject(job);
-    const value=combine(before,hunks,kept);
-    await accept(job,value,()=>reviews.get(job.uri)===review && combine(before,hunks,review.kept)===value);
-  }
+  register('keepHunk',(id,index)=>decide(id,index,'kept'));
+  register('undoHunk',(id,index)=>decide(id,index,'reverted'));
+  register('nextHunk',(id,index)=>step(id,index,1));
+  register('prevHunk',(id,index)=>step(id,index,-1));
+  register('closeInline',id=>revert(current(id).job,false));
+  register('rejectInline',id=>revert(current(id).job));
   register('applySelected',id=>apply(current(id).job));
-  return {prune,start,apply};
+  register('chooseChanges',async id=>{
+    const r=current(id),doc=visible(r.job)?.document,pending=r.pending;
+    if(!doc)return;
+    const choices=pending.map(h=>({
+      label:'Line '+(doc.positionAt(h.start).line+1)+' · '+(h.removed?h.added?'Replace':'Delete':'Insert'),
+      description:h.removed.slice(0,140).replace(/\s+/g,' '),
+      detail:h.added.slice(0,180).replace(/\s+/g,' '),index:h.index,picked:true
+    }));
+    const picked=await vscode.window.showQuickPick(choices,{canPickMany:true,title:'Select changes to keep'});
+    if(!picked || byId(r.job.id)!==r || pending!==r.pending || r.busy)return;
+    const keep=new Set(picked.map(c=>c.index));
+    for(const h of pending)r.states[h.index]=keep.has(h.index)?'kept':'reverted';
+    return update(r);
+  });
+  return {prune,start,apply,revert,has:id=>Boolean(byId(id)),expectedText};
 }
 module.exports={installInline};

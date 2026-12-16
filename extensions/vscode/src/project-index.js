@@ -24,19 +24,19 @@ function describe(text){
 // Cache names and references only. File contents always come from a fresh checked read.
 function createIndex(ws,security){
   const cache=new Map();
-  async function inspect(row,metadataOnly=false){
+  async function inspect(row,metadataOnly=false,maxBytes=MAX_CONTEXT){
     const {uri,path:label}=row;
     if(!ws.isTrusted || isSensitivePath(label) || /(^|\/)\.|(?:secret|credential|private[-_]?key)/i.test(label))return;
     const file=security.assertFile(uri);
     if(uri.fsPath && path.relative(path.resolve(uri.fsPath),file))return;
     const doc=ws.textDocuments?.find(d=>d.uri.toString()===uri.toString());
     const stat=doc?null:await fs.stat(file);
-    if(stat && (!stat.isFile() || stat.size>MAX_CONTEXT))return;
+    if(stat && (!stat.isFile() || stat.size>maxBytes))return;
     const stamp=doc?doc.version:[stat.ino,stat.ctimeMs,stat.mtimeMs,stat.size].join(':');
     const prior=cache.get(file);
     if(metadataOnly && prior && !doc && prior.stamp===stamp)return prior.info;
     const text=doc?doc.getText():await fs.readFile(file,'utf8');
-    if(!ws.isTrusted || file!==security.assertFile(uri) || !text.trim() || Buffer.byteLength(text)>MAX_CONTEXT ||
+    if(!ws.isTrusted || file!==security.assertFile(uri) || !text.trim() || Buffer.byteLength(text)>maxBytes ||
        /[\0\uFFFD]/.test(text) || secretFindings(text).length)return;
     if(!metadataOnly)return text;
     const info=describe(text);
@@ -79,6 +79,6 @@ function createIndex(ws,security){
     }
     return indexed;
   }
-  return {rank,read:row=>inspect(row),clear:()=>cache.clear(),size:()=>cache.size};
+  return {rank,read:row=>inspect(row),readForRange:row=>inspect(row,false,2*1024*1024),clear:()=>cache.clear(),size:()=>cache.size};
 }
 module.exports={setting,describe,createIndex};

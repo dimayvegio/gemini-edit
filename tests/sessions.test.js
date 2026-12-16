@@ -9,7 +9,7 @@ test('chat sessions retain only their own verified URL, rename and remove indepe
 test('strict route validation prevents arbitrary routes and session IDs',()=>{assert.equal(route('https://gemini.google.com/app/a?x=1'),'https://gemini.google.com/app/a');for(const u of ['https://gemini.google.com/app','https://gemini.google.com.evil/app/a','https://gemini.google.com:8443/app/a','https://gemini.google.com/settings','https://x@gemini.google.com/app/a'])assert.equal(route(u),null);assert.throws(()=>makeConversation({kind:'chat',instruction:'test',sessionId:'bad'}),/Invalid/);const s=createSessions();assert.throws(()=>makeConversation({kind:'chat',instruction:'test',sessionId:s.active,sessionUrl:'https://evil/app/a'}),/Invalid/);});
 test('uncertain first delivery blocks reuse of its local session',()=>{const s=createSessions(),j=makeConversation({kind:'chat',instruction:'test',sessionId:s.active});j.status='cancelled';j.delivery={id:'delivery'};j.send={state:'uncertain'};s.sync(new Map([[j.id,j]]));assert.equal(s.get().uncertain,true);});
 test('public request exposes only its own session route',()=>{const s=createSessions(),j=makeConversation({kind:'chat',instruction:'test',sessionId:s.active,sessionUrl:'https://gemini.google.com/app/abc'});assert.equal(publicJob(j).sessionUrl,j.sessionUrl);assert.equal(publicJob(j).sessionId,s.active);});
-function panelSetup(confirmChoice, extraVscode={}, extraSecurity={}, extraOptions={}){let receive,latest;const errors=[],posted=[];const bridge={jobs:new Map(),remoteDeletions:[],lastSeen:Date.now(),add(j){this.jobs.set(j.id,j);return j;},changed(){},queueRemoteDelete(url){this.remoteDeletions.push(url);return true;}};const webview={postMessage(v){posted.push(v);if(v?.type==='state')latest=v;},onDidReceiveMessage(fn){receive=message=>fn({activeChat:latest?.activeChat,...message});}};const panel={webview,reveal(){},onDidDispose(){},onDidChangeViewState(){}};const vscode={ViewColumn:{Beside:2},...extraVscode,window:{createWebviewPanel:()=>panel,showInputBox:async()=> 'Renamed',showWarningMessage:async(_,__,...buttons)=>confirmChoice||buttons[0],...(extraVscode.window||{})}};const chat=createChatPanel({vscode,security:{forgetJobs(){},...extraSecurity},requireBridge:()=>bridge,captureTarget:()=>{},documentSnapshot:()=>{},preview:()=>{},report:e=>errors.push(e.message),...extraOptions});chat.open();receive({type:'ready'});const call=async message=>{receive(message);for(let i=0;i<100;i++){await new Promise(r=>setImmediate(r));if(latest&&!latest.busy)return;}throw Error('Chat did not become idle');};return{call,receive:m=>receive(m),posted,state:()=>latest,bridge,errors,chat};}
+function panelSetup(confirmChoice, extraVscode={}, extraSecurity={}, extraOptions={}){let receive,latest;const errors=[],posted=[];const bridge={jobs:new Map(),remoteDeletions:[],lastSeen:Date.now(),add(j){this.jobs.set(j.id,j);return j;},changed(){},queueRemoteDelete(url){this.remoteDeletions.push(url);return true;}};const webview={postMessage(v){posted.push(v);if(v?.type==='state')latest=v;},onDidReceiveMessage(fn){receive=message=>fn({activeChat:latest?.activeChat,...message});}};const panel={webview,reveal(){},onDidDispose(){},onDidChangeViewState(){}};const vscode={ViewColumn:{Beside:2},...extraVscode,window:{createWebviewPanel:()=>panel,showInputBox:async()=> 'Renamed',showWarningMessage:async(_,__,...buttons)=>confirmChoice||buttons[0],...(extraVscode.window||{})}};const chat=createChatPanel({vscode,security:{forgetJobs(){},...extraSecurity},requireBridge:()=>bridge,captureTarget:()=>{},documentSnapshot:()=>{},preview:()=>{},report:e=>errors.push(e.message),...extraOptions});chat.open();receive({type:'ready'});const call=async message=>{receive(message);for(let i=0;i<500;i++){await new Promise(r=>setTimeout(r,5));if(latest&&!latest.busy)return;}throw Error('Chat did not become idle');};return{call,receive:m=>receive(m),posted,state:()=>latest,bridge,errors,chat};}
 test('new chat has independent turns; switch restores previous history, rename and delete are scoped',async()=>{const s=panelSetup();await s.call({type:'ready'});const a=s.state().activeChat;await s.call({type:'sendDirect',kind:'chat',instruction:'Explain APB'});const j=[...s.bridge.jobs.values()][0];j.status='completed';j.conversationUrl='https://gemini.google.com/app/apb';s.chat.render();await s.call({type:'newChat'});const b=s.state().activeChat;assert.notEqual(a,b);assert.equal(s.state().jobs.length,0);await s.call({type:'sendDirect',kind:'chat',instruction:'Explain AXI'});const x=[...s.bridge.jobs.values()][1];assert.equal(x.sessionUrl,null);await s.call({type:'switchChat',id:a});assert.equal(s.state().jobs[0].id,j.id);await s.call({type:'renameChat',id:a});assert.equal(s.state().chatTitle,'Renamed');await s.call({type:'deleteChat',id:b});assert.equal(s.bridge.jobs.has(x.id),false);assert.equal(s.bridge.jobs.has(j.id),true);await s.call({type:'sendDirect',kind:'chat',instruction:'What about wait states?'});assert.equal([...s.bridge.jobs.values()].at(-1).sessionUrl,'https://gemini.google.com/app/apb');assert.equal(s.errors.length,0);});
 test('switching with an open prompt preview preserves it and does not mix another chat draft',async()=>{const s=panelSetup();await s.call({type:'ready'});const a=s.state().activeChat;await s.call({type:'prepare',kind:'chat',instruction:'Explain APB'});const draftA=s.state().draft;assert.ok(draftA);await s.call({type:'newChat'});const b=s.state().activeChat;assert.notEqual(a,b);assert.equal(s.state().draft,null);await s.call({type:'prepare',kind:'chat',instruction:'Explain AXI'});const draftB=s.state().draft;assert.notEqual(draftB.id,draftA.id);await s.call({type:'switchChat',id:a});assert.equal(s.state().draft.id,draftA.id);await s.call({type:'send',id:draftA.id});assert.equal(s.bridge.jobs.size,1);assert.equal([...s.bridge.jobs.values()][0].sessionId,a);await s.call({type:'switchChat',id:b});assert.equal(s.state().draft.id,draftB.id);assert.equal(s.errors.length,0);});
 
@@ -396,4 +396,189 @@ test('virtual @problems, openProposalFile, runQuickAction, and registerCodeActio
   assert.equal(subs.length,1);
   const actions=registeredProvider.provideCodeActions(doc,{isEmpty:false},{diagnostics:[{message:'err'}]});
   assert.deepEqual(actions.map(a=>a.command.command),['geminiEdit.fixSelection','geminiEdit.explainSelection','geminiEdit.refactorSelection']);
+});
+
+
+test('chat.onConversation unwraps pendingTool for runCommand and Bridge reaches tool-confirm',async t=>{
+  const {Bridge}=require('../extensions/vscode/src/bridge');
+  const {freshToken,requestAuthorization}=require('../extensions/vscode/src/auth');
+  const {configure}=require('../extensions/vscode/src/agent-steps');
+  let chatPanelRef=null;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gemini-runcmd-'));
+  const f=path.join(dir,'top.sv');
+  fs.writeFileSync(f,'module top; endmodule');
+  const ws={isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:dir,toString:()=>pathToFileURL(dir).href}}],textDocuments:[{uri:{scheme:'file',toString:()=>pathToFileURL(f).href},getText:()=>'module top; endmodule'}],asRelativePath:u=>path.relative(dir,fileURLToPath(u.toString())).replaceAll('\\','/'),findFiles:async()=>[],getConfiguration:()=>({get:(_k,d)=>d})};
+  const bridge=await new Bridge({token:freshToken(),onConversation:(job,body)=>chatPanelRef.onConversation(job,body)}).start(0);
+  t.after(()=>{bridge.close();fs.rmSync(dir,{recursive:true,force:true});});
+  const s=createChatPanel({
+    vscode:{ViewColumn:{Beside:2},workspace:ws,window:{createWebviewPanel:()=>({webview:{postMessage(){},onDidReceiveMessage(){}},reveal(){},onDidDispose(){},onDidChangeViewState(){}})}},
+    security:{forgetJobs(){},assertFile:u=>fileURLToPath(u.toString()),isAllowed:()=>true},
+    requireBridge:()=>bridge,captureTarget:()=>{},documentSnapshot:()=>{},preview:()=>{},report:()=>{}
+  });
+  chatPanelRef=s;
+  const job={id:'11111111-1111-4111-a111-111111111111',kind:'agent',sessionId:s.sessions.active,instruction:'Run tests',prompt:'Run tests',targets:[],status:'pending',createdAt:Date.now()};
+  configure(job,ws,[],false,[{path:'top.sv',uri:{scheme:'file',toString:()=>pathToFileURL(f).href},symbols:[]}]);
+  bridge.add(job);
+  const direct=await chatPanelRef.onConversation(job,{format:'json',text:JSON.stringify({runCommand:{command:'npm test',reason:'verify'}})});
+  assert.ok(direct.pendingTool);
+  assert.equal(direct.pendingTool.command,'npm test');
+  assert.equal(direct.next,undefined);
+
+  const delivery={id:'22222222-2222-4222-a222-222222222222',tabId:9,url:'https://gemini.google.com/app/conv'};
+  job.status='delivered';
+  job.delivery=delivery;
+  const route=`/v1/jobs/${job.id}/complete`;
+  const payload=JSON.stringify({deliveryId:delivery.id,tabId:9,url:delivery.url,requestId:job.id,responseKey:'turn:1',format:'json',text:JSON.stringify({runCommand:{command:'npm test',reason:'verify'}})});
+  const res=await fetch(`http://127.0.0.1:${bridge.port}${route}`,{
+    method:'POST',
+    headers:{
+      'Content-Type':'application/json',
+      Origin:'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+      Authorization:requestAuthorization(bridge.auth.token,'POST',route,payload)
+    },
+    body:payload
+  });
+  assert.equal(res.status,200);
+  assert.equal(job.status,'tool-confirm');
+  assert.equal(job.pendingTool.command,'npm test');
+});
+
+test('acceptAllProposals delegates to atomic acceptGroup and leaves files untouched on failure',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gemini-atomic-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const f1=path.join(dir,'one.js'),f2=path.join(dir,'two.js');
+  fs.writeFileSync(f1,'old1');fs.writeFileSync(f2,'modified-externally');
+  const s=panelSetup(null,{},{},{
+    acceptGroup:async(_parent,children)=>{
+      for(const c of children){
+        const cur=fs.readFileSync(c.canonicalPath,'utf8');
+        if(cur!==c.fullText){c.status='stale';throw Error(`Cannot apply batch: ${c.filename} changed. No files were modified.`);}
+      }
+      for(const c of children){fs.writeFileSync(c.canonicalPath,c.proposal.text);c.status='applied';}
+      return children.length;
+    }
+  });
+  await s.call({type:'ready'});
+  const sid=s.state().activeChat;
+  const p={id:'parent-atomic',kind:'agent',sessionId:sid,status:'completed',instruction:'Atomic edit',childIds:['c1','c2'],commands:[]};
+  const c1={id:'c1',agentParentId:'parent-atomic',sessionId:sid,status:'review',filename:'one.js',uri:pathToFileURL(f1).href,canonicalPath:f1,fullText:'old1',start:0,end:4,selectedText:'old1',proposal:{text:'new1'}};
+  const c2={id:'c2',agentParentId:'parent-atomic',sessionId:sid,status:'review',filename:'two.js',uri:pathToFileURL(f2).href,canonicalPath:f2,fullText:'old2',start:0,end:4,selectedText:'old2',proposal:{text:'new2'}};
+  s.bridge.jobs.set(p.id,p);s.bridge.jobs.set(c1.id,c1);s.bridge.jobs.set(c2.id,c2);
+  await s.call({type:'acceptAllProposals',id:p.id});
+  assert.equal(fs.readFileSync(f1,'utf8'),'old1');
+  assert.equal(fs.readFileSync(f2,'utf8'),'modified-externally');
+  assert.match(s.errors[0],/two\.js changed/);
+});
+
+
+test('sessions.list exposes tasks and started flags for sidebar chat badges',()=>{
+  const s=createSessions(),a=s.active;
+  s.get(a).tasks=true;
+  s.get(a).url='https://gemini.google.com/app/task1';
+  const b=s.create().id;
+  const rows=s.list(new Map());
+  assert.equal(rows.find(r=>r.id===a).tasks,true);
+  assert.equal(rows.find(r=>r.id===a).started,true);
+  assert.equal(rows.find(r=>r.id===b).tasks,false);
+  assert.equal(rows.find(r=>r.id===b).started,false);
+});
+
+
+test('workingSet, openMultiDiff, and explicit ZIP preview with removal and retry',async t=>{
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gemini-wszip-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const f=path.join(dir,'rtl.sv');
+  fs.writeFileSync(f,'module rtl; endmodule');
+  const fUri={scheme:'file',fsPath:f,toString:()=>pathToFileURL(f).href};
+  const ws={
+    isTrusted:true,
+    workspaceFolders:[{name:'proj',uri:{scheme:'file',fsPath:dir,toString:()=>pathToFileURL(dir).href}}],
+    textDocuments:[{uri:fUri,getText:()=>'module rtl; endmodule'}],
+    asRelativePath:u=>path.relative(dir,u.fsPath||fileURLToPath(u.toString())).replaceAll('\\','/'),
+    findFiles:async()=>[fUri],
+    getConfiguration:()=>({get:(_k,d)=>d})
+  };
+  let multiDiffTargets=null,appliedDiffId=null;
+  const makeUri=p=>({scheme:'file',fsPath:p,toString:()=>pathToFileURL(p).href});
+  const s=panelSetup(null,{
+    Uri:{parse:str=>makeUri(fileURLToPath(str)),joinPath:(base,...seg)=>makeUri(path.join(base.fsPath,...seg))},
+    workspace:ws
+  },{assertFile:u=>u.fsPath||fileURLToPath(u.toString()),isAllowed:()=>true,checkpoints:{hasGroup:id=>id==='p-app',hasEntry:()=>true}},{
+    openMultiDiff:async children=>{multiDiffTargets=children.map(c=>c.id);},
+    viewAppliedDiff:async job=>{appliedDiffId=job.id;}
+  });
+  await s.call({type:'ready'});
+  const sid=s.state().activeChat;
+  await s.call({type:'prepare',kind:'agent',instruction:'Đọc hết files'});
+  assert.equal(s.errors.length,0);
+  const plainDraftId=s.state().draft.id;
+  assert.ok(!s.state().draft.contextReport?.rows?.some(r=>r.state==='zip'));
+  await s.call({type:'send',id:plainDraftId});
+  assert.equal(s.bridge.jobs.get(plainDraftId).fileUpload,undefined);
+  s.bridge.jobs.get(plainDraftId).status='completed';
+  await s.call({type:'attachVirtual',virtualId:'project-zip'});
+  await s.call({type:'removeVirtual',id:'project-zip'});
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Explain @zip please'});
+  const noZip=[...s.bridge.jobs.values()].at(-1);
+  assert.equal(noZip.instruction,'Explain @zip please');
+  assert.equal(noZip.fileUpload,undefined);
+  noZip.status='completed';
+  await s.call({type:'attachVirtual',virtualId:'project-zip'});
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Phân tích @zip'});
+  assert.deepEqual(s.errors,[]);
+  assert.ok(s.state().draft.contextReport.rows.some(row=>row.state==='zip' && row.path==='rtl.sv'));
+  const jobId=s.state().draft.id;
+  await s.call({type:'send',id:jobId});
+  const queued=s.bridge.jobs.get(jobId);
+  assert.ok(queued.fileUpload);
+  assert.equal(queued.instruction,'Phân tích');
+  queued.status='failed';queued.fileUpload=null;
+  await s.call({type:'retryFailed',id:queued.id});
+  assert.ok(s.state().draft.contextReport.rows.some(row=>row.state==='zip'));
+  await s.call({type:'send',id:s.state().draft.id});
+  assert.ok([...s.bridge.jobs.values()].at(-1).fileUpload);
+
+  const pRev={id:'p-rev',kind:'agent',sessionId:sid,status:'completed',instruction:'Rev',childIds:['r1','r2'],commands:[]};
+  const r1={id:'r1',agentParentId:'p-rev',sessionId:sid,status:'review',filename:'a.sv',uri:fUri.toString(),canonicalPath:f,fullText:'old',start:0,end:3,selectedText:'old',proposal:{text:'new'},plus:3,minus:1};
+  const r2={id:'r2',agentParentId:'p-rev',sessionId:sid,status:'review',filename:'b.sv',uri:fUri.toString(),canonicalPath:f,fullText:'old',start:0,end:3,selectedText:'old',proposal:{text:'new'},plus:2,minus:1};
+  s.bridge.jobs.set(pRev.id,pRev);s.bridge.jobs.set(r1.id,r1);s.bridge.jobs.set(r2.id,r2);
+  s.chat.render();
+  assert.equal(s.state().workingSet.parentId,'p-rev');
+  assert.equal(s.state().workingSet.mode,'review');
+  assert.equal(s.state().workingSet.files.length,2);
+  await s.call({type:'openMultiDiff',id:'p-rev'});
+  assert.deepEqual(multiDiffTargets,['r1','r2']);
+  r1.status='rejected';r2.status='rejected';
+  const pApp={id:'p-app',kind:'agent',sessionId:sid,status:'completed',instruction:'Applied',childIds:['a1'],commands:[]};
+  const a1={id:'a1',agentParentId:'p-app',sessionId:sid,status:'applied',filename:'a.sv',uri:fUri.toString(),canonicalPath:f,fullText:'old',start:0,end:3,selectedText:'old',proposal:{text:'new'},plus:1,minus:0};
+  s.bridge.jobs.set(pApp.id,pApp);s.bridge.jobs.set(a1.id,a1);
+  s.chat.render();
+  assert.equal(s.state().workingSet.parentId,'p-app');
+  assert.equal(s.state().workingSet.mode,'applied');
+  await s.call({type:'viewAppliedDiff',id:'a1'});
+  assert.equal(appliedDiffId,'a1');
+  await s.call({type:'openMultiDiff',id:'p-app'});
+  assert.deepEqual(multiDiffTargets,['a1']);
+});
+test('pending command keeps the same conversation busy and turning auto-accept off revokes queued consent',async()=>{
+  const uri={scheme:'file',toString:()=>'file:///root'};
+  let saved=0,ran=0;
+  const s=panelSetup(null,{workspace:{isTrusted:true,workspaceFolders:[{uri}],textDocuments:[{uri,isDirty:true,save(){saved++;}}]},
+    window:{createTerminal:()=>({show(){},sendText(){ran++;}})}});
+  await s.call({type:'setAutoAccept',enabled:true});
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Check changes'});
+  const job=[...s.bridge.jobs.values()][0];
+  assert.equal(job.autoAccept,true);
+  job.status='tool-confirm';
+  await s.call({type:'setAutoAccept',enabled:false});
+  await s.call({type:'setAutoAccept',enabled:true});
+  assert.equal(job.autoAccept,false);
+  assert.ok(s.state().chats[0].active);
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Another question'});
+  assert.equal(s.bridge.jobs.size,1);
+  assert.match(s.errors[0],/Finish or cancel/);
+  job.status='completed';job.commands=[{command:'check'}];
+  await s.call({type:'runAgentCommand',id:job.id,index:0});
+  assert.equal(saved,0);
+  assert.equal(ran,1);
 });

@@ -2,7 +2,7 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code to the Gemini website and review edits in VS Code. No API key.",
-  "version": "1.9.6",
+  "version": "1.9.19",
   "icon": "logo.png",
   "publisher": "gemini-edit-local",
   "license": "MIT",
@@ -178,6 +178,22 @@
         "title": "Gemini Edit: Review Current Git Diff"
       },
       {
+        "command": "geminiEdit.keepHunk",
+        "title": "Gemini Edit: Keep Current Hunk"
+      },
+      {
+        "command": "geminiEdit.undoHunk",
+        "title": "Gemini Edit: Undo Current Hunk"
+      },
+      {
+        "command": "geminiEdit.nextHunk",
+        "title": "Gemini Edit: Next Pending Hunk"
+      },
+      {
+        "command": "geminiEdit.prevHunk",
+        "title": "Gemini Edit: Previous Pending Hunk"
+      },
+      {
         "command": "geminiEdit.configureVisibility",
         "title": "Gemini Edit: Configure Menu Visibility",
         "icon": "$(settings-gear)"
@@ -219,6 +235,26 @@
         "key": "ctrl+alt+i",
         "mac": "cmd+alt+i",
         "when": "editorTextFocus && resourceScheme == gemini-edit && resourcePath =~ /^\\/(original|proposed)\\//"
+      },
+      {
+        "command": "geminiEdit.keepHunk",
+        "key": "alt+y",
+        "when": "editorTextFocus && geminiEdit.inlineReviewActive"
+      },
+      {
+        "command": "geminiEdit.undoHunk",
+        "key": "alt+n",
+        "when": "editorTextFocus && geminiEdit.inlineReviewActive"
+      },
+      {
+        "command": "geminiEdit.nextHunk",
+        "key": "alt+]",
+        "when": "editorTextFocus && geminiEdit.inlineReviewActive"
+      },
+      {
+        "command": "geminiEdit.prevHunk",
+        "key": "alt+[",
+        "when": "editorTextFocus && geminiEdit.inlineReviewActive"
       }
     ],
     "menus": {
@@ -376,10 +412,18 @@
         "geminiEdit.maxAgentSteps": {
           "type": "integer",
           "minimum": 1,
-          "maximum": 5,
-          "default": 3,
+          "maximum": 8,
+          "default": 5,
           "scope": "application",
           "description": "Maximum Gemini requests per Agent task, including the original request."
+        },
+        "geminiEdit.agentCommandTimeout": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 600,
+          "default": 180,
+          "scope": "application",
+          "description": "Timeout in seconds for Agent tool commands (runCommand) executed after user confirmation."
         },
         "geminiEdit.projectMemory": {
           "type": "boolean",
@@ -408,6 +452,11 @@
           "type": "boolean",
           "default": false,
           "description": "Automatically apply Agent file edits and creations with checkpoints saved for undo."
+        },
+        "geminiEdit.autoSaveAppliedEdits": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically save modified workspace files after applying Agent edits."
         },
         "geminiEdit.agentInstructions": {
           "type": "string",

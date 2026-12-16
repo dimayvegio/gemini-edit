@@ -103,3 +103,13 @@ body{font-size:13px;line-height:1.55;--soft:color-mix(in srgb,var(--fg) 6%,var(-
 #startMode{display:flex;justify-content:center;align-items:center;gap:6px;margin:8px auto 0;flex-wrap:wrap}
 #startMode button{font-size:13px;font-weight:500;padding:6px 13px;border:1px solid transparent;color:var(--muted)}
 #startMode button[aria-pressed=true]{background:var(--vscode-badge-background,var(--panel));color:var(--vscode-badge-foreground,var(--fg));border-color:var(--line)}
+.stream-box{margin:8px 0;border:1px solid var(--edge);border-radius:10px;background:var(--soft);overflow:hidden}
+.stream-summary{cursor:pointer;user-select:none;padding:6px 10px;font-size:12px;color:var(--muted);font-weight:500}
+.stream-box[open] .stream-summary{border-bottom:1px solid var(--edge)}
+.stream-box .streaming-answer{padding:8px 10px;border-left:2px solid var(--blue)}
+.stream-box .raw-markdown{max-height:260px;overflow:auto;margin:0}
+.streaming-answer::after{content:'▍';display:inline-block;margin-left:3px;color:var(--blue);font-size:12px}
+.tool-confirm-card{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0;background:var(--panel);display:flex;flex-direction:column;gap:8px}
+.tool-confirm-card .command-code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
+.post-edit-errors{border:1px solid var(--vscode-errorForeground,#f28b82);border-radius:12px;padding:10px 12px;margin:10px 0;background:var(--panel);display:flex;flex-direction:column;gap:6px}
+.post-edit-list{display:flex;flex-direction:column;gap:3px;font-size:12px;max-height:140px;overflow:auto}

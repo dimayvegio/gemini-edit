@@ -14,7 +14,7 @@ test('chat can omit context; agent needs distinct bounded full-file snapshots',(
   const chat=makeConversation({kind:'chat',instruction:'Explain SVA'});assert.match(chat.prompt,/Explain SVA/);assert.equal(chat.targets.length,0);
   assert.throws(()=>makeConversation({kind:'agent',instruction:'Edit'}),/one to five/);
   assert.throws(()=>makeConversation({kind:'agent',instruction:'Edit',targets:[target('a'),target('a')]}),/distinct/);
-  assert.throws(()=>makeConversation({kind:'chat',instruction:'Edit',targets:[target('a','x'.repeat(1048577))]}),/1024 KiB/);
+  assert.throws(()=>makeConversation({kind:'chat',instruction:'Edit',targets:[target('a','x'.repeat(131073))]}),/128 KiB/);
   assert.throws(()=>makeConversation({kind:'chat',instruction:'Edit',targets:[target('a','password = "example-secret"')]}),/CREDENTIAL_LITERAL/);
   assert.throws(()=>makeConversation({kind:'chat',instruction:'password = "example-secret"'}),/CREDENTIAL_LITERAL/);
   const job=agent();assert.deepEqual(job.targets.map(t=>t.fileId),['F1','F2']);assert.match(job.prompt,/complete replacement/);assert.ok(!job.prompt.includes('file:///repo/'));
@@ -240,4 +240,47 @@ test('makeConversation supports bounded, secret-checked virtualContext providers
       {label:'c',language:'text',content:'3'}
     ]
   }),/at most two/);
+});
+
+test('patches support >64 KiB files, indentation-tolerant unique matches, and tag PATCH_MISMATCH',()=>{
+  const bigBody=Array.from({length:4000},(_,i)=>`  wire sig_${i} = 1'b0;`).join('\n');
+  assert.ok(Buffer.byteLength(bigBody)>80*1024);
+  const t={...target('big.sv',bigBody),fileId:'F1'};
+  const reply=JSON.stringify({summary:'Updated',edits:[{id:'F1',patches:[{search:"wire sig_999 = 1'b0;",replace:"  wire sig_999 = 1'b1;"}]}]});
+  const parsed=parseAgentReply(reply,[t]);
+  assert.equal(parsed.edits.length,1);
+  assert.match(parsed.edits[0].text,/wire sig_999 = 1'b1;/);
+  const bad=JSON.stringify({summary:'Bad',edits:[{id:'F1',patches:[{search:'nonexistent_signal',replace:'x'}]}]});
+  assert.throws(()=>parseAgentReply(bad,[t]),err=>err.code==='PATCH_MISMATCH'&&/Patch search text not found/.test(err.message));
+});
+
+test('agent edits support up to 10 workspace files per turn and reject 11',()=>{
+  const resolvePath=p=>({uri:'file:///repo/'+p,canonicalPath:'/repo/'+p,filename:p,language:'text',fullText:'old',selectedText:'old',start:0,end:3,version:1,eol:'\n'});
+  const makeBatch=n=>JSON.stringify({summary:'Batch '+n,edits:Array.from({length:n},(_,i)=>({path:`f${i}.sv`,patches:[{search:'old',replace:'new'}]}))});
+  const ok=parseAgentReply(makeBatch(8),[],null,resolvePath);
+  assert.equal(ok.edits.length,8);
+  assert.throws(()=>parseAgentReply(makeBatch(11),[],null,resolvePath),/invalid schema/);
+});
+
+test('makeConversation supports maxEdits capacity limit and bridge.editCapacity tracks pending slots',async t=>{
+  const ten=makeConversation({kind:'agent',createRoot:'file:///repo',instruction:'Edit files'});
+  const three=makeConversation({kind:'agent',createRoot:'file:///repo',instruction:'Edit files',maxEdits:3});
+  assert.match(ten.prompt,/up to ten entries/);
+  assert.match(three.prompt,/up to 3 entries/);
+  const {bridge}=await setup(t);
+  assert.equal(bridge.editCapacity(),10);
+  bridge.add(makeConversation({kind:'chat',instruction:'one'}));
+  bridge.add(makeConversation({kind:'chat',instruction:'two'}));
+  assert.equal(bridge.editCapacity(),8);
+});
+
+test('trim fallback in applyPatches preserves matched base indentation',()=>{
+  const original='module top;\n    if (valid) begin\n      count <= 0;\n    end\nendmodule';
+  const t={...target('top.sv',original),fileId:'F1'};
+  const reply=JSON.stringify({
+    summary:'Keep indent',
+    edits:[{id:'F1',patches:[{search:'if (valid) begin\n  count <= 0;\nend',replace:'if (valid) begin\n  count <= 1;\nend'}]}]
+  });
+  const parsed=parseAgentReply(reply,[t]);
+  assert.equal(parsed.edits[0].text,'module top;\n    if (valid) begin\n      count <= 1;\n    end\nendmodule');
 });

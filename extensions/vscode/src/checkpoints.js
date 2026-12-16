@@ -33,16 +33,19 @@ function createCheckpoints(vscode,assertFile,requireBridge){
       if(ids.has(history[i].group)||history[i].entries.some(e=>ids.has(e.id)))history.splice(i,1);
     }
   }
-  async function restoreItem(item){
+  async function restoreItem(item,subsetIds=null){
     if(restoring)throw Error('A checkpoint is already being reviewed.');
+    const targets=subsetIds?item.entries.filter(e=>subsetIds.has(e.id)):item.entries;
+    if(!targets.length)throw Error('No matching checkpoint entry remains.');
     restoring=true;
     try {
-      const detail=item.entries.map(e=>(e.newFile?'Delete created file: ':'Restore editor text: ')+e.filename).join('\n');
-      if(await vscode.window.showWarningMessage('Restore all files in this checkpoint?',{modal:true,detail},'Restore checkpoint')!=='Restore checkpoint')return false;
-      const docs=await Promise.all(item.entries.map(e=>e.newFile?null:vscode.workspace.openTextDocument(vscode.Uri.parse(e.uri))));
-      if(!history.includes(item))throw Error('Checkpoint changed. Choose it again.');
+      const detail=targets.map(e=>(e.newFile?'Delete created file: ':'Restore editor text: ')+e.filename).join('\n');
+      const promptTitle=targets.length===1&&subsetIds?'Restore this file from checkpoint?':'Restore all files in this checkpoint?';
+      if(await vscode.window.showWarningMessage(promptTitle,{modal:true,detail},'Restore checkpoint')!=='Restore checkpoint')return false;
+      const docs=await Promise.all(targets.map(e=>e.newFile?null:vscode.workspace.openTextDocument(vscode.Uri.parse(e.uri))));
+      if(!history.includes(item) || targets.some(e=>!item.entries.includes(e)))throw Error('Checkpoint changed. Choose it again.');
       const edit=new vscode.WorkspaceEdit();
-      for(const [i,e] of item.entries.entries()){
+      for(const [i,e] of targets.entries()){
         const uri=vscode.Uri.parse(e.uri);
         const changed=()=>{throw Error('File changed since this checkpoint: '+e.filename+'. No restore was submitted.');};
         if(assertFile(uri)!==e.canonicalPath)changed();
@@ -59,12 +62,22 @@ function createCheckpoints(vscode,assertFile,requireBridge){
         }
       }
       if(!await vscode.workspace.applyEdit(edit))throw Error('VS Code could not restore the checkpoint. Check the affected files.');
-      const index=history.indexOf(item);
-      if(index>=0)history.splice(index,1);
+      item.entries=item.entries.filter(e=>!targets.includes(e));
+      if(!item.entries.length){
+        const index=history.indexOf(item);
+        if(index>=0)history.splice(index,1);
+      }
       const bridge=requireBridge();
-      for(const e of item.entries){
+      for(const e of targets){
         const job=bridge.jobs.get(e.id);
-        if(job){job.continuation=null;job.restored=true;bridge.changed(job);}
+        if(job){
+          job.continuation=null;job.restored=true;bridge.changed(job);
+          const parent=job.agentParentId&&bridge.jobs.get(job.agentParentId);
+          if(parent?.postEditErrors?.length){
+            parent.postEditErrors=parent.postEditErrors.filter(err=>err.uri!==e.uri);
+            bridge.changed(parent);
+          }
+        }
       }
       void vscode.window.showInformationMessage('Checkpoint restored. Review restored text before saving. Empty directories are retained.');
       return true;
@@ -82,12 +95,21 @@ function createCheckpoints(vscode,assertFile,requireBridge){
   function hasGroup(groupId){
     return Boolean(groupId&&history.some(item=>item.group===groupId));
   }
+  function hasEntry(jobId){
+    return Boolean(jobId&&history.some(item=>item.entries.some(e=>e.id===jobId)));
+  }
   async function restoreGroup(groupId){
     if(restoring)throw Error('A checkpoint is already being reviewed.');
     const item=history.find(h=>h.group===groupId);
     if(!item)throw Error('No undo checkpoint available for this turn.');
     return restoreItem(item);
   }
-  return {record,restore,restoreGroup,hasGroup,forget};
+  async function restoreEntry(jobId){
+    if(restoring)throw Error('A checkpoint is already being reviewed.');
+    const item=history.find(h=>h.entries.some(e=>e.id===jobId));
+    if(!item)throw Error('No undo checkpoint available for this file.');
+    return restoreItem(item,new Set([jobId]));
+  }
+  return {record,restore,restoreGroup,hasGroup,restoreEntry,hasEntry,forget};
 }
 module.exports={createCheckpoints};

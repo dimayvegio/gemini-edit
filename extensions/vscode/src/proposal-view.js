@@ -6,11 +6,13 @@ const cache=new WeakMap();
 function proposalView(job){
   const item={id:job.id,newFile:!!job.newFile,filename:job.filename+(job.selectionOnly?' · L'+job.lines:''),
     status:job.restored?'restored':job.status,partial:job.partialReview===true};
-  if(job.status!=='review'||!job.proposal)return item;
+  if(!job.proposal||typeof job.fullText!=='string')return item;
   if(!cache.has(job)){
-    const before=job.fullText.slice(job.start,job.end);
-    const full=replacementDocument(job,job.proposal.text);
-    const after=full.slice(job.start,full.length-(job.fullText.length-job.end));
+    const start=Number.isInteger(job.start)?job.start:0;
+    const end=Number.isInteger(job.end)?job.end:job.fullText.length;
+    const before=job.fullText.slice(start,end);
+    const full=replacementDocument({...job,start,end},job.proposal.text);
+    const after=full.slice(start,full.length-(job.fullText.length-end));
     const changes=diffHunks(before,after);
     const rows=[];
     let plus=0,minus=0,chars=0,truncated=false;
@@ -28,6 +30,8 @@ function proposalView(job){
     }
     cache.set(job,{rows,plus,minus,truncated});
   }
-  return {...item,...cache.get(job)};
+  const cached=cache.get(job);
+  if(job.status==='review')return {...item,...cached};
+  return {...item,plus:cached.plus,minus:cached.minus};
 }
 module.exports={proposalView};

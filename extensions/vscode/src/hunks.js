@@ -47,4 +47,23 @@ function combine(before,hunks,kept) {
   }
   return result+before.slice(cursor);
 }
-module.exports={diffHunks,combine};
+function computeLiveHunks(before,hunks,states,baseOffset=0) {
+  let cursor=0,out='';
+  const liveHunks=[];
+  for(let i=0;i<hunks.length;i++){
+    const h=hunks[i];
+    out+=before.slice(cursor,h.start);
+    const state=states?.[i]||'pending';
+    const piece=state==='reverted'?h.removed:h.added;
+    const liveStart=out.length;
+    out+=piece;
+    const liveEnd=out.length;
+    if(state==='pending'){
+      liveHunks.push({index:i,start:baseOffset+liveStart,end:baseOffset+liveEnd,removed:h.removed,added:h.added});
+    }
+    cursor=h.end;
+  }
+  out+=before.slice(cursor);
+  return {text:out,liveHunks};
+}
+module.exports={diffHunks,combine,computeLiveHunks};

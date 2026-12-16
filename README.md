@@ -23,9 +23,9 @@ In Ask or Agent, type @ and choose the workspace root or a folder by name or rel
 
 ### Git and project ZIP attachments
 
-Git review and Agent Git tools limit queries to eligible paths inside the open workspace folder. Context Manager exclusions and sensitive paths are filtered before reading a diff.
+Git review and Agent Git tools limit queries to eligible paths inside the open workspace folder. Context Manager exclusions and sensitive paths are filtered before reading a diff. Git history checks up to 500 recent commits in scope and returns up to ten matching entries, including deletions.
 
-Select the project ZIP suggestion to attach an archive. Plain `@zip` text does not attach files. Removing the attachment cancels it. Review the file list, including unsaved snapshots, before sending. Retry builds a new archive for review. Git must be on PATH to resolve ignore rules separately in each root, including nested rules. Save pending .gitignore changes first. The archive can contain up to 200 text files of up to 256 KiB each, with a 4 MiB total limit. Chrome stops if the expected attachment cannot be verified.
+Select the project ZIP suggestion to attach an archive. Plain `@zip` text does not attach files. Removing the attachment cancels it. Review the file list, including unsaved snapshots, before sending. Retry builds a new archive for review. Git resolves nested ignore rules separately in each root. Without Git, only plain folders with no detected repository or applicable ignore configuration can be packaged. Each upload uses a request-specific filename so the browser can recheck the attachment after a preview refresh. Save pending .gitignore changes first. The archive can contain up to 200 text files of up to 256 KiB each, with a 4 MiB total limit. Chrome stops if the expected attachment cannot be verified.
 
 ### Automatic project analysis in Agent mode
 
@@ -49,7 +49,7 @@ Background chat and Agent completions show a notification with **Open chat**. Di
 
 ### Review individual changes
 
-Choose **Inline** beside a proposed edit in chat or press **Ctrl+Alt+I** (**Cmd+Option+I** on macOS) from a Gemini diff. The source stays unchanged while you review. Hover over a change for the full replacement. Use **Keep** or **Undo** for each block. **Full diff** shows the proposal with rejected blocks excluded. Finishing the last block or choosing **Keep all** applies the remaining changes in one undoable edit. **Close Inline Review** discards the decisions and leaves the proposal available.
+Choose **Inline** beside a proposed edit in chat or press **Ctrl+Alt+I** (**Cmd+Option+I** on macOS) from a Gemini diff. The source stays unchanged while you review. Hover over a change for the full replacement. Use **Keep** or **Undo** for each block. The review counter shows progress. Click **Kept · pending apply** to reconsider a block before finishing. Editing the source invalidates its proposal, even if you then undo the edit. **Full diff** shows the proposal with rejected blocks excluded. Finishing the last block or choosing **Keep all** applies the remaining changes in one undoable edit. **Close Inline Review** discards the decisions and leaves the proposal available.
 
 If CodeLens is disabled, use **Gemini Edit: Choose Changes**, **Apply Selected Changes** or **Close Inline Review** from the Command Palette with the source focused. Batch acceptance rechecks the review decisions and source snapshots before applying. Adjacent changed lines form one block. Large rewrites may be grouped into one block. New files use whole-file review.
 

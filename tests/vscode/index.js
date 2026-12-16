@@ -15,8 +15,16 @@ async function run() {
     assert.ok(extension, 'The extension was not discovered.');
     const api = await extension.activate();
     assert.ok(api.getStatus().port, 'The bridge did not start.');
-    await vscode.commands.executeCommand('geminiEdit.pair');
-    const pairing = await vscode.env.clipboard.readText();
+    await vscode.commands.executeCommand('geminiEdit.openChat');
+    assert.ok(api.getStatus().chatInSidebar, 'Chat did not resolve as a sidebar WebviewView');
+    let pairing = '';
+    for (let attempt=0;attempt<3;attempt++) {
+      await vscode.commands.executeCommand('geminiEdit.pair');
+      pairing = await vscode.env.clipboard.readText();
+      if (pairing.startsWith('gemini-edit:')) break;
+      await new Promise(resolve=>setTimeout(resolve,250));
+    }
+    assert.ok(pairing.startsWith('gemini-edit:'),'Pairing code unavailable on clipboard');
     const connection = JSON.parse(Buffer.from(pairing.slice('gemini-edit:'.length), 'base64url'));
     const request = async (route, body) => {
       const response = await fetch(`http://127.0.0.1:${connection.port}${route}`, { method: 'POST', headers: { Authorization: requestAuthorization(connection.token, 'POST', route, JSON.stringify(body)), 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
@@ -158,7 +166,17 @@ async function run() {
     await stage(inlineId,sample.replace('1','3').replace('2','4'));
     await vscode.commands.executeCommand('geminiEdit.inlineReview');
     assert.equal(vscode.window.activeTextEditor.document.uri.toString(),document.uri.toString());
-    const lenses=await vscode.commands.executeCommand('vscode.executeCodeLensProvider',document.uri,50);
+    // The editor may cancel read-only providers while refreshing diagnostics or settings.
+    async function queryProvider(...args){
+      for(let attempt=0;;attempt++){
+        try{return await vscode.commands.executeCommand(...args);}
+        catch(error){
+          if(error.name!=='Canceled' || attempt>=3)throw error;
+          await new Promise(resolve=>setTimeout(resolve,150));
+        }
+      }
+    }
+    const lenses=await queryProvider('vscode.executeCodeLensProvider',document.uri,50);
     const toggles=lenses.filter(l=>l.command?.command==='geminiEdit.toggleChange');
     assert.equal(toggles.length,2);
     await vscode.commands.executeCommand(toggles[1].command.command,...toggles[1].command.arguments);
@@ -171,8 +189,17 @@ async function run() {
     editor=await vscode.window.showTextDocument(document);
     editor.selection=new vscode.Selection(0,0,0,5);
     await vscode.commands.executeCommand('geminiEdit.editInChat');
-    for(let i=0;i<40&&!vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat'));i++)await new Promise(resolve=>setTimeout(resolve,25));
-    assert.ok(vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat')));
+    assert.ok(api.getStatus().chatInSidebar);
+    assert.ok(!vscode.window.tabGroups.all.some(group=>group.tabs.some(tab=>tab.label==='Gemini Edit Chat')));
+    const config=vscode.workspace.getConfiguration('geminiEdit',document.uri);
+    const quickActions=async()=>await queryProvider('vscode.executeCodeActionProvider',document.uri,editor.selection);
+    assert.ok((await quickActions()).some(action=>action.title.includes('Explain with Gemini')));
+    await config.update('visibility.lightbulb.explain',false,vscode.ConfigurationTarget.Workspace);
+    const filtered=await quickActions();
+    assert.ok(!filtered.some(action=>action.title.includes('Explain with Gemini')));
+    assert.ok(filtered.some(action=>action.title.includes('Refactor with Gemini')));
+    await config.update('visibility.lightbulb.enabled',false,vscode.ConfigurationTarget.Workspace);
+    assert.ok(!(await quickActions()).some(action=>action.title.includes('with Gemini')));
     assert.ok(vscode.window.visibleTextEditors.some(e=>e.document===document),'Quick edit keeps the source visible.');
     await vscode.commands.executeCommand('geminiEdit.attachFile',document.uri);
     const {createEditorSecurity}=require('../../extensions/vscode/src/editor-security');

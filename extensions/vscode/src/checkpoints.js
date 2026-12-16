@@ -33,18 +33,12 @@ function createCheckpoints(vscode,assertFile,requireBridge){
       if(ids.has(history[i].group)||history[i].entries.some(e=>ids.has(e.id)))history.splice(i,1);
     }
   }
-  async function restore(){
+  async function restoreItem(item){
     if(restoring)throw Error('A checkpoint is already being reviewed.');
-    if(!history.length)throw Error('No checkpoints in this VS Code session.');
     restoring=true;
     try {
-      const choice=await vscode.window.showQuickPick(history.map(item=>({
-        label:item.entries.map(e=>e.filename).join(', '),description:item.time,item
-      })),{title:'Restore a Gemini Edit checkpoint',placeHolder:'Choose an applied turn or batch'});
-      if(!choice)return;
-      const {item}=choice;
       const detail=item.entries.map(e=>(e.newFile?'Delete created file: ':'Restore editor text: ')+e.filename).join('\n');
-      if(await vscode.window.showWarningMessage('Restore all files in this checkpoint?',{modal:true,detail},'Restore checkpoint')!=='Restore checkpoint')return;
+      if(await vscode.window.showWarningMessage('Restore all files in this checkpoint?',{modal:true,detail},'Restore checkpoint')!=='Restore checkpoint')return false;
       const docs=await Promise.all(item.entries.map(e=>e.newFile?null:vscode.workspace.openTextDocument(vscode.Uri.parse(e.uri))));
       if(!history.includes(item))throw Error('Checkpoint changed. Choose it again.');
       const edit=new vscode.WorkspaceEdit();
@@ -73,8 +67,27 @@ function createCheckpoints(vscode,assertFile,requireBridge){
         if(job){job.continuation=null;job.restored=true;bridge.changed(job);}
       }
       void vscode.window.showInformationMessage('Checkpoint restored. Review restored text before saving. Empty directories are retained.');
+      return true;
     } finally { restoring=false; }
   }
-  return {record,restore,forget};
+  async function restore(){
+    if(restoring)throw Error('A checkpoint is already being reviewed.');
+    if(!history.length)throw Error('No checkpoints in this VS Code session.');
+    const choice=await vscode.window.showQuickPick(history.map(item=>({
+      label:item.entries.map(e=>e.filename).join(', '),description:item.time,item
+    })),{title:'Restore a Gemini Edit checkpoint',placeHolder:'Choose an applied turn or batch'});
+    if(!choice)return false;
+    return restoreItem(choice.item);
+  }
+  function hasGroup(groupId){
+    return Boolean(groupId&&history.some(item=>item.group===groupId));
+  }
+  async function restoreGroup(groupId){
+    if(restoring)throw Error('A checkpoint is already being reviewed.');
+    const item=history.find(h=>h.group===groupId);
+    if(!item)throw Error('No undo checkpoint available for this turn.');
+    return restoreItem(item);
+  }
+  return {record,restore,restoreGroup,hasGroup,forget};
 }
 module.exports={createCheckpoints};

@@ -8,9 +8,14 @@ const isConversation = job => job?.kind === 'chat' || job?.kind === 'agent';
 let conversationObservation = null;
 let conversationProgress = null;
 let modelPreference = 'neon-high';
+let managedChats = [], managedChatsTabId = null, managedChatsAccount = null, confirmDeleteAll = false;
 let geminiAccountRoute = '', geminiAccountEmail = null;
+let pendingAccountRoute = '';
 const visibleAccounts = new Map();
+const knownAccounts = new Map();
 const accountChecks = new Map();
+const defaultAccountSlots = ['/u/0', '/u/1', '/u/2', '/u/3', '/u/4'];
+const accountUrl = route => !route || route === '/app' ? 'https://gemini.google.com/app' : 'https://gemini.google.com' + route + '/app';
 const accountSlot = value => {
   if (!isGeminiUrl(value)) return '';
   const u = new URL(value);
@@ -26,31 +31,67 @@ function tabAccount(tab) {
   if (match?.url === url) return match.email;
   return '';
 }
+function emailForRoute(route) {
+  if (!route) return '';
+  const liveEmails = new Set(tabs.filter(tab => accountSlot(tab.url) === route).map(tabAccount).filter(Boolean));
+  if (liveEmails.size === 1) return [...liveEmails][0];
+  return knownAccounts.get(route) || (route === geminiAccountRoute ? geminiAccountEmail : '') || '';
+}
+function saveableEmailForRoute(route) {
+  if (!route) return null;
+  const matching = tabs.filter(tab => accountSlot(tab.url) === route);
+  if (matching.length > 0) {
+    const emails = new Set(matching.map(tabAccount).filter(Boolean));
+    return emails.size === 1 ? [...emails][0] : null;
+  }
+  return knownAccounts.get(route) || (route === geminiAccountRoute ? geminiAccountEmail : null) || null;
+}
 function renderAccounts() {
   const menu = $('geminiAccount');
-  const known = new Map();
+  const routes = new Set(defaultAccountSlots);
   for (const tab of tabs) {
     const route = accountSlot(tab.url);
-    if (!route) continue;
-    if (!known.has(route)) known.set(route, new Set());
-    const email = tabAccount(tab);
-    if (email) known.get(route).add(email);
+    if (route) routes.add(route);
   }
-  if (geminiAccountRoute && !known.has(geminiAccountRoute)) known.set(geminiAccountRoute, new Set());
-  const choices = [["", "Use current Gemini account"], ...[...known].map(([route, emails]) => {
-    const label = route === geminiAccountRoute && geminiAccountEmail ? geminiAccountEmail : emails.size === 1 ? [...emails][0] : 'Google account slot';
-    return [route, label+' ('+route+')'];
+  for (const route of knownAccounts.keys()) routes.add(route);
+  if (geminiAccountRoute) routes.add(geminiAccountRoute);
+  if (pendingAccountRoute) routes.add(pendingAccountRoute);
+  const orderedRoutes = [...routes].sort((a, b) => {
+    if (a === '/app') return -1;
+    if (b === '/app') return 1;
+    return Number(a.slice(3)) - Number(b.slice(3));
+  });
+  const choices = [['', 'Use current Gemini account'], ...orderedRoutes.map(route => {
+    const email = emailForRoute(route);
+    const base = email
+      ? `${email} (${route})`
+      : route === '/app'
+        ? 'Default Google account (/app)'
+        : `Google account #${Number(route.slice(3)) + 1} (${route})`;
+    return [route, route === geminiAccountRoute ? `${base} · Default` : base];
   })];
   const signature = JSON.stringify(choices);
   if (menu.dataset.signature !== signature) {
     menu.replaceChildren(...choices.map(([value, label]) => new Option(label, value)));
     menu.dataset.signature = signature;
   }
-  menu.value = geminiAccountRoute;
+  menu.value = pendingAccountRoute;
+  const resolvedEmail = saveableEmailForRoute(pendingAccountRoute);
+  const labelEmail = pendingAccountRoute ? emailForRoute(pendingAccountRoute) : '';
+  const isSaved = pendingAccountRoute === geminiAccountRoute && resolvedEmail === (geminiAccountEmail || null);
+  $('saveDefaultAccount').disabled = busy || isSaved;
+  $('saveDefaultAccount').textContent = isSaved ? 'Saved as default' : 'Save as default';
+  $('openAccountGemini').disabled = busy;
   const tab = tabs.find(item => item.id === selectedTabId);
   const activeEmail = tab ? tabAccount(tab) : '';
-  $('accountStatus').textContent = (activeEmail ? 'Selected tab: '+activeEmail+'. ' : '') +
-    (geminiAccountRoute ? 'New chats use ' + geminiAccountRoute + ' in the background. Existing chats keep their saved account slot.' : 'Pin an account here to open Gemini automatically in the background, or keep one Gemini tab open.');
+  const prefix = activeEmail ? 'Selected tab: ' + activeEmail + '. ' : '';
+  const pendingLabel = pendingAccountRoute ? (labelEmail ? `${labelEmail} (${pendingAccountRoute})` : pendingAccountRoute) : 'Use current Gemini account';
+  const savedLabel = geminiAccountRoute ? (geminiAccountEmail ? `${geminiAccountEmail} (${geminiAccountRoute})` : geminiAccountRoute) : '';
+  $('accountStatus').textContent = !isSaved
+    ? `${prefix}Selected ${pendingLabel}. Click "Save as default" to use it for new chats.`
+    : geminiAccountRoute
+      ? `${prefix}Default for new chats: ${savedLabel}. Existing chats keep their saved account slot.`
+      : `${prefix}Choose a Gmail account and click "Save as default" to open Gemini automatically in the background, or keep one Gemini tab open.`;
 }
 function discoverAccounts(found) {
   for (const id of visibleAccounts.keys()) if (!found.some(tab => tab.id===id)) visibleAccounts.delete(id);
@@ -62,6 +103,11 @@ function discoverAccounts(found) {
       if (!tabs.some(t => t.id===tab.id && t.url===url) || r.url!==url) return;
       const email = typeof r.email === 'string' && r.email.length <= 254 && emailPattern.test(r.email) ? r.email : '';
       visibleAccounts.set(tab.id,{url,email,at:Date.now()});
+      const route = accountSlot(url);
+      if (route && email && knownAccounts.get(route) !== email) {
+        knownAccounts.set(route, email);
+        void chrome.storage.local.set({ knownGeminiAccounts: Object.fromEntries(knownAccounts) }).catch(() => {});
+      }
       renderAccounts();
     }).catch(()=>{}).finally(()=>accountChecks.delete(tab.id));
     accountChecks.set(tab.id,check);
@@ -174,6 +220,13 @@ function renderState() {
   const jobs = state?.jobs || [];
   $('quietMode').disabled = busy;
   $('modelPreference').disabled = busy;
+  $('geminiAccount').disabled = busy;
+  if (busy) {
+    $('saveDefaultAccount').disabled = true;
+    $('openAccountGemini').disabled = true;
+  } else {
+    renderAccounts();
+  }
   const previous = activeJob();
   if (!previous || (!selectedByUser && terminal.has(previous.status) && jobs.some((job) => !terminal.has(job.status)))) {
     selectedId = jobs.find((job) => !terminal.has(job.status))?.id || jobs.at(-1)?.id || null;
@@ -220,6 +273,58 @@ function renderState() {
   $('refreshReply').disabled = busy || (!activeJob() && selectedTabId === null);
   $('changeTarget').disabled = busy;
   $('useResponse').disabled = !canUseResponse();
+  renderManagedChats();
+}
+async function findManagedChatTab() {
+  await refreshTabs();
+  const managed = await chrome.storage.session?.get(['managedGeminiTabId']);
+  return (managed?.managedGeminiTabId ? tabs.find(t => t.id === managed.managedGeminiTabId) : null)
+    || tabs.find(t => t.id === selectedTabId)
+    || (geminiAccountRoute ? tabs.find(t => accountSlot(t.url) === geminiAccountRoute) : null)
+    || tabs[0]
+    || null;
+}
+function renderManagedChats() {
+  const list = $('managedChatsList');
+  const delAll = $('deleteAllManagedChats');
+  $('scanManagedChats').disabled = busy;
+  delAll.disabled = busy;
+  delAll.hidden = managedChats.length === 0;
+  delAll.textContent = confirmDeleteAll ? `Confirm delete all (${managedChats.length})?` : `Delete all (${managedChats.length})`;
+  if (!managedChats.length) {
+    list.hidden = true;
+    list.replaceChildren();
+    return;
+  }
+  list.hidden = false;
+  list.replaceChildren(...managedChats.map(item => {
+    const li = document.createElement('li');
+    const label = document.createElement('span');
+    label.textContent = item.title;
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'text-button danger-text';
+    btn.textContent = 'Delete';
+    btn.disabled = busy;
+    btn.addEventListener('click', () => void action(async () => {
+      const tab = tabs.find(t => t.id === managedChatsTabId) || await findManagedChatTab();
+      if (!tab) throw new Error('Open a Gemini tab first.');
+      const slot = accountSlot(tab.url);
+      if (!item.id || !slot || slot !== managedChatsAccount) throw new Error('Scan this Gemini account again before deleting chats.');
+      const conversationUrl = accountUrl(slot) + '/' + item.id;
+      const res = await page(tab.id, 'deleteChat', { conversationUrl, title: item.title });
+      confirmDeleteAll = false;
+      if (res?.deleted || res?.notFound) {
+        managedChats = managedChats.filter(c => (item.id ? c.id !== item.id : c.title !== item.title));
+      }
+      renderManagedChats();
+      $('managedChatsStatus').textContent = res?.deleted
+        ? `Deleted ${item.title} in Gemini.`
+        : `${item.title} was already absent in Gemini.`;
+    }));
+    li.append(label, btn);
+    return li;
+  }));
 }
 function currentBlock() { return reply?.blocks?.find((block) => String(block.index) === $('codeBlock').value); }
 function isDedicatedReply() {
@@ -308,7 +413,7 @@ async function targetTab(create = false) {
   await refreshTabs();
   let target = tabs.find((tab) => tab.id === selectedTabId);
   if (!target && tabs.length === 0 && create) {
-    target = await chrome.tabs.create({ url: 'https://gemini.google.com/app', active: true });
+    target = await chrome.tabs.create({ url: accountUrl(geminiAccountRoute), active: true });
     selectedTabId = target.id;
     await chrome.storage.local.set({ geminiTabId: selectedTabId });
     throw new Error('Gemini is opening. Sign in if needed, then click Insert prompt.');
@@ -452,18 +557,96 @@ $('openGemini').addEventListener('click', () => void action(async () => {
     : tabs.find(item => item.id === managed?.managedGeminiTabId) || tabs.find(item => item.id === selectedTabId);
   if (tab) { await chrome.tabs.update(tab.id, { active: true }); await chrome.windows.update(tab.windowId, { focused: true }); }
   else if (!geminiAccountRoute && tabs.length) { $('geminiTab').focus(); message('notice', 'Choose the Gemini chat tab you want to use.'); }
-  else { const targetUrl = geminiAccountRoute === '/app' ? 'https://gemini.google.com/app' : 'https://gemini.google.com' + geminiAccountRoute + '/app'; const created = await chrome.tabs.create({ url: targetUrl }); selectedTabId = created.id; await refreshTabs(); }
+  else { const created = await chrome.tabs.create({ url: accountUrl(geminiAccountRoute) }); selectedTabId = created.id; await refreshTabs(); }
 }));
-$('geminiAccount').addEventListener('change', () => void action(async () => {
+$('geminiAccount').addEventListener('change', () => {
   const value = $('geminiAccount').value;
-  geminiAccountRoute = /^(?:\/u\/[0-9]+|\/app)$/.test(value) ? value : '';
-  const matching=tabs.filter(tab=>accountSlot(tab.url)===geminiAccountRoute);
-  if(geminiAccountRoute)await Promise.all(matching.map(tab=>accountChecks.get(tab.id)));
-  const emails = new Set(matching.map(tabAccount).filter(Boolean));
-  geminiAccountEmail = geminiAccountRoute && emails.size === 1 ? [...emails][0] : null;
-  await chrome.storage.local.set({geminiAccountRoute: geminiAccountRoute || null,geminiAccountEmail});
+  pendingAccountRoute = /^(?:\/u\/[0-9]+|\/app)$/.test(value) ? value : '';
   renderAccounts();
+});
+$('saveDefaultAccount').addEventListener('click', () => void action(async () => {
+  const matching = tabs.filter(tab => accountSlot(tab.url) === pendingAccountRoute);
+  if (pendingAccountRoute) await Promise.all(matching.map(tab => accountChecks.get(tab.id)));
+  const resolved = saveableEmailForRoute(pendingAccountRoute);
+  geminiAccountRoute = pendingAccountRoute;
+  geminiAccountEmail = geminiAccountRoute ? resolved : null;
+  if (geminiAccountRoute && geminiAccountEmail) knownAccounts.set(geminiAccountRoute, geminiAccountEmail);
+  await chrome.storage.local.set({
+    geminiAccountRoute: geminiAccountRoute || null,
+    geminiAccountEmail,
+    ...(geminiAccountRoute && geminiAccountEmail ? { knownGeminiAccounts: Object.fromEntries(knownAccounts) } : {})
+  });
+  renderAccounts();
+  message('notice', geminiAccountRoute
+    ? `Default Gemini account saved: ${geminiAccountEmail ? `${geminiAccountEmail} (${geminiAccountRoute})` : geminiAccountRoute}.`
+    : 'Cleared default Gemini account. New chats will use the current Gemini account.');
 }));
+$('openAccountGemini').addEventListener('click', () => void action(async () => {
+  await refreshTabs();
+  const route = pendingAccountRoute || geminiAccountRoute;
+  const managed = await chrome.storage.session?.get(['managedGeminiTabId']);
+  const tab = route
+    ? tabs.find(item => item.id === managed?.managedGeminiTabId && accountSlot(item.url) === route) || tabs.find(item => accountSlot(item.url) === route)
+    : tabs.find(item => item.id === managed?.managedGeminiTabId) || tabs.find(item => item.id === selectedTabId);
+  if (tab) {
+    await chrome.tabs.update(tab.id, { active: true });
+    await chrome.windows?.update?.(tab.windowId, { focused: true });
+  } else {
+    const created = await chrome.tabs.create({ url: accountUrl(route), active: true });
+    selectedTabId = created.id;
+    await refreshTabs();
+  }
+}));
+$('scanManagedChats').addEventListener('click', () => void action(async () => {
+  const tab = await findManagedChatTab();
+  if (!tab) throw new Error('Open a Gemini tab first.');
+  managedChatsTabId = tab.id;
+  confirmDeleteAll = false;
+  const res = await page(tab.id, 'listChats');
+  managedChatsTabId = tab.id;
+  managedChatsAccount = accountSlot(tab.url);
+  managedChats = Array.isArray(res?.chats) ? res.chats : [];
+  renderManagedChats();
+  $('managedChatsStatus').textContent = managedChats.length
+    ? `Found ${managedChats.length} [Gemini-Edit] chat(s) in Gemini.`
+    : 'No saved [Gemini-Edit] titles found in this Gemini sidebar.';
+  const {lastChatRenameFailure} = await chrome.storage.local.get(['lastChatRenameFailure']);
+  if (lastChatRenameFailure?.reason) {
+    $('managedChatsStatus').textContent += ' Last rename error (' + new Date(lastChatRenameFailure.at).toLocaleString() + '): ' + lastChatRenameFailure.reason;
+  }
+}));
+$('deleteAllManagedChats').addEventListener('click', () => {
+  if (!managedChats.length) return;
+  if (!confirmDeleteAll) {
+    confirmDeleteAll = true;
+    renderManagedChats();
+    $('managedChatsStatus').textContent = `Click again to permanently delete ${managedChats.length} [Gemini-Edit] chat(s) in Gemini.`;
+    return;
+  }
+  void action(async () => {
+    confirmDeleteAll = false;
+    const tab = tabs.find(t => t.id === managedChatsTabId) || await findManagedChatTab();
+    if (!tab) throw new Error('Open a Gemini tab first.');
+    const slot = accountSlot(tab.url);
+    const targets = [...managedChats];
+    let deletedCount = 0;
+    const remaining = [];
+    for (const item of targets) {
+      if (!item.id || !slot || slot !== managedChatsAccount) throw new Error('Scan this Gemini account again before deleting chats.');
+      const conversationUrl = accountUrl(slot) + '/' + item.id;
+      try {
+        const res = await page(tab.id, 'deleteChat', { conversationUrl, title: item.title });
+        if (res?.deleted) deletedCount++;
+        else if (!res?.notFound) remaining.push(item);
+      } catch {
+        remaining.push(item);
+      }
+    }
+    managedChats = remaining;
+    renderManagedChats();
+    $('managedChatsStatus').textContent = `Deleted ${deletedCount} of ${targets.length} [Gemini-Edit] chats in Gemini.`;
+  });
+});
 $('quietMode').addEventListener('change', () => void action(async () => {
   await chrome.storage.local.set({quietMode: $('quietMode').value === 'normal' ? false : $('quietMode').value});
 }));
@@ -527,10 +710,21 @@ async function initialize() {
   const manifestVersion = chrome.runtime?.getManifest?.()?.version;
   if (manifestVersion && $('panelVersion')) $('panelVersion').textContent = ' / ' + manifestVersion;
   if (chrome.storage.local.setAccessLevel) await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-  const saved = await chrome.storage.local.get(['connection', 'quietMode', 'geminiTabId', 'modelPreference', 'geminiAccountRoute', 'geminiAccountEmail']);
+  const saved = await chrome.storage.local.get(['connection', 'quietMode', 'geminiTabId', 'modelPreference', 'geminiAccountRoute', 'geminiAccountEmail', 'knownGeminiAccounts']);
   geminiAccountRoute = /^(?:\/u\/[0-9]+|\/app)$/.test(saved.geminiAccountRoute || '') ? saved.geminiAccountRoute : '';
   geminiAccountEmail = geminiAccountRoute && typeof saved.geminiAccountEmail==='string' && emailPattern.test(saved.geminiAccountEmail) ? saved.geminiAccountEmail : null;
-  $('quietMode').value = saved.quietMode === false ? 'normal' : saved.quietMode === 'tab' ? 'tab' : 'mini';
+  if (saved.knownGeminiAccounts && typeof saved.knownGeminiAccounts === 'object') {
+    for (const [route, email] of Object.entries(saved.knownGeminiAccounts)) {
+      if (/^(?:\/u\/[0-9]+|\/app)$/.test(route) && typeof email === 'string' && email.length <= 254 && emailPattern.test(email)) {
+        knownAccounts.set(route, email);
+      }
+    }
+  }
+  if (geminiAccountRoute && geminiAccountEmail && !knownAccounts.has(geminiAccountRoute)) {
+    knownAccounts.set(geminiAccountRoute, geminiAccountEmail);
+  }
+  pendingAccountRoute = geminiAccountRoute;
+  $('quietMode').value = saved.quietMode === false ? 'normal' : saved.quietMode === 'tab' ? 'tab' : saved.quietMode === 'compact' ? 'compact' : 'mini';
   modelPreference = saved.modelPreference === 'current' ? 'current' : 'neon-high';
   $('modelPreference').value = modelPreference;
   $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model' : 'Will verify Neon · High before sending';

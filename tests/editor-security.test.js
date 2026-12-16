@@ -285,3 +285,16 @@ test('checkpoint groups individual accepts and refuses to overwrite later editor
   assert.ok(jobs.every(j=>j.restored));
   await assert.rejects(s.security.checkpoints.restore(),/No checkpoints/);
 });
+
+test('resolveAgentPath distinguishes existing files from new files and blocks unsafe paths',t=>{
+  const s=setup(t),root=fileUri(s.root).toString();
+  fs.mkdirSync(path.join(s.root,'src'),{recursive:true});
+  s.create('src/existing.js','hello');
+  const ex=s.security.resolveAgentPath(root,'src/existing.js');
+  assert.equal(ex.exists,true);
+  assert.equal(ex.filename,'src/existing.js');
+  const nw=s.security.resolveAgentPath(root,'src/fresh.js');
+  assert.equal(nw.exists,false);
+  assert.equal(nw.target.newFile,true);
+  for(const bad of ['../out.js','.env','.git/config','CON.txt'])assert.throws(()=>s.security.resolveAgentPath(root,bad));
+});

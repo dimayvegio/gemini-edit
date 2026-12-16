@@ -93,25 +93,64 @@
     assert(panelFixture.prepared.length === 1, 'Import sent a new prompt to Gemini.');
     assert(panelFixture.submitted === 1, 'Import sent a new Gemini message.');
   });
-  await test('selects a non-default account for new chats without changing the selected edit tab', async () => {
+  await test('selects a non-default account for new chats and saves it as default without changing the selected edit tab', async () => {
+    assert(element('geminiAccount').textContent.includes('(/u/0)'));
+    assert(element('geminiAccount').textContent.includes('(/u/4)'));
     panelFixture.accountTabs = [{id:7,title:'Personal',status:'complete',url:'https://gemini.google.com/u/0/app/personal',email:'personal@example.com'},
       {id:8,title:'Work',status:'complete',url:'https://gemini.google.com/u/1/app/work',email:'work@example.com'}];
     await refreshTabs();
     await waitFor(() => element('geminiAccount').textContent.includes('work@example.com (/u/1)'));
     element('geminiAccount').value = '/u/1';
     element('geminiAccount').dispatchEvent(new Event('change'));
-    await waitFor(() => panelFixture.accountPreference === '/u/1');
+    assert(panelFixture.accountPreference === null, 'Changing dropdown should not save until Save as default is clicked.');
+    assert(!element('saveDefaultAccount').disabled);
+    element('saveDefaultAccount').click();
+    await waitFor(() => panelFixture.accountPreference === '/u/1' && panelFixture.accountEmail === 'work@example.com');
+    assert(element('saveDefaultAccount').disabled);
+    assert(element('saveDefaultAccount').textContent === 'Saved as default');
     assert(element('geminiTab').value === '7');
     assert(element('accountStatus').textContent.includes('/u/1'));
   });
-  await test('allows pinning the default /app route for background tab creation', async () => {
+  await test('allows pinning the default /app route and opening an unopened account slot', async () => {
     panelFixture.accountTabs = [{id:7,title:'Default',status:'complete',url:'https://gemini.google.com/app/chat1',email:'default@example.com'}];
     await refreshTabs();
     await waitFor(() => element('geminiAccount').textContent.includes('default@example.com (/app)'));
     element('geminiAccount').value = '/app';
     element('geminiAccount').dispatchEvent(new Event('change'));
-    await waitFor(() => panelFixture.accountPreference === '/app');
+    element('saveDefaultAccount').click();
+    await waitFor(() => panelFixture.accountPreference === '/app' && panelFixture.accountEmail === 'default@example.com');
     assert(element('accountStatus').textContent.includes('/app'));
+    element('geminiAccount').value = '/u/2';
+    element('geminiAccount').dispatchEvent(new Event('change'));
+    element('openAccountGemini').click();
+    await waitFor(() => panelFixture.createdTabs.includes('https://gemini.google.com/u/2/app'));
+  });
+  await test('scans, deletes individually, and bulk-deletes [Gemini-Edit-*] chats in Gemini', async () => {
+    element('scanManagedChats').click();
+    await waitFor(() => !element('managedChatsList').hidden && element('managedChatsList').children.length === 2);
+    assert(element('managedChatsList').textContent.includes('[Gemini-Edit-1]'));
+    assert(element('managedChatsList').textContent.includes('[Gemini-Edit-2]'));
+    assert(!element('deleteAllManagedChats').hidden);
+    element('managedChatsList').querySelector('button').click();
+    await waitFor(() => panelFixture.deletedManagedChats.length === 1 && element('managedChatsList').children.length === 1);
+    element('deleteAllManagedChats').click();
+    assert(/Confirm delete all/.test(element('deleteAllManagedChats').textContent));
+    element('deleteAllManagedChats').click();
+    await waitFor(() => panelFixture.deletedManagedChats.length === 2 && element('managedChatsList').hidden);
+    assert(element('deleteAllManagedChats').hidden);
+  });
+  await test('saving default account with live tab omitting email clears cached email and disables button', async () => {
+    panelFixture.accountTabs = [{ id: 8, title: 'Work', status: 'complete', url: 'https://gemini.google.com/u/1/app/work', email: 'work@example.com' }];
+    await refreshTabs();
+    await waitFor(() => element('geminiAccount').textContent.includes('work@example.com (/u/1)'));
+    panelFixture.accountTabs = [{ id: 8, title: 'Work', status: 'complete', url: 'https://gemini.google.com/u/1/app/work2', email: null }];
+    await refreshTabs();
+    element('geminiAccount').value = '/u/1';
+    element('geminiAccount').dispatchEvent(new Event('change'));
+    element('saveDefaultAccount').click();
+    await waitFor(() => panelFixture.accountPreference === '/u/1' && panelFixture.accountEmail === null);
+    assert(element('saveDefaultAccount').disabled);
+    assert(element('saveDefaultAccount').textContent === 'Saved as default');
   });
   const output = document.createElement('pre');
   output.id = 'test-results';

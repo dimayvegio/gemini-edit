@@ -41,7 +41,7 @@ function createTerminalActions(vscode,context,promptViews,changes){
   }
   async function open(){
     const selected=await folder();
-    if(selected)vscode.window.createTerminal({name:'Gemini Edit',cwd:selected.uri}).show();
+    if(selected)require('./agent-workspace').trackTerminal(vscode.window.createTerminal({name:'Gemini Edit',cwd:selected.uri})).show();
   }
   async function commit(){
     if(busy)throw Error('Finish the current Git review first.');

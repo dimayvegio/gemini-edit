@@ -14,7 +14,7 @@ async function setup(t){
  const calls=[],tabs=[{id:7,url:'https://gemini.google.com/app/test',status:'complete',active:true}];let clock=1000,nextTabId=8;const flags={modelReady:true,posted:false,uncertain:false,wrongMarker:false,blocks:[],busy:false};
  const browser={storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},tabs:{query:async()=>tabs.slice(),create:async opt=>{calls.push(['create',opt]);const tab={id:nextTabId++,url:opt.url,status:'loading',active:opt.active};tabs.push(tab);return tab;},update:async(id,opt)=>{calls.push(['navigate',id,opt]);const tab=tabs.find(t=>t.id===id);Object.assign(tab,opt,opt.url?{status:'loading'}:{});return tab;},reload:async id=>{calls.push(['reload',id]);const tab=tabs.find(t=>t.id===id);tab.discarded=false;tab.status='loading';}}};
  const pages={getTab:async id=>{const tab=tabs.find(t=>t.id===id);if(!tab)throw Error('No tab');return tab;},invalidate:()=>{},request:async(id,type,data)=>{
-  calls.push([type,id,data]);if(type==='ping')return {url:tabs.find(t=>t.id===id).url,composerFound:true,accountEmail:flags.accountEmail,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:flags.hasConversation??/\/app\/\w/.test(tabs.find(t=>t.id===id).url),posted:!!flags.posted,draftMatches:!!flags.draftMatches};if(type==='ensureModel'){if(!flags.modelReady||(flags.requiresActive&&!tabs.find(t=>t.id===id).active))throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});const [model,thinking]=({'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],auto:['Auto',null],hydrogen:['Hydrogen',null]})[data?.preference||'neon-high'];return {verified:true,model,thinking:flags.wrongLevel?'High':thinking};}
+  calls.push([type,id,data]);if(type==='selectTasks')return {selected:true};if(type==='ping')return {url:tabs.find(t=>t.id===id).url,composerFound:true,accountEmail:flags.accountEmail,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:flags.hasConversation??/\/app\/\w/.test(tabs.find(t=>t.id===id).url),posted:!!flags.posted,draftMatches:!!flags.draftMatches};if(type==='ensureModel'){if(!flags.modelReady||(flags.requiresActive&&!tabs.find(t=>t.id===id).active))throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});const [model,thinking]=({neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],auto:['Auto',null],hydrogen:['Hydrogen',null]})[data?.preference||'neon-high'];return {verified:true,model,thinking:flags.wrongLevel?'High':thinking};}
   if(type==='ensureTool'){
     if(flags.switchDuringTool)flags.accountEmail='other@example.test';
     if(flags.toolRedirect)tabs.find(t=>t.id===id).url=flags.toolRedirect;
@@ -27,6 +27,8 @@ async function setup(t){
   if(type==='prepare'){flags.posted=false;if(flags.prepareError)throw Error('Interrupted before filling');flags.draftMatches=true;flags.hasDraft=true;return {ok:true};}if(type==='submit'){await flags.beforeClick?.(data);if(flags.sendError)throw Object.assign(Error('Send button not ready'),{code:flags.sendError===true?'SEND_NOT_READY':flags.sendError});flags.posted=true;flags.draftMatches=false;flags.hasDraft=false;if(data?.freshChat){const tab=tabs.find(t=>t.id===id);tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);}if(flags.uncertain)throw Object.assign(Error('message port lost'),{code:'PAGE_TIMEOUT'});return {ok:true,submitted:true};}
   if(type==='exactReply' && flags.waitingMarker)return {found:false,busy:true,exact:true,anchorId:data.requestId,url:tabs.find(t=>t.id===id).url};
   if(type==='exactReply')return flags.posted?{found:true,exact:true,busy:false,anchorId:flags.wrongMarker?'wrong':data.requestId,responseKey:'turn:1',text:flags.text??'Hello from Gemini',imageReady:flags.imageReady,researchReady:flags.researchReady,researchState:flags.researchState,markdownState:flags.markdownState,hasWidget:flags.hasWidget,completion:flags.completion??'finished',blocks:flags.blocks,url:tabs.find(t=>t.id===id).url}:{found:false,busy:false,message:'Waiting for original request'};
+  if(type==='renameChat'){if(flags.renameError)throw Error('Could not open the conversation menu in Gemini.');return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};}
+  if(type==='deleteChat')return {ok:true,deleted:!flags.deleteError,id:'deleted'};
   throw Error('Unexpected '+type);
  }};
  const make=()=>createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock});let worker=make();
@@ -38,6 +40,7 @@ test('restart after uncertain send collects response without clicking twice',asy
 test('wrong marker never completes a request; original tab is retained',async t=>{const s=await setup(t),job=s.bridge.add(chat());await s.step();s.flags.wrongMarker=true;s.stored.geminiTabId=8;s.tabs.push({id:8,url:'https://gemini.google.com/app/another',status:'complete'});await s.step();await s.step();assert.equal(job.status,'delivered');assert.ok(s.calls.filter(c=>c[0]==='exactReply').every(c=>c[1]===7));});
 test('missing High blocks before delivery or send, explicit opt-out allows retry',async t=>{const s=await setup(t),job=s.bridge.add(chat());s.flags.modelReady=false;await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');await s.step();assert.equal(s.calls.filter(c=>c[0]==='ensureModel').length,1);s.stored.modelPreference='current';s.settingsChanged();await s.step();assert.equal(job.send.state,'sent');});
 test('background opens at most one inactive Gemini tab when none exists',async t=>{const s=await setup(t),job=s.bridge.add(chat());s.tabs.length=0;s.stored.geminiTabId=null;await s.step();await s.step();assert.equal(s.stored.geminiTabId,8);assert.equal(job.status,'pending');assert.equal(s.calls.filter(c=>c[0]==='create').length,1);assert.equal(s.calls.find(c=>c[0]==='create')[1].active,false);});
+test('legacy edit with no open Gemini tab opens the saved default Google account',async t=>{const s=await setup(t);s.tabs.length=0;s.stored.geminiTabId=null;s.stored.geminiAccountRoute='/u/1';s.bridge.add(chat());await s.step();assert.deepEqual(s.calls.find(c=>c[0]==='create'),['create',{url:'https://gemini.google.com/u/1/app',active:false}]);});
 test('ordinary single-block edit stages a review only, not file application',async t=>{const s=await setup(t),job=s.bridge.add(makeJob({uri:'file:///rtl/top.sv',filename:'top.sv',language:'systemverilog',version:1,fullText:'old',selectedText:'old',start:0,end:3,instruction:'Improve',eol:'\n',sendRequested:true}));s.flags.blocks=[{text:'new',oversized:false}];await s.step();await s.step();await s.step();assert.equal(job.status,'review');assert.equal(job.proposal.text,'new');assert.equal(job.fullText,'old');});
 test('manual Send and automatic poll are serialized and share a server claim',async t=>{const s=await setup(t),job=s.bridge.add(chat());const results=await Promise.allSettled([s.step(),s.execute('send',job.id)]);assert.equal(results[0].status,'fulfilled');assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);assert.equal(job.send.state,'sent');});
 test('cancelled delivery cannot be completed and deleted jobs are not resent',async t=>{const s=await setup(t),job=s.bridge.add(chat());await s.step();await s.step();job.status='cancelled';s.bridge.changed(job);await s.step();assert.equal(job.status,'cancelled');assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);});
@@ -46,7 +49,7 @@ test('multiple sessions reuse one owned tab and restore exact conversation route
  const s=await setup(t);const a='11111111-1111-4111-a111-111111111111',b='22222222-2222-4222-a222-222222222222';
  const first=s.bridge.add(makeConversation({kind:'chat',instruction:'APB',sessionId:a}));await s.step();assert.equal(s.stored.managedGeminiTabId,8);assert.equal(s.tabs[1].active,false);assert.equal(s.tabs[0].url,'https://gemini.google.com/app/test');s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(first.status,'completed');assert.ok(first.conversationUrl);
  const second=s.bridge.add(makeConversation({kind:'chat',instruction:'AXI',sessionId:b}));await s.step();assert.equal(s.tabs[1].url,'https://gemini.google.com/app');s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(second.status,'completed');assert.notEqual(second.conversationUrl,first.conversationUrl);
- const follow=s.bridge.add(makeConversation({kind:'chat',instruction:'APB followup',sessionId:a,sessionUrl:first.conversationUrl}));s.restart();await s.step();assert.equal(s.tabs[1].url,first.conversationUrl);s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(follow.status,'completed');assert.equal(follow.conversationUrl,first.conversationUrl);assert.equal(s.calls.filter(c=>c[0]==='create').length,1);assert.equal(s.calls.filter(c=>c[0]==='submit').length,3);
+ const follow=s.bridge.add(makeConversation({kind:'chat',instruction:'APB followup',sessionId:a,sessionUrl:first.conversationUrl}));s.restart();await s.step();assert.equal(s.tabs[1].url,first.conversationUrl);s.tabs[1].status='complete';await s.step();await s.step();await s.step();assert.equal(follow.status,'completed');assert.equal(follow.conversationUrl,first.conversationUrl);assert.equal(s.calls.filter(c=>c[0]==='renameChat').length,2);assert.equal(s.calls.filter(c=>c[0]==='create').length,1);assert.equal(s.calls.filter(c=>c[0]==='submit').length,3);
 });
 test('managed navigation never clears an unrelated draft or mixes existing turns into a new session',async t=>{const s=await setup(t);s.stored.managedGeminiTabId=7;s.flags.hasDraft=true;const job=s.bridge.add(makeConversation({kind:'chat',instruction:'New',sessionId:'11111111-1111-4111-a111-111111111111'}));await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');assert.equal(s.calls.filter(c=>c[0]==='navigate'||c[0]==='submit').length,0);});
 const sessionA='11111111-1111-4111-a111-111111111111',sessionB='22222222-2222-4222-a222-222222222222';
@@ -480,12 +483,12 @@ test('a verified account label is required only in its selected slot, including 
     s.stored.geminiAccountRoute='/u/1';s.stored.geminiAccountEmail='user@example.test';
     s.flags.accountEmail=email;
     const job=await startManaged(s);
-    if(email==='USER@EXAMPLE.TEST'){
-      assert.equal(job.send.state,'sent');
-      assert.equal(submits(s)[0][2].expectedAccountEmail,'user@example.test');
-    }else{
+    if(email==='another@example.test'){
       assert.equal(job.progress.phase,'blocked');assert.equal(submits(s).length,0);
       assert.equal(s.calls.some(([name])=>name==='prepare'),false);
+    }else{
+      assert.equal(job.send.state,'sent');
+      assert.equal(submits(s)[0][2].expectedAccountEmail,email?'user@example.test':undefined);
     }
   }
   const s=await setup(t);
@@ -751,7 +754,9 @@ test('hidden background tab in an unfocused window is briefly woken to flush rep
         if(!flushed)return {found:true,busy:true,completion:'streaming',hidden:!tab.active,visibilityState:tab.active?'visible':'hidden',exact:true,anchorId:data.requestId,url:tab.url};
         return {found:true,exact:true,busy:false,hidden:!tab.active,visibilityState:tab.active?'visible':'hidden',anchorId:data.requestId,responseKey:'turn:1',text:'Flushed reply',completion:'finished',markdownState:'complete',blocks:[],url:tab.url};
       }
-      throw Error('Unexpected '+type);
+      if(type==='renameChat')return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};
+      if(type==='deleteChat')return {ok:true,deleted:true,id:'deleted'};
+  throw Error('Unexpected '+type);
     }
   };
   const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
@@ -802,7 +807,9 @@ test('hidden background tab in a focused browser window never steals active tab 
       if(type==='waitForSend')return {ok:true,ready:true};
       if(type==='submit')return {ok:true,submitted:true};
       if(type==='exactReply')return {found:true,busy:true,completion:'streaming',hidden:true,visibilityState:'hidden',exact:true,anchorId:data.requestId,url:tab.url};
-      throw Error('Unexpected '+type);
+      if(type==='renameChat')return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};
+      if(type==='deleteChat')return {ok:true,deleted:true,id:'deleted'};
+  throw Error('Unexpected '+type);
     }
   };
   const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
@@ -816,17 +823,18 @@ test('hidden background tab in a focused browser window never steals active tab 
   assert.match(job.progress.text,/background tab hidden/i);
 });
 
-for(const mode of ['mini','tab','normal'])test('managedTarget opens and reuses a single '+mode+' target without focusing it',async t=>{
+for(const mode of ['mini','compact','tab','normal'])test('managedTarget opens and reuses a single '+mode+' target without focusing it',async t=>{
   const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
   const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',modelPreference:'current'};
-  if(mode!=='mini')stored.quietMode=mode==='tab'?'tab':false;
+  if(mode!=='mini')stored.quietMode=mode==='tab'?'tab':mode==='compact'?'compact':false;
   const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true}];
-  const winCalls=[];let clock=1000,nextTabId=8,nextWinId=2;
+  const winCalls=[],winUpdates=[],wins=new Map([[1,{id:1,type:'normal',focused:true}]]);let clock=1000,nextTabId=8,nextWinId=2;
   const browser={
     storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
     windows:{
-      get:async id=>({id,focused:id===1}),
-      create:async opt=>{winCalls.push(opt);const tab={id:nextTabId++,windowId:nextWinId++,url:opt.url,status:'complete',active:true};tabs.push(tab);return {id:tab.windowId,focused:opt.focused,tabs:[tab]};}
+      get:async id=>wins.get(id)||null,
+      create:async opt=>{winCalls.push(opt);const w={id:nextWinId++,type:opt.type,state:opt.state||'normal',focused:opt.focused,width:opt.width,height:opt.height};wins.set(w.id,w);const tab={id:nextTabId++,windowId:w.id,url:opt.url,status:'complete',active:true};tabs.push(tab);return {...w,tabs:[tab]};},
+      update:async(id,opt)=>{winUpdates.push([id,opt]);const w=wins.get(id);if(w)Object.assign(w,opt);return w;}
     },
     tabs:{
       query:async q=>tabs.filter(tab=>(q?.windowId===undefined||tab.windowId===q.windowId)&&(q?.active===undefined||tab.active===q.active)),
@@ -851,7 +859,9 @@ for(const mode of ['mini','tab','normal'])test('managedTarget opens and reuses a
       if(type==='waitForSend')return {ok:true,ready:true};
       if(type==='submit'){if(data?.freshChat)tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);return {ok:true,submitted:true};}
       if(type==='exactReply')return {found:true,exact:true,busy:false,hidden:false,visibilityState:'visible',anchorId:data.requestId,responseKey:'turn:1',text:'Reply from dedicated popup',completion:'finished',markdownState:'complete',blocks:[],url:tab.url};
-      throw Error('Unexpected '+type);
+      if(type==='renameChat')return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};
+      if(type==='deleteChat')return {ok:true,deleted:true,id:'deleted'};
+  throw Error('Unexpected '+type);
     }
   };
   const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
@@ -861,10 +871,22 @@ for(const mode of ['mini','tab','normal'])test('managedTarget opens and reuses a
   assert.equal(first.status,'completed');
   assert.equal(winCalls.length,1);
   assert.deepEqual(winCalls[0],mode==='tab'?{url:accountOne,active:false}:
-    {url:accountOne,type:'popup',focused:false,width:mode==='mini'?256:1024,height:mode==='mini'?1:520});
+    mode==='mini'?{url:accountOne,type:'popup',state:'minimized'}:
+    mode==='compact'?{url:accountOne,type:'popup',focused:false,width:256,height:1}:
+    {url:accountOne,type:'popup',focused:false,width:1024,height:520});
+  const resize=mode==='mini'?[[2,{state:'maximized',focused:false}],[2,{state:'minimized'}]]:[];
+  assert.deepEqual(winUpdates,resize);
+  const original=pages.request;
+  pages.request=async(id,type,data)=>{
+    if(type==='renameChat' && mode==='mini' && wins.get(2).state==='maximized' && data.waitForWindow)
+      throw Error('Test rename failure');
+    return original(id,type,data);
+  };
   const second=bridge.add(managed(sessionB));
   await step();await step();await step();await step();
   assert.equal(second.status,'completed');
+  assert.deepEqual(winUpdates,[...resize,...resize]);
+  if(mode==='mini')assert.equal(second.renameError,'Test rename failure');
   assert.equal(winCalls.length,1);
   assert.equal(tabs[0].active,true);
 });
@@ -895,7 +917,9 @@ test('readTarget caches account verification across collect polls and never resi
       if(type==='waitForSend')return {ok:true,ready:true};
       if(type==='submit')return {ok:true,submitted:true};
       if(type==='exactReply')return {found:true,exact:true,busy:false,hidden:false,visibilityState:'visible',anchorId:data.requestId,responseKey:'turn:1',text:'Done',completion:'finished',markdownState:'complete',blocks:[],url};
-      throw Error('Unexpected '+type);
+      if(type==='renameChat')return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};
+      if(type==='deleteChat')return {ok:true,deleted:true,id:'deleted'};
+  throw Error('Unexpected '+type);
     }
   };
   const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
@@ -906,4 +930,285 @@ test('readTarget caches account verification across collect polls and never resi
   assert.equal(job.status,'completed');
   assert.equal(pings,pingsAfterSend);
   assert.equal(winUpdates.length,0);
+});
+
+test('completed managed chats prefix native Gemini titles and ignore rename failures',async t=>{
+  const s=await setup(t);
+  const a=await startManaged(s,managed(sessionA));
+  await s.step();await s.step();
+  assert.equal(a.status,'completed');
+  const firstRename=s.calls.find(c=>c[0]==='renameChat');
+  assert.equal(firstRename[2].prefixExisting,true);
+  assert.equal(s.stored.geminiChatNames[a.conversationUrl].title,'[Gemini-Edit] : Gemini APB');
+  assert.equal(s.stored.geminiChatNames[a.conversationUrl].renamed,true);
+
+  s.flags.renameError=true;
+  const b=s.bridge.add(managed(sessionB));
+  await s.step();loaded(s);await s.step();await s.step();await s.step();
+  assert.equal(b.status,'completed');
+  assert.equal(Object.keys(s.stored.geminiChatNames).length,2);
+  assert.equal(s.stored.geminiChatNames[b.conversationUrl].title,undefined);
+  assert.equal(s.stored.geminiChatNames[b.conversationUrl].renamed,false);
+  assert.equal(b.renameError,'Could not open the conversation menu in Gemini.');
+  assert.equal(a.renameError,undefined);
+  assert.equal(s.calls.filter(c=>c[0]==='submit').length,2);
+  delete s.stored.geminiChatNames[b.conversationUrl];
+  s.restart();
+  const next=s.bridge.add(managed(sessionB,b.conversationUrl));
+  await s.step();loaded(s);await s.step();await s.step();await s.step();
+  assert.equal(next.status,'completed');
+  assert.equal(s.calls.filter(c=>c[0]==='renameChat').length,2);
+});
+
+test('remoteDeletions from VS Code bridge deletes matching Gemini chat and acknowledges route',async t=>{
+  const s=await setup(t);
+  const url=accountOne+'/convDelete';
+  s.tabs[0].url=accountOne+'/other';
+  s.stored.geminiChatNames={[url]:{title:'[Gemini-Edit-1]',renamed:true}};
+  let outcome;
+  s.bridge.once('remoteDeleteResult',result=>{outcome=result;});
+  assert.equal(s.bridge.queueRemoteDelete(url),true);
+  assert.equal(s.bridge.remoteDeletions.length,1);
+  await s.step();
+  const del=s.calls.find(c=>c[0]==='deleteChat');
+  assert.ok(del);
+  assert.equal(del[2].conversationUrl,url);
+  assert.deepEqual(outcome,{url,done:true});
+  assert.equal(s.bridge.remoteDeletions.length,0);
+  assert.equal(s.stored.geminiChatNames[url],undefined);
+});
+
+test('mini mode keeps minimized popup on taskbar without resizing during send and readTarget',async t=>{
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',geminiAccountEmail:'alice@example.test',modelPreference:'current'};
+  const tabs=[{id:7,windowId:1,url:'https://example.com',status:'complete',active:true}];
+  const winCalls=[],winUpdates=[];let popup=null,clock=1000,nextTabId=8;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    windows:{
+      get:async id=>id===1?{id:1,type:'normal',focused:true}:popup?{...popup}:null,
+      create:async opt=>{winCalls.push(opt);popup={id:2,type:opt.type,state:opt.state,focused:false,width:1024,height:520};const tab={id:nextTabId++,windowId:2,url:opt.url,status:'complete',active:true};tabs.push(tab);return {...popup,tabs:[tab]};},
+      update:async(id,opt)=>{winUpdates.push([id,opt]);if(popup&&id===popup.id)Object.assign(popup,opt);return popup;}
+    },
+    tabs:{
+      query:async q=>tabs.filter(tab=>(q?.windowId===undefined||tab.windowId===q.windowId)&&(q?.active===undefined||tab.active===q.active)),
+      update:async(id,opt)=>{const tab=tabs.find(item=>item.id===id);Object.assign(tab,opt);return tab;},
+      reload:async()=>{}
+    }
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      const tab=tabs.find(item=>item.id===id);
+      if(type==='ping'){
+        return {url:tab.url,accountEmail:'alice@example.test',composerFound:true,busy:false,hasDraft:false,hasConversation:/\/app\//.test(tab.url),posted:false,draftMatches:false};
+      }
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit'){if(data?.freshChat)tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);return {ok:true,submitted:true};}
+      if(type==='exactReply')return {found:true,exact:true,busy:false,hidden:false,visibilityState:'visible',anchorId:data.requestId,responseKey:'turn:1',text:'Reply from minimized popup',completion:'finished',markdownState:'complete',blocks:[],url:tab.url};
+      if(type==='renameChat')return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const step=async()=>{clock+=1800;return worker.tick();};
+  const job=bridge.add(managed(sessionA));
+  await step();
+  assert.deepEqual(winCalls[0],{url:accountOne,type:'popup',state:'minimized'});
+  await step();
+  assert.equal(job.send.state,'sent');
+  assert.equal(winUpdates.length,0);
+  await step();
+  await step();
+  assert.equal(job.status,'completed');
+  assert.deepEqual(winUpdates,[[2,{state:'maximized',focused:false}],[2,{state:'minimized'}]]);
+});
+
+test('freshly loaded tab without composerFound waits transiently instead of blocking with ACCOUNT_CHANGED',async t=>{
+  let composerReady=false;
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',geminiAccountEmail:'alice@example.test',modelPreference:'current',managedGeminiTabId:7};
+  const tabs=[{id:7,windowId:1,url:accountOne,status:'complete',active:true}];
+  let clock=1000;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    tabs:{query:async()=>tabs.slice(),update:async()=>tabs[0],create:async()=>{throw Error('unexpected create');},reload:async()=>{}}
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      const tab=tabs[0];
+      if(type==='ping')return {url:tab.url,accountEmail:composerReady?'alice@example.test':null,composerFound:composerReady,busy:false,hasDraft:false,hasConversation:/\/app\//.test(tab.url),posted:false,draftMatches:false};
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit'){if(data?.freshChat)tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);return {ok:true,submitted:true};}
+      if(type==='exactReply')return {found:true,exact:true,busy:false,hidden:false,visibilityState:'visible',anchorId:data.requestId,responseKey:'turn:1',text:'Done',completion:'finished',markdownState:'complete',blocks:[],url:tab.url};
+      if(type==='renameChat')return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const step=async()=>{clock+=1800;return worker.tick();};
+  const job=bridge.add(managed(sessionA));
+  await step();
+  assert.equal(job.status,'pending');
+  assert.equal(job.progress.phase,'waiting');
+  composerReady=true;
+  await step();
+  assert.equal(job.send.state,'sent');
+  await step();await step();
+  assert.equal(job.status,'completed');
+});
+
+test('dismissSidebar recovers when managed composer is covered by an open sidebar overlay',async t=>{
+  let overlayOpen=true,dismissed=0;
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:(job,body)=>prepareResult(job,body,()=>{throw Error('unexpected');})}).start(0);t.after(()=>bridge.close());
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',geminiAccountEmail:'alice@example.test',modelPreference:'current',managedGeminiTabId:7};
+  const tabs=[{id:7,windowId:1,url:accountOne,status:'complete',active:true}];
+  let clock=1000;
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    tabs:{query:async()=>tabs.slice(),update:async()=>tabs[0],create:async()=>{throw Error('unexpected create');},reload:async()=>{}}
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(id,type,data)=>{
+      const tab=tabs[0];
+      if(type==='ping')return {url:tab.url,accountEmail:'alice@example.test',composerFound:!overlayOpen,composerHiddenByOverlay:overlayOpen,busy:false,hasDraft:false,hasConversation:/\/app\//.test(tab.url),posted:false,draftMatches:false};
+      if(type==='dismissSidebar'){dismissed++;overlayOpen=false;return {ok:true,dismissed:true};}
+      if(type==='ensureTool')return {verified:true,tool:data.preference};
+      if(type==='prepare')return {ok:true};
+      if(type==='waitForSend')return {ok:true,ready:true};
+      if(type==='submit'){if(data?.freshChat)tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);return {ok:true,submitted:true};}
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock,sleep:async()=>{}});
+  const job=bridge.add(managed(sessionA));
+  clock+=1800;await worker.tick();
+  assert.equal(dismissed,1);
+  assert.equal(job.send.state,'sent');
+});
+
+test('composerState zero-rect reports viewport dimensions instead of calling dismissSidebar',async t=>{
+  let dismissed=0;
+  const token=freshToken(),bridge=await new Bridge({token,onConversation:()=>{throw Error('unexpected');}}).start(0);t.after(()=>bridge.close());
+  const stored={connection:{protocol:2,port:bridge.port,token},geminiTabId:null,geminiAccountRoute:'/u/1',geminiAccountEmail:'alice@example.test',modelPreference:'current',managedGeminiTabId:7};
+  const tabs=[{id:7,windowId:1,url:accountOne,status:'complete',active:true}];
+  const browser={
+    storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},
+    tabs:{query:async()=>tabs.slice(),update:async()=>tabs[0],create:async()=>{throw Error('unexpected');},reload:async()=>{}}
+  };
+  const pages={
+    getTab:async id=>tabs.find(tab=>tab.id===id),
+    invalidate:()=>{},
+    request:async(_id,type)=>{
+      if(type==='ping')return {url:tabs[0].url,accountEmail:'alice@example.test',composerFound:false,composerHiddenByOverlay:false,composerState:'zero-rect',viewport:{w:256,h:48},busy:false,hasDraft:false,hasConversation:false,posted:false,draftMatches:false};
+      if(type==='dismissSidebar'){dismissed++;return {ok:true};}
+      throw Error('Unexpected '+type);
+    }
+  };
+  const worker=createBackgroundBridge(browser,{auth,protocol,pages,now:()=>2000,sleep:async()=>{}});
+  const job=bridge.add(managed(sessionA));
+  await worker.tick();
+  assert.equal(dismissed,0);
+  assert.equal(job.status,'pending');
+  assert.equal(job.progress.phase,'waiting');
+  assert.match(job.progress.text,/256×48/);
+});
+
+test('failed remote deletion reports failure and does not repeat destructive requests',async t=>{
+  const s=await setup(t),url=accountOne+'/failedDelete';
+  s.tabs[0].url=accountOne+'/other';
+  s.flags.deleteError=true;
+  let outcome;
+  s.bridge.once('remoteDeleteResult',value=>{outcome=value;});
+  s.bridge.queueRemoteDelete(url);
+  await s.step();await s.step();
+  assert.deepEqual(outcome,{url,done:false});
+  assert.equal(s.calls.filter(c=>c[0]==='deleteChat').length,1);
+});
+test('verified Gemini title backfills only the matching VS Code conversation without page actions',async t=>{
+  const s=await setup(t);
+  const sessions=require('../extensions/vscode/src/sessions').createSessions();
+  s.bridge.sessions=sessions;
+  const id=sessions.active,url='https://gemini.google.com/u/1/app/apb';
+  const title='[Gemini-Edit] : Giải thích SystemVerilog Assertion';
+  sessions.titleFrom(id,'Giải thích');
+  sessions.get(id).url=url;
+  s.bridge.sessionRoutes.set(id,url);
+  const other=sessions.create();
+  other.url=url.replace('/u/1/','/u/2/');
+  s.bridge.sessionRoutes.set(other.id,other.url);
+  s.stored.geminiChatNames={[url]:{renamed:true,verified:true,title},[other.url]:{renamed:false,title:'Wrong'}};
+  await s.step();
+  assert.equal(sessions.get(id).title,title);
+  assert.equal(sessions.get().title,'New chat');
+  assert.equal(sessions.active,other.id);
+  sessions.rename(id,'My own title');
+  s.restart();await s.step();
+  assert.equal(sessions.get(id).title,'My own title');
+  assert.equal(s.calls.length,0);
+});
+test('first completion syncs Gemini title without another rename or message',async t=>{
+  const s=await setup(t);
+  const sessions=require('../extensions/vscode/src/sessions').createSessions();
+  s.bridge.sessions=sessions;
+  s.bridge.on('change',()=>sessions.sync(s.bridge.jobs));
+  const job=await startManaged(s,managed(sessions.active));
+  await s.step();await s.step();await s.step();
+  assert.equal(job.status,'completed');
+  assert.equal(sessions.get().title,'[Gemini-Edit] : Gemini APB');
+  assert.equal(s.calls.filter(c=>c[0]==='submit').length,1);
+  assert.equal(s.calls.filter(c=>c[0]==='renameChat').length,1);
+});
+
+test('multi-step Agent groups file requests into one VS Code turn on the same Gemini URL',async t=>{
+  const s=await setup(t);
+  const {createChatPanel}=require('../extensions/vscode/src/chat-panel');
+  const docs=Array.from({length:20},(_,i)=>({uri:{scheme:'file',toString:()=>'unit'+i+'.sv'},getText:()=> 'module unit'+i+'; endmodule'}));
+  const ws={isTrusted:true,workspaceFolders:[{uri:{scheme:'file',toString:()=>'file:///repo'}}],
+    textDocuments:docs,findFiles:async()=>docs.map(d=>d.uri),asRelativePath:u=>u.toString(),
+    getConfiguration:()=>({get:(_,fallback)=>fallback})};
+  let receive,state;
+  const errors=[];
+  const webview={onDidReceiveMessage(fn){receive=fn;},postMessage(m){if(m.type==='state')state=m;}};
+  const panel={webview,onDidDispose(){},onDidChangeViewState(){},reveal(){}};
+  const vscode={workspace:ws,window:{createWebviewPanel:()=>panel},ViewColumn:{Beside:2}};
+  const chat=createChatPanel({vscode,security:{assertFile:u=>u.toString()},requireBridge:()=>s.bridge,report:e=>errors.push(e.message)});
+  s.bridge.onConversation=chat.onConversation;
+  s.bridge.on('change',()=>chat.render());
+  chat.open();
+  receive({type:'ready'});
+  receive({type:'sendDirect',activeChat:state.activeChat,kind:'agent',instruction:'Đọc code dự án này rồi phân tích'});
+  for(let i=0;i<100&&state.busy;i++)await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(errors,[]);
+  const job=[...s.bridge.jobs.values()][0];
+  const missing=[...job.agentPlan.allowed.keys()];
+  assert.equal(missing.length,4);
+  s.flags.blocks=[{text:JSON.stringify({readFiles:missing.slice(0,2)})}];
+  await s.step(); loaded(s);
+  for(let i=0;i<6 && s.bridge.jobs.has(job.id);i++)await s.step();
+  const next=[...s.bridge.jobs.values()][0];
+  assert.notEqual(next.id,job.id);
+  assert.equal(next.sessionId,job.sessionId);
+  assert.equal(next.sessionUrl,s.tabs.at(-1).url);
+  assert.equal(next.status,'pending');
+  assert.ok(next.prompt.includes('module '+missing[0].split('.')[0]));
+  assert.equal(state.jobs.length,1);
+  s.flags.blocks=[{text:JSON.stringify({summary:'Done',edits:[]})}];
+  for(let i=0;i<8 && next.status!=='completed';i++)await s.step();
+  assert.equal(next.status,'completed');
+  assert.equal(state.jobs.length,1);
+  assert.equal(state.jobs[0].steps.length,2);
+  assert.equal(state.jobs[0].reply,'Done');
+  assert.equal(s.calls.filter(c=>c[0]==='submit').length,2);
+  assert.equal(s.calls.filter(c=>c[0]==='create').length,1);
+  assert.equal(s.calls.filter(c=>c[0]==='renameChat').length,1);
 });

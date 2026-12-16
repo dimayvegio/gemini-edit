@@ -14,7 +14,7 @@ test('chat can omit context; agent needs distinct bounded full-file snapshots',(
   const chat=makeConversation({kind:'chat',instruction:'Explain SVA'});assert.match(chat.prompt,/Explain SVA/);assert.equal(chat.targets.length,0);
   assert.throws(()=>makeConversation({kind:'agent',instruction:'Edit'}),/one to five/);
   assert.throws(()=>makeConversation({kind:'agent',instruction:'Edit',targets:[target('a'),target('a')]}),/distinct/);
-  assert.throws(()=>makeConversation({kind:'chat',instruction:'Edit',targets:[target('a','x'.repeat(65537))]}),/64 KiB/);
+  assert.throws(()=>makeConversation({kind:'chat',instruction:'Edit',targets:[target('a','x'.repeat(1048577))]}),/1024 KiB/);
   assert.throws(()=>makeConversation({kind:'chat',instruction:'Edit',targets:[target('a','password = "example-secret"')]}),/CREDENTIAL_LITERAL/);
   assert.throws(()=>makeConversation({kind:'chat',instruction:'password = "example-secret"'}),/CREDENTIAL_LITERAL/);
   const job=agent();assert.deepEqual(job.targets.map(t=>t.fileId),['F1','F2']);assert.match(job.prompt,/complete replacement/);assert.ok(!job.prompt.includes('file:///repo/'));
@@ -159,4 +159,85 @@ test('agent skips EOL-only diffs but keeps changes to the final newline',()=>{
   const edits=content=>parseAgentReply(result([{id:'F1',content}]),[t]).edits;
   assert.equal(edits('a\nb\n').length,0);
   assert.equal(edits('a\nb').length,1);
+});
+
+test('agent supports search/replace patches on attached targets and rejects missing or ambiguous matches',()=>{
+  const t={...target('app.js','const a = 1;\nconst b = 2;\n'),fileId:'F1',canonicalPath:'/repo/app.js'};
+  const ok=parseAgentReply(result([{id:'F1',patches:[{search:'const a = 1;',replace:'const a = 10;'}]}]),[t]);
+  assert.equal(ok.edits.length,1);
+  assert.equal(ok.edits[0].text,'const a = 10;\nconst b = 2;\n');
+  assert.throws(()=>parseAgentReply(result([{id:'F1',patches:[{search:'missing',replace:'x'}]}]),[t]),/not found/);
+  const dup={...target('dup.js','x\nx\n'),fileId:'F1',canonicalPath:'/repo/dup.js'};
+  assert.throws(()=>parseAgentReply(result([{id:'F1',patches:[{search:'x',replace:'y'}]}]),[dup]),/multiple/);
+});
+
+test('prepareResult resolves unattached workspace files by path for content, patches, and creation',async()=>{
+  const job=makeConversation({kind:'agent',instruction:'Update files',createRoot:'file:///repo',workspaceFiles:['src/a.js','src/b.js']});
+  assert.match(job.prompt,/Workspace files \(relative paths\):\nsrc\/a\.js\nsrc\/b\.js/);
+  const resolveNew=name=>({createRoot:'file:///repo',newFile:true,uri:'file:///repo/'+name,canonicalPath:'/repo/'+name,filename:name,language:'text',fullText:'',selectedText:'',start:0,end:0,version:0,eol:'\n'});
+  const resolvePath=async rel=>rel==='src/new.js'
+    ? resolveNew(rel)
+    : {...target(rel,'const x = 1;\n'),canonicalPath:'/repo/'+rel};
+  const body={format:'json',text:result([
+    {path:'src/a.js',patches:[{search:'const x = 1;',replace:'const x = 2;'}]},
+    {path:'src/b.js',content:'const y = 3;\n'},
+    {path:'src/new.js',content:'export const z = 4;\n'}
+  ])};
+  const parsed=await prepareResult(job,body,fresh,resolveNew,resolvePath);
+  assert.equal(parsed.children.length,3);
+  assert.equal(parsed.children[0].proposal.text,'const x = 2;\n');
+  assert.equal(parsed.children[1].proposal.text,'const y = 3;\n');
+  assert.equal(parsed.children[2].newFile,true);
+  assert.equal(parsed.children[2].proposal.text,'export const z = 4;\n');
+});
+
+test('applyPatches normalizes trailing whitespace uniquely when exact search misses',()=>{
+  const t={...target('ws.js','function f() {\n  const x = 1;   \n  return x;\n}\n'),fileId:'F1',canonicalPath:'/repo/ws.js'};
+  const ok=parseAgentReply(result([{id:'F1',patches:[{search:'  const x = 1;\n  return x;',replace:'  const x = 2;\n  return x;'}]}]),[t]);
+  assert.equal(ok.edits.length,1);
+  assert.equal(ok.edits[0].text,'function f() {\n  const x = 2;\n  return x;\n}\n');
+  const dup={...target('wsdup.js','  a   \n  b\n  a\t\n  b\n'),fileId:'F1',canonicalPath:'/repo/wsdup.js'};
+  assert.throws(()=>parseAgentReply(result([{id:'F1',patches:[{search:'  a\n  b',replace:'c'}]}]),[dup]),/multiple/);
+});
+
+test('makeConversation injects agentRules into agent prompts and scans rules for secrets',()=>{
+  const job=makeConversation({kind:'agent',instruction:'Add module',createRoot:'file:///repo',agentRules:'Always use explicit reset logic.'});
+  assert.match(job.prompt,/Project rules \(follow these conventions unless the user overrides them\):\nAlways use explicit reset logic\./);
+  assert.throws(()=>makeConversation({kind:'agent',instruction:'Add module',createRoot:'file:///repo',agentRules:'token = "example-secret"'}),/CREDENTIAL_LITERAL/);
+});
+
+test('parseAgentReply and prepareResult validate optional suggested terminal commands',async()=>{
+  const job=makeConversation({kind:'agent',instruction:'Update',createRoot:'file:///repo',targets:[target('a.js')]});
+  const valid=JSON.stringify({summary:'Updated',edits:[{id:'F1',content:'new'}],commands:[{command:'npm test',reason:'Verify unit tests'},{command:'npm run check'}]});
+  const parsed=await prepareResult(job,{format:'json',text:valid},fresh);
+  assert.deepEqual(parsed.commands,[{command:'npm test',reason:'Verify unit tests'},{command:'npm run check',reason:''}]);
+  const badNewline=JSON.stringify({summary:'Bad',edits:[],commands:[{command:'echo 1\nrm -rf /'}]});
+  assert.throws(()=>parseAgentReply(badNewline,job.targets),/Invalid command/);
+  const tooMany=JSON.stringify({summary:'Many',edits:[],commands:[{command:'a'},{command:'b'},{command:'c'},{command:'d'}]});
+  assert.throws(()=>parseAgentReply(tooMany,job.targets),/at most 3/);
+});
+
+test('makeConversation supports bounded, secret-checked virtualContext providers',()=>{
+  const job=makeConversation({
+    kind:'chat',
+    instruction:'Review diff',
+    virtualContext:[{label:'@git · diff',language:'diff',content:'+ const x = 1;'}]
+  });
+  assert.deepEqual(job.contextLabels,['@git · diff']);
+  assert.match(job.prompt,/Read-only workspace context \(@git · diff\):/);
+  assert.match(job.prompt,/\+ const x = 1;/);
+  assert.throws(()=>makeConversation({
+    kind:'chat',
+    instruction:'Bad',
+    virtualContext:[{label:'@git · diff',language:'diff',content:'password = "example-secret"'}]
+  }),/CREDENTIAL_LITERAL/);
+  assert.throws(()=>makeConversation({
+    kind:'chat',
+    instruction:'Too many',
+    virtualContext:[
+      {label:'a',language:'text',content:'1'},
+      {label:'b',language:'text',content:'2'},
+      {label:'c',language:'text',content:'3'}
+    ]
+  }),/at most two/);
 });

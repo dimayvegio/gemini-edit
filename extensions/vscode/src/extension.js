@@ -5,6 +5,7 @@ const { freshToken } = require('./auth');
 const { createEditorSecurity } = require('./editor-security');
 const { createChatPanel } = require('./chat-panel');
 const { Bridge } = require('./bridge');
+const { registerCodeActions } = require('./code-actions');
 const { makeJob, replacementDocument, assertFresh, boundedText, publicJob, TERMINAL, continuationSnapshot } = require('./model');
 
 const {openStorage,restore}=require('./storage');
@@ -55,7 +56,7 @@ async function activate(context) {
     chat.render();
   }
   const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
-  const chat = createChatPanel({ storage, vscode, security, requireBridge, captureTarget, documentSnapshot, preview,
+  const chat = createChatPanel({ storage, workspaceState:context.workspaceState, vscode, security, requireBridge, captureTarget, documentSnapshot, preview,
     reviewInline:job=>inline.start(job),acceptProposal:job=>inline.apply(job),rejectProposal:reject, report });
   context.subscriptions.push({dispose:chat.dispose});
 
@@ -282,21 +283,28 @@ async function activate(context) {
     try { return await handler(...args); } catch (error) { report(error); }
   }));
   const inline=require('./inline-review').installInline({vscode,context,register,pickJob,assertReviewable,documentSnapshot,accept,reject,getBridge:()=>bridge});
+  registerCodeActions(vscode, context);
+  register('explainSelection', (uri, range) => chat.runQuickAction({ action: 'explain', uri, range }));
+  register('fixSelection', (uri, range) => chat.runQuickAction({ action: 'fix', uri, range }));
+  register('refactorSelection', (uri, range) => chat.runQuickAction({ action: 'refactor', uri, range }));
+  register('generateTests', (uri, range) => chat.runQuickAction({ action: 'tests', uri, range }));
+  register('reviewGitDiff', () => chat.runQuickAction({ action: 'reviewDiff' }));
   register('edit', (instruction) => edit(typeof instruction === 'string' ? instruction : undefined));
   register('editInChat',()=>{
     const editor=vscode.window.activeTextEditor;
     if(!editor || editor.selections.length!==1)throw Error('Focus one workspace file or select a single range.');
-    chat.attach(editor.document.uri,editor,true);
+    return chat.attach(editor.document.uri,editor,true);
   });
   register('attachToChat',()=>{
     const editor=vscode.window.activeTextEditor;
     if(!editor||editor.selection.isEmpty)throw Error('Select a code range in the editor first.');
-    chat.attach(editor.document.uri,editor);
+    return chat.attach(editor.document.uri,editor);
   });
   register('attachFile',uri=>chat.attach(uri?.scheme?uri:vscode.window.activeTextEditor?.document.uri));
   const terminal=require('./terminal').createTerminalActions(vscode,context,promptViews,changes);
   register('openTerminal',terminal.open);
   register('commitStaged',terminal.commit);
+  register('configureVisibility',()=>vscode.commands.executeCommand('workbench.action.openSettings','geminiEdit.visibility'));
   register('openChat', () => chat.open());
   register('searchWorkspace',()=>chat.search());
   register('sendPrompt', () => security.sendActiveDraft());
@@ -365,18 +373,41 @@ async function activate(context) {
     }
   }));
   try {
-    bridge = new Bridge({ token, retainHistory:!!storage, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
+    bridge = new Bridge({ token, sessions:chat.sessions, retainHistory:!!storage, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
     if(saved)bridge.auth.notBefore=Date.now();
     restore(storage?.data,chat.sessions,bridge);
     bridge.on('revoked',()=>{
       bridge.revocation=storage?.forget();
       bridge.revocation?.catch(report);
     });
+    const autoApplied = new WeakSet();
+    bridge.on('remoteDeleteResult', ({url,done}) => {
+      if (done) void vscode.window.showInformationMessage('Gemini Edit: Entire conversation deleted in Gemini.');
+      else void vscode.window.showWarningMessage('Gemini Edit: Local chat deleted. Could not verify deletion in Gemini. Check '+url);
+    });
     bridge.on('change', updateStatus);
-    bridge.on('change',job=>{
-      if(job?.kind!=='agent'||job.status!=='completed'||job.sessionId!==chat.sessions.active||job.childIds?.length!==1)return;
-      const child=bridge.jobs.get(job.childIds[0]);
-      if(child?.status==='review'&&!child.newFile)void inline.start(child,true).catch(error=>output.appendLine(error.message));
+    bridge.on('change', async job => {
+      if (job?.kind !== 'agent' || job.status !== 'completed' || !job.childIds?.length) return;
+      if (job.autoAccept || chat.isAutoAccept?.()) {
+        if (autoApplied.has(job)) return;
+        autoApplied.add(job);
+        let applied = 0;
+        for (const id of job.childIds) {
+          const child = bridge.jobs.get(id);
+          if (child?.status !== 'review') continue;
+          try { await accept(child); applied++; }
+          catch (error) { output.appendLine(error.message); report(error); }
+        }
+        if (applied > 0) {
+          updateStatus();
+          if (vscode.workspace.getConfiguration('geminiEdit').get('notifyOnCompletion',false))
+            void vscode.window.showInformationMessage(`Gemini Edit: Auto-accepted ${applied} file change(s). Use Restore checkpoint or Undo to revert.`);
+        }
+        return;
+      }
+      if (job.sessionId !== chat.sessions.active || job.childIds.length !== 1) return;
+      const child = bridge.jobs.get(job.childIds[0]);
+      if (child?.status === 'review' && !child.newFile) void inline.start(child, true).catch(error => output.appendLine(error.message));
     });
     bridge.on('change',job=>void chat.notify(job).catch(report));
     bridge.on('bridgeError', (error) => output.appendLine(error.message));
@@ -389,7 +420,7 @@ async function activate(context) {
   const timer = setInterval(updateStatus, 4000);
   context.subscriptions.push({ dispose: () => clearInterval(timer) });
   updateStatus();
-  return { getStatus: () => ({ port: bridge?.port, jobs: bridge ? [...bridge.jobs.values()].map(publicJob) : [], attachments: attachments.size }) };
+  return { getStatus: () => ({ port: bridge?.port, jobs: bridge ? [...bridge.jobs.values()].map(publicJob) : [], chatInSidebar:chat.inSidebar(), attachments: attachments.size }) };
 }
 
 module.exports = { activate, deactivate() { return flush?.(); } };

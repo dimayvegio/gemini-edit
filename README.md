@@ -1,6 +1,34 @@
 # Gemini Edit
 
-## VS Code 1.0.5 + Chrome / Edge 1.0.3
+### Workspace Agent
+
+In a trusted local folder, ask Agent to trace a symbol or review a project. Use **+** in chat for these tools.
+
+- **Project index** searches supported paths and symbol names, including SystemVerilog modules, classes and properties. It extracts common definitions and import/include references with text patterns, so it can miss macros or dynamically resolved dependencies. The in-memory cache holds metadata for up to 400 candidates per scan. Existing entries are checked against file stats and unsaved documents are read fresh.
+- **Smart Context** uses symbols and dependencies to prioritize files and add up to four related sources for eligible code questions. Explicit attachments, editor actions and selected ranges retain their scope.
+- **Context manager** lets you check files to exclude from automatic reads and folder attachments in this workspace. Explicit attachments still work. Expand **Context** on a preview or message to inspect coverage, sizes and extra reads. Index-only rows have no source content attached.
+- **Multi-step Agent** can request up to five additional files per step from the checked catalog. Each step uses the same Gemini URL and account with a distinct request ID. These messages are visible on Gemini and grouped in VS Code. The limit is three total requests by default, adjustable from one to five. Each request has a 1 MiB input budget. Repeated paths, changed workspaces, disallowed files and combined tool/edit requests are rejected. A file request cannot execute shell commands.
+- **Project memory** stores editable notes locally in VS Code workspace state and includes them in Agent prompts. **Remember** opens an editable suggestion from an answer. Save an empty note to erase it. Do not store secrets.
+- **Terminal** opens a dedicated terminal. Review suggested commands before clicking **Run** and confirming. With VS Code shell integration available, **Attach last terminal output** or **@terminal** adds up to 12,000 trailing characters and exit status from the most recent completed Gemini Edit terminal execution. Review the prompt before sending. Output is never sent automatically.
+
+Settings under Gemini Edit include projectIndex, smartContext, autoReadFiles, multiStepAgent, maxAgentSteps, projectMemory, terminalCapture and autoProjectContext. Disable autoReadFiles to prohibit additional reads, or set maxAgentSteps to 1. Disable autoProjectContext to stop automatic sampling for plain requests. Explicit folder attachments still work.
+
+### Local file operations in Agent
+
+Use a standalone request such as "Xóa test.sva đi", "Đổi tên old.sv thành new.sv" or "Move rtl/a.sv to archive/". Quote paths with spaces. Paths start at the trusted workspace root. A bare new name keeps the original directory. The destination directory must exist. Every operation requires confirmation even with Auto-accept on. Deletion requests the OS trash. Unsaved changes, directory operations, links, sensitive paths and overwrites are blocked. These commands run locally without sending a Gemini message.
+
+### Folder mentions
+
+In Ask or Agent, type @ and choose the workspace root or a folder by name or relative path. Select the suggestion with Tab or Enter. For example, @rtl/ includes nested folders and @rtl/apb/ limits the request to that subtree. Check **Preview prompt** for coverage. Each folder is one attachment and shares two slots with Git and diagnostics. Up to 10,000 paths are searched, with up to 64 supported text files within a shared 1 MiB input budget per message. A partial label means some files or lines may be missing.
+
+### Automatic project analysis in Agent mode
+
+Ask “Analyze this project” or “Đọc code dự án này rồi phân tích” in a trusted, single-folder local workspace. Agent sends a read-only sample of up to 16 files plus paths (1 MiB total) to Gemini in the current conversation. It considers up to 2,000 paths, favors project metadata, entry points and matching filenames, and can include unsaved editor text. Large excerpts are marked partial. Explicit attachments take precedence. Sensitive-path and secret filters are best effort. Use **Preview prompt** before sending confidential code. Turn off **Gemini Edit › Auto Project Context** in VS Code Settings to disable automatic project sampling. Ask mode is unchanged.
+
+
+Choose **Cuộc trò chuyện** or **Nhiệm vụ** below the new chat composer. The choice is saved in Settings. Enable `geminiEdit.preferTasks` (default) to select Tasks on the Gemini Web welcome screen for new standard chats. Disable to leave the default selection untouched. Tasks offer Neon and Hydrogen and skip Thinking selection on every turn. Existing chats keep their current mode.
+
+## VS Code Marketplace 1.1.6 + Chrome / Edge 1.0.32
 
 ### Workspace tools
 
@@ -31,7 +59,7 @@ In chat, click **Editor + issues** to preview the last focused visible source se
 - Open **Gemini Edit Chat** to resume the last active chat. Workspace history is encrypted with AES-256-GCM using a separate SecretStorage key. Saved turns contain questions, replies (including any code quoted in them), names, verified chat links and status. Attachments, transport prompts, unsent drafts, edit snapshots and pending diffs expire. Interrupted sends are never automatically replayed. Check the original Gemini chat before repeating a request.
 - History is bounded. Up to 20 live snapshots and 100 older turns (4 MiB of archived message text) share the workspace. Export important conversations as Markdown. Clearing a local chat leaves the Google conversation intact. An empty window without workspace storage only keeps temporary state.
 - Select code, right-click and choose **Gemini Edit: Attach Selection to Chat**. For an entire file, right-click it in Explorer and choose **Gemini Edit: Attach File to Chat**. The latest selection replaces any attachment for that same file. Click an attachment to remove it. Preview the prompt to verify the exact text before sending.
-- Use **Ask / explain** to read code or **Edit code / files** for proposed changes. Select up to five distinct files or ranges, each up to 64 KiB. A range edit replaces only that range. Use **Review diff** for individual changes or **Review group** before **Apply reviewed batch**. Changed source files require a fresh selection.
+- Use **Ask / explain** to read code or **Edit code / files** for proposed changes. Select up to five distinct files or ranges, up to 1 MiB combined. A range edit replaces only that range. Use **Review diff** for individual changes or **Review group** before **Apply reviewed batch**. Changed source files require a fresh selection.
 - To test persistence, run `npm run test:restart` with VSCODE_PATH set to the Code executable. It uses a disposable profile and workspace.
 
 > **v0.1.3:** Follow-up fixes for account/tab changes and reading Gemini results. Update both extensions. [Upgrade guide](UPGRADE-0.1.3.md).
@@ -121,7 +149,7 @@ If a reply stalls, restore the Gemini window to resume the same request. Avoid s
 
 ## Use
 
-1. Select code and press **Ctrl+K** (**Cmd+K** on macOS). The shortcut opens Agent chat with a removable source reference. With no selection, it attaches the whole file (up to 64 KiB).
+1. Select code and press **Ctrl+K** (**Cmd+K** on macOS). The shortcut opens Agent chat with a removable source reference. With no selection, it attaches the whole file (up to 1 MiB).
 2. Check the reference and type your instruction. Press **Enter** to send or choose **＋ → Preview prompt** to inspect first. **Shift+Enter** inserts a newline. New turns keep relative filenames and original selected line ranges in encrypted local history.
 3. Read the proposed changes in chat. For a single existing file already visible, the source shows inline review controls. Accept or reject from chat or the editor. Use **Full diff** for larger changes.
 4. For the original manual prompt and cursor insertion workflow, use **Gemini Edit: Edit Selection / Insert at Cursor** from the Command Palette.
@@ -153,7 +181,7 @@ With focus inside a Gemini Edit diff, use Ctrl+Alt (Cmd+Option on macOS) with En
 
 Chrome can stage a replacement, but the bridge exposes **no endpoint that applies edits or accesses arbitrary files**. Existing targets are captured in VS Code. New paths are checked inside the workspace before review and again before creation. A document change after capture invalidates its pending request or proposal. A response for an old delivery, a different request, or a different tab is rejected. Code is displayed as text and never evaluated by the extension.
 
-The bridge checks its Host header, extension origins, and a random bearer token. The token is stored in VS Code SecretStorage and locally in the Chrome extension’s storage, never in the Gemini page. Code context is sent to Gemini when you press Enter in the VS Code prompt or submit its draft manually; Gemini account data settings apply. There is no project telemetry or additional remote backend.
+The bridge checks its Host header, extension origins, and a random bearer token. The token is stored in VS Code SecretStorage and locally in the Chrome extension’s storage, never in the Gemini page. Code context is sent to Gemini when you press Enter in the VS Code prompt or submit its draft manually. With multi-step reads enabled, further approved-scope files may be sent automatically in the same Gemini thread. Gemini account data settings apply. There is no project telemetry or additional remote backend.
 
 ## Limits and troubleshooting
 
@@ -164,7 +192,7 @@ The bridge checks its Host header, extension origins, and a random bearer token.
 - **Existing Gemini draft:** Send or clear it, then click **Insert prompt**. An automatically attempted insertion is not retried endlessly.
 - **Multiple Gemini tabs:** Choose one explicitly. A delivered response stays tied to its delivery tab even if you later change the tab selector.
 - **Disconnected:** Keep the workspace and browser open. The side panel can stay closed. Each VS Code window has its own bridge; copy its pairing code to switch workspaces. Preferred port is 17373, with the next nine ports tried if needed. If its port changes after restart, pair again.
-- **Size limits:** 256 KiB per combined prompt or replacement, 64 KiB per context attachment, 2 MiB active-file snapshot, 10 active requests, and 20 retained request snapshots. Live requests and proposals expire on restart. Saved chat turns remain available.
+- **Size limits:** 1 MiB combined source content per send, 2 MiB encoded prompt, 256 KiB response, 64 KiB per proposed file replacement, 2 MiB active-file snapshot, 10 active requests, and 20 retained request snapshots. Live requests and proposals expire on restart. Saved chat turns remain available.
 - **Scope:** Text edits to one captured selection or cursor. Multi-file patches, creating files, shell commands, image responses, project indexing, remote-browser setups, and autonomous task loops are outside this first version.
 
 ## Development and validation

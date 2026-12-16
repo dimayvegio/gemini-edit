@@ -48,7 +48,7 @@ test('ranges, blank instructions, byte limits, and oversized prompts are rejecte
   assert.throws(() => makeJob(snapshot({ selectedText: 'mismatch' })), /snapshot/);
   assert.throws(() => makeJob(snapshot({ instruction: ' ' })), /instruction/);
   assert.throws(() => boundedText('あ'.repeat(100000)), /256 KiB/);
-  assert.throws(() => makeJob(snapshot({ attachments: [{ filename: 'large', text: 'x'.repeat(270000) }] })), /Combined prompt/);
+  assert.throws(() => makeJob(snapshot({ attachments: [{ filename: 'large', text: 'x'.repeat(1048577) }] })), /Combined prompt/);
 });
 test('pairing is restricted to a fixed loopback port and a correctly shaped token', () => {
   const value = { protocol: 2, port: 17373, token: 'a'.repeat(43), url: 'https://evil.example' };

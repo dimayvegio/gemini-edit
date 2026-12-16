@@ -11,6 +11,19 @@
   const last=()=>window.composerEvents.at(-1);
   try {
     check('webview handshake',last()?.type==='ready');
+    state('a',{preferTasks:true});
+    check('Tasks offers Neon and Hydrogen only',!$('modelPreference').disabled&&$('modelPreference').value==='neon'&&[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='neon,hydrogen');
+    choose('modelPreference','hydrogen');
+    state('a',{preferTasks:true});
+    check('task model survives refresh',$('modelPreference').value==='hydrogen');
+    check('Tasks selected below new chat composer',!$('startMode').hidden&&$('startTasks').getAttribute('aria-pressed')==='true');
+    $('startChat').click();
+    check('chat preference posted',last().type==='setStartMode'&&last().tasks===false);
+    state('a',{preferTasks:false});
+    check('conversation restores Thinking',!$('modelPreference').disabled&&$('modelPreference').value==='neon-high');
+    check('conversation selected',$('startChat').getAttribute('aria-pressed')==='true');
+    state('a',{hasContext:true});
+    check('existing conversations keep mode',$('startMode').hidden);
     state('a');
     for(const id of ['searchWorkspace','restoreCheckpoint','openTerminal','commitStaged']){
       $(id).click();
@@ -20,6 +33,28 @@
     $('more').click();
     check('tools menu sits inside the viewport',!$('tools').hidden&&$('tools').getBoundingClientRect().top>=0&&$('tools').getBoundingClientRect().bottom<=innerHeight);
     $('more').click();
+    const pending={id:'progress',kind:'agent',requestedModel:'neon-high',status:'delivered',
+      instruction:'Dọn dẹp file test.sva và kiểm tra các file còn lại nhé',contextLabels:['Project · 4 files'],
+      geminiUrl:'https://gemini.google.com/u/1/app/abc',files:[],progress:{text:'Gemini is thinking…'},
+      contextReport:{bytes:39377,discovered:4,rows:['ahb','apb','axi','test'].map(p=>({path:p+'.sva',bytes:9800,state:'full'}))}};
+    state('a',{jobs:[pending]});
+    const layout=$('layout');
+    const rect=selector=>document.querySelector(selector).getBoundingClientRect();
+    for(const width of [292,380,720,1145]){
+      layout.style.width=width+'px';
+      const author=rect('.assistant-head strong');
+      const action=document.querySelector('.assistant > .actions button');
+      const actionText=document.createRange();actionText.selectNodeContents(action);
+      const aligned=[rect('.context-report summary').left,rect('.working').left,actionText.getBoundingClientRect().left].every(x=>Math.abs(x-author.left)<1);
+      check('author, context, progress and actions align at '+width,aligned);
+      check('chat stays inside the composer edges at '+width,Math.abs(rect('.user-bubble').right-rect('.composer').right)<1 &&
+        Math.abs(rect('.assistant').left-rect('.composer').left)<1 && $('history').scrollWidth<=$('history').clientWidth);
+      check('status stays with its model at '+width,rect('.status').left-rect('.model-label').right<16);
+    }
+    layout.style.width='';
+    document.querySelector('.context-report').open=true;
+    state('a',{jobs:[{...pending,id:'step2',turnId:pending.id,progress:{text:'Reading next file'}}]});
+    check('expanded context stays open during agent steps',document.querySelector('.context-report').open);
     state('a',{focusRequest:'quick',files:['test.sva · L6–9']});
     check('quick edit focuses Agent with a removable line reference',document.activeElement===$('message')&&$('mode').value==='agent'&&$('fileList').textContent.includes('test.sva · L6–9'));
     const testTurn={id:'agent-test',kind:'agent',status:'completed',instruction:'Fix this',contextLabels:['test.sva · L6–9'],files:[{id:'change1',filename:'test.sva',status:'review',plus:1,minus:1,rows:[{sign:'-',line:'before'},{sign:'+',line:'after'}]}]};
@@ -112,7 +147,154 @@
     state('b');
     state('a',{jobs:[job]});
     check('switching back restores multiline draft height',height==='180px'&&$('message').style.height===height);
+    const failedJob={id:'fail-1',kind:'agent',status:'failed',instruction:'Fix code',error:'Agent response is not valid JSON. Ask Gemini again for one complete JSON block.',files:[]};
+    state('a',{jobs:[failedJob]});
+    const retryBtn=[...document.querySelectorAll('#history .actions button')].find(b=>b.textContent==='Retry');
+    check('failed job renders a Retry button',Boolean(retryBtn));
+    retryBtn.click();
+    check('clicking Retry posts retryFailed with job id',last().type==='retryFailed'&&last().id==='fail-1');
+    state('a');
+    const inputFile=$('message');
+    inputFile.value='@apb';
+    inputFile.setSelectionRange(4,4);
+    inputFile.dispatchEvent(new Event('input'));
+    window.dispatchEvent(new MessageEvent('message',{data:{type:'mentionResults',requestId:last().requestId,query:'apb',items:[{uri:'file:///workspace/apb.sva',label:'apb.sva'}]}}));
+    const tab=new KeyboardEvent('keydown',{key:'Tab',bubbles:true,cancelable:true});
+    inputFile.dispatchEvent(tab);
+    const attached=last().type==='attachMention';
+    state('a',{busy:true,attachingMention:true});
+    check('attaching a mention keeps the input focused and editable',!inputFile.disabled && document.activeElement===inputFile);
+    state('a',{files:['apb.sva']});
+    check('Tab adds one space after @apb.sva and keeps caret ready after attachment',attached && tab.defaultPrevented && inputFile.value==='@apb.sva ' && inputFile.selectionStart===9 && inputFile.selectionEnd===9 && document.activeElement===inputFile);
+    inputFile.setRangeText('review',inputFile.selectionStart,inputFile.selectionEnd,'end');
+    check('typing after Tab continues the question',inputFile.value==='@apb.sva review');
+    state('a');
+    for(const key of ['Tab','Enter','NumpadEnter']){
+      inputFile.focus();
+      inputFile.value='@apb review';
+      inputFile.setSelectionRange(4,4);
+      inputFile.dispatchEvent(new Event('input'));
+      const req=last();
+      const accept=new KeyboardEvent('keydown',{key:key==='NumpadEnter'?'Enter':key,code:key,bubbles:true,cancelable:true});
+      inputFile.dispatchEvent(accept);
+      check(key+' waits for a pending file result without sending',accept.defaultPrevented && last()===req);
+      window.dispatchEvent(new MessageEvent('message',{data:{type:'mentionResults',requestId:req.requestId,items:[{uri:'file:///workspace/apb.sva',label:'apb.sva'}]}}));
+      check(key+' selects one file and reuses the existing space',last().type==='attachMention' && inputFile.value==='@apb.sva review' && inputFile.selectionStart===9);
+    }
+    $('message').value='check @bri';
+    $('message').setSelectionRange(10,10);
+    $('message').dispatchEvent(new Event('input'));
+    const mentionReq=last();
+    check('typing @bri requests mentionFiles',mentionReq.type==='mentionFiles'&&mentionReq.query==='bri');
+    window.dispatchEvent(new MessageEvent('message',{data:{type:'mentionResults',requestId:mentionReq.requestId,query:'bri',items:[{uri:'file:///workspace/src/bridge.js',label:'src/bridge.js'}]}}));
+    check('mentionResults opens mention menu',!$('mentionMenu').hidden&&$('mentionMenu').textContent.includes('bridge.js'));
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check('Enter picks mention and attaches file instead of sending',last().type==='attachMention'&&last().uri==='file:///workspace/src/bridge.js'&&$('message').value==='check @src/bridge.js '&&$('mentionMenu').hidden);
+    $('message').value='mail user@example.com';
+    $('message').setSelectionRange(21,21);
+    $('message').dispatchEvent(new Event('input'));
+    check('email address does not trigger mention menu',last().type!=='mentionFiles'&&$('mentionMenu').hidden);
+    choose('mode','agent');
+    check('agent mode reveals auto-accept bar',!$('agentBar').hidden);
+    $('autoAccept').checked=true;
+    $('autoAccept').dispatchEvent(new Event('change'));
+    check('toggling auto-accept posts setAutoAccept',last().type==='setAutoAccept'&&last().enabled===true);
+    state('a',{activeFile:'rtl/test.sva',includeActiveFile:true,files:[]});
+    check('activeFileToggle displays open file in Agent mode',!$('activeFileToggle').hidden&&$('activeFileLabel').textContent==='Edit open file: rtl/test.sva'&&$('includeActiveFile').checked===true);
+    $('includeActiveFile').checked=false;
+    $('includeActiveFile').dispatchEvent(new Event('change'));
+    check('toggling includeActiveFile posts setIncludeActiveFile',last().type==='setIncludeActiveFile'&&last().enabled===false);
+    const truncJob={id:'trunc-1',kind:'agent',status:'completed',instruction:'New checker',files:[{id:'prop-1',filename:'axi4_aw_checker.sv',newFile:true,status:'review',plus:269,minus:0,truncated:true,partial:false,rows:[]}]};
+    state('a',{jobs:[truncJob]});
+    const createBtn=[...document.querySelectorAll('.change-controls button')].find(b=>b.textContent==='Create file');
+    check('truncated proposal still renders Create file button',Boolean(createBtn));
+    $('message').value='check @rtl';
+    $('message').setSelectionRange(10,10);
+    $('message').dispatchEvent(new Event('input'));
+    const folderReq=last();
+    window.dispatchEvent(new MessageEvent('message',{data:{type:'mentionResults',requestId:folderReq.requestId,query:'rtl',items:[{kind:'folder',folder:'rtl',label:'rtl/',count:4}]}}));
+    check('mentionResults displays folder entry with file count',!$('mentionMenu').hidden&&$('mentionMenu').textContent.includes('rtl/')&&$('mentionMenu').textContent.includes('4 files'));
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check('Enter picks folder mention and posts attachMentionFolder',last().type==='attachMentionFolder'&&last().folder==='rtl'&&$('message').value==='check @rtl/ ');
+    state('a',{activeFile:'bug.sv',includeActiveFile:true,activeDiagnosticsCount:3,hasProjectRules:true,files:[]});
+    check('Fix errors pill shows active diagnostic count in Agent mode',!$('fixErrors').hidden&&$('fixErrors').textContent==='Fix errors (3)');
+    $('fixErrors').click();
+    check('clicking Fix errors posts fixActiveErrors',last().type==='fixActiveErrors');
+    check('Rules pill indicates saved rules and posts openProjectRules',!$('rulesBtn').hidden&&$('rulesBtn').textContent==='Rules ✓');
+    $('rulesBtn').click();
+    check('clicking Rules posts openProjectRules',last().type==='openProjectRules');
+    const batchJob={
+      id:'batch-1',kind:'agent',status:'completed',instruction:'Multi',canUndo:true,reply:'Results',
+      steps:['Initial context','Step 2 · src/a.sv'],
+      contextReport:{bytes:512,discovered:2,rows:[{path:'src/a.sv',state:'read',bytes:512},{path:'lib/b.sv',state:'indexed',bytes:0}]},
+      commands:[{command:'npm test',reason:'Verify checks'}],
+      files:[
+        {id:'p1',filename:'a.js',newFile:false,status:'review',plus:1,minus:1,rows:[]},
+        {id:'p2',filename:'b.js',newFile:false,status:'review',plus:2,minus:0,rows:[]}
+      ]
+    };
+    state('a',{jobs:[batchJob]});
+    const details=document.querySelector('.context-report');
+    check('context summary shows read coverage and step count',details?.textContent.includes('1 / 2') && details.textContent.includes('2 steps') && details.textContent.includes('lib/b.sv'));
+    for(const id of ['projectMemory','manageContext','browseIndex','attachTerminal']){
+      $(id).click();
+      check('workspace tool posts '+id,last().type===id);
+    }
+    const remember=[...document.querySelectorAll('button')].find(b=>b.textContent==='Remember');
+    remember?.click();
+    check('Remember requests confirmation for the right reply',last().type==='projectMemory'&&last().id==='batch-1');
+    const acceptAll=[...document.querySelectorAll('.changes .actions button')].find(b=>b.textContent==='Accept all');
+    const rejectAll=[...document.querySelectorAll('.changes .actions button')].find(b=>b.textContent==='Reject all');
+    const undoBtn=[...document.querySelectorAll('.changes .actions button')].find(b=>b.textContent==='Undo changes');
+    const runBtn=[...document.querySelectorAll('.commands-box button')].find(b=>b.textContent==='Run');
+    const copyCmdBtn=[...document.querySelectorAll('.commands-box button')].find(b=>b.textContent==='Copy');
+    check('Agent turn renders Accept all, Reject all, Undo changes, and Suggested commands',Boolean(acceptAll&&rejectAll&&undoBtn&&runBtn&&copyCmdBtn));
+    acceptAll.click();
+    check('clicking Accept all posts acceptAllProposals',last().type==='acceptAllProposals'&&last().id==='batch-1');
+    rejectAll.click();
+    check('clicking Reject all posts rejectAllProposals',last().type==='rejectAllProposals'&&last().id==='batch-1');
+    undoBtn.click();
+    check('clicking Undo changes posts restoreTurnCheckpoint',last().type==='restoreTurnCheckpoint'&&last().id==='batch-1');
+    runBtn.click();
+    check('clicking Run posts runAgentCommand',last().type==='runAgentCommand'&&last().id==='batch-1'&&last().index===0);
+    copyCmdBtn.click();
+    check('clicking command Copy posts copyText',last().type==='copyText'&&last().text==='npm test');
+    state('a',{jobs:[{id:'done-1',kind:'agent',status:'completed',instruction:'Prev prompt',files:[{id:'p-app',filename:'done.js',status:'applied'}]}]});
+    const openApplied=[...document.querySelectorAll('.change-title button')].find(b=>b.textContent==='Open file');
+    check('applied proposal renders Open file button',Boolean(openApplied));
+    openApplied.click();
+    check('clicking Open file posts openProposalFile',last().type==='openProposalFile'&&last().id==='p-app');
+    $('message').value='/fi';
+    $('message').setSelectionRange(3,3);
+    $('message').dispatchEvent(new Event('input'));
+    check('typing /fi opens slash command menu',!$('mentionMenu').hidden&&$('mentionMenu').textContent.includes('/fix'));
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check('Enter picks /fix command and switches mode to agent',$('mode').value==='agent'&&$('message').value==='/fix '&&$('mentionMenu').hidden);
+    $('message').value='/fix off by one';
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check('submitting /fix expands instruction cleanly',last().type==='sendDirect'&&last().kind==='agent'&&/Fix the reported errors/.test(last().instruction)&&/off by one/.test(last().instruction));
+    $('message').value='check @gi';
+    $('message').setSelectionRange(9,9);
+    $('message').dispatchEvent(new Event('input'));
+    const virtReq=last();
+    window.dispatchEvent(new MessageEvent('message',{data:{type:'mentionResults',requestId:virtReq.requestId,query:'gi',items:[{kind:'virtual',virtualId:'git',label:'git',description:'Current Git diff'}]}}));
+    check('mentionResults renders virtual @git entry',!$('mentionMenu').hidden&&$('mentionMenu').textContent.includes('@git'));
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));
+    check('Enter picks virtual @git and posts attachVirtual',last().type==='attachVirtual'&&last().virtualId==='git');
+    state('a',{virtualFiles:[{id:'git',label:'@git · diff'}],files:[]});
+    const virtChip=document.querySelector('.virtual-chip');
+    check('state.virtualFiles renders removable virtual chip',Boolean(virtChip)&&virtChip.textContent.includes('@git · diff'));
+    virtChip.click();
+    check('clicking virtual chip posts removeVirtual',last().type==='removeVirtual'&&last().id==='git');
+    $('message').value='';
+    $('message').setSelectionRange(0,0);
+    $('message').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowUp',bubbles:true,cancelable:true}));
+    check('ArrowUp recalls previous submitted prompt',$('message').value==='/fix off by one');
   }catch(error){results.push({name:'composer fixture',ok:false,error:error.message});}
+  const renamedJob={id:'rename-test',kind:'chat',status:'completed',instruction:'Explain',reply:'Saved answer',files:[]};
+  state('a',{jobs:[renamedJob]});
+  state('a',{jobs:[{...renamedJob,renameError:'Could not open the conversation menu in Gemini.'}]});
+  check('late rename failure shows the failing step alongside the answer',$('history').textContent.includes('Đã bấm nút ⋮') && $('history').textContent.includes('Saved answer'));
   const report=document.createElement('pre');report.id='test-results';report.hidden=true;
   report.textContent=JSON.stringify({results});document.body.append(report);
 })();

@@ -7,6 +7,14 @@
   const prompt = `[Gemini Edit request: ${id}]\n\nRewrite this:\n\n  const a = 1;\n  const b = 2;`;
   const conversation = document.getElementById('conversation');
   const results = [];
+  const tabs=document.createElement('div');
+  tabs.innerHTML='<button>Cuộc trò chuyện</button><button aria-selected="false">Nhiệm vụ</button>';
+  document.body.append(tabs);
+  let clicks=0;
+  tabs.lastChild.onclick=()=>{clicks++;tabs.lastChild.setAttribute('aria-selected','true');};
+  await api.selectTasks();await api.selectTasks();
+  results.push({name:'select Gemini Tasks once on Vietnamese landing screen',ok:clicks===1});
+  tabs.remove();
   function assert(condition, message = 'Assertion failed') { if (!condition) throw new Error(message); }
   function test(name, fn) {
     try { fn(); results.push({ name, ok: true }); }
@@ -138,6 +146,30 @@
       try {assert(read()===null, 'A competing email should not be guessed.');} finally {other.remove();}
       button.hidden=true;
       assert(read()===null, 'Hidden account picker data should not be returned.');
+
+      const sidenav = document.createElement('side-navigation-v2');
+      const navAccount = document.createElement('button');
+      navAccount.setAttribute('title', 'Tiến Phan (tien@example.com)');
+      navAccount.textContent = 'Tiến Phan';
+      const navAccountUpper = document.createElement('button');
+      navAccountUpper.setAttribute('aria-label', 'Google Account: Tien (Tien@example.com)');
+      navAccountUpper.textContent = 'Account';
+      const convList = document.createElement('conversations-list');
+      const convItem = document.createElement('a');
+      convItem.setAttribute('data-test-id', 'conversation');
+      convItem.setAttribute('href', 'https://gemini.google.com/app/c1');
+      convItem.setAttribute('title', 'Email boss@example.com');
+      convItem.textContent = 'Email boss@example.com';
+      convList.append(convItem);
+      sidenav.append(navAccount, navAccountUpper, convList);
+      const modelTurn = document.createElement('model-response');
+      const fakeInReply = document.createElement('button');
+      fakeInReply.setAttribute('aria-label', 'Google Account: Fake (fake@example.com)');
+      fakeInReply.textContent = 'Fake';
+      modelTurn.append(fakeInReply);
+      document.body.append(sidenav, modelTurn);
+      try { assert(read().toLowerCase() === 'tien@example.com'); }
+      finally { sidenav.remove(); modelTurn.remove(); }
     } finally {button.remove();}
   });
   test('research plan is not a report, and actual completion is scoped to the exact answer', () => {

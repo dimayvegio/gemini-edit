@@ -49,23 +49,52 @@
     return null;
   }
 
+  function composerStatus() {
+    const selectors = [
+      'rich-textarea .ql-editor[contenteditable="true"]',
+      'rich-textarea [contenteditable="true"]',
+      '[contenteditable="true"][role="textbox"]',
+      '.ql-editor[contenteditable="true"]',
+      'textarea[placeholder]'
+    ];
+    const viewport = { w: window.innerWidth || 0, h: window.innerHeight || 0 };
+    const editor = composer();
+    if (editor) return { editor, state: 'ready', hiddenByOverlay: false, viewport };
+    const elements = selectors.flatMap(sel => [...document.querySelectorAll(sel)]);
+    if (!elements.length) return { editor: null, state: 'missing', hiddenByOverlay: false, viewport };
+    if (elements.some(el => visible(el) && !el.closest('[inert]'))) {
+      return { editor: null, state: 'disabled', hiddenByOverlay: false, viewport };
+    }
+    const inert = elements.some(el => Boolean(el.closest('[aria-hidden="true"], [inert]')));
+    const blockingOverlay = [...document.querySelectorAll('.mat-drawer-backdrop.mat-drawer-shown, .cdk-overlay-backdrop-showing, [role="dialog"], [role="menu"], mat-sidenav.mat-drawer-opened')].some(visible)
+      || (typeof GeminiEditChatManager !== 'undefined' && GeminiEditChatManager.findConversations().length > 0 && elements.some(el => el.closest('[aria-hidden="true"], [inert]') || !el.getClientRects().length));
+    if (inert || blockingOverlay) return { editor: null, state: 'overlay', hiddenByOverlay: true, viewport };
+    return { editor: null, state: 'zero-rect', hiddenByOverlay: false, viewport };
+  }
+
   function accountEmail() {
     // Read only the visible Google Account control, never cookies or page globals.
-    const values = new Set();
-    for (const control of document.querySelectorAll('button[aria-label], a[aria-label], [role="button"][aria-label]')) {
-      if (!visible(control)) continue;
-      const label = control.getAttribute('aria-label') || '';
-      if (!/^(?:Google Account|Tài khoản Google)(?=[:(\s]|$)/i.test(label)) continue;
-      const addresses = label.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || [];
-      if (addresses.length === 1 && addresses[0].length <= 254) values.add(addresses[0]);
+    const values = new Map();
+    const excluded = 'user-query, model-response, [data-message-author-role], [contenteditable="true"], [role="dialog"], [role="menu"], conversations-list, .conversations-container, [data-test-id="conversation"], [data-test-id="conversation-item"], a[href*="/app/"]';
+    const chromeArea = 'nav, [role="navigation"], side-navigation-v2, bard-sidenav, mat-sidenav, header, [role="banner"]';
+    for (const control of document.querySelectorAll('[aria-label], [title], img[alt]')) {
+      if (!visible(control) || control.closest(excluded)) continue;
+      const rawLabels = [control.getAttribute('aria-label'), control.getAttribute('title'), control.matches('img') ? control.getAttribute('alt') : null].filter(Boolean);
+      const isAccountControl = rawLabels.some(v => /^(?:Google Account|Tài khoản Google)(?=[:(\s]|$)/i.test(v))
+        || (control.matches('a[href]') && /^https:\/\/accounts\.google\.com\/SignOutOptions\b/i.test(control.href))
+        || Boolean(control.closest(chromeArea));
+      if (!isAccountControl) continue;
+      const found = rawLabels.flatMap(v => v.match(/[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi) || []);
+      const unique = new Set(found.map(a => a.toLowerCase()));
+      if (unique.size === 1 && found[0].length <= 254) values.set(found[0].toLowerCase(), found[0]);
     }
-    return values.size === 1 ? [...values][0] : null;
+    return values.size === 1 ? [...values.values()][0] : null;
   }
 
   function generating() { return GeminiEditSendControls.generating(composer()); }
 
   function fillPrompt(requestId, prompt) {
-    if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || bytes(prompt) > MAX_TEXT || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
+    if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || bytes(prompt) > 2 * 1024 * 1024 || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
     if (submittedRequests.has(requestId) || dom.users().some(element => dom.markerId(element) === requestId)) throw new Error('This request was already sent. Use its response, or capture a new edit in VS Code.');
     if (generating()) throw new Error('Gemini is still generating. Wait for it to finish.');
     const editor = composer();
@@ -279,12 +308,40 @@
     });
     watch.observe(document.body,{subtree:true,childList:true,characterData:true});
   }
-  const api = { composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
+  async function selectTasks(guard=()=>{}){
+    function pair(){
+      const controls=[...document.querySelectorAll('button,[role="button"],[role="tab"],[role="radio"]')]
+        .filter(n=>visible(n)&&!n.closest('nav,aside,[role="dialog"],model-response,user-query'));
+      const named=re=>controls.filter(n=>re.test((n.innerText||n.getAttribute('aria-label')||'').trim()));
+      const tasks=named(/^(tasks|nhiệm vụ)$/i), chats=named(/^(chats?|conversation|cuộc trò chuyện)$/i);
+      if(tasks.length!==1||chats.length!==1||!tasks[0].parentElement.parentElement?.contains(chats[0]))return;
+      return [tasks[0],chats[0]];
+    }
+    function selected([task,chat]){
+      for(const key of ['aria-selected','aria-pressed','aria-checked'])
+        if(task.hasAttribute(key))return task.getAttribute(key)==='true';
+      const active=n=>/(^|[-_ ])(selected|active|checked)($|[-_ ])/.test(n.className);
+      return active(task)&&!active(chat);
+    }
+    let clicked=false;
+    for(let i=0;i<25;i++){
+      guard();
+      const buttons=pair();
+      if(buttons&&selected(buttons))return {selected:true};
+      if(buttons&&!clicked&&!buttons[0].matches(':disabled,[aria-disabled="true"]')){
+        buttons[0].click();clicked=true;
+      }
+      await new Promise(resolve=>setTimeout(resolve,100));
+    }
+    throw Error((clicked?'Chưa xác nhận được lựa chọn Nhiệm vụ.':'Không tìm thấy cặp nút Cuộc trò chuyện / Nhiệm vụ.')+' Kiểm tra Gemini Web hoặc tắt geminiEdit.preferTasks.');
+  }
+  const api = { selectTasks, composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
   function assertSession(message) {
     if (message.expectedUrl === undefined) return;
     const u = new URL(location.href);
     const route = u.origin + u.pathname.replace(/\/$/, '');
-    if (message.expectedAccountEmail && accountEmail()?.toLowerCase() !== message.expectedAccountEmail.toLowerCase()) {
+    const observedEmail = accountEmail();
+    if (message.expectedAccountEmail && observedEmail && observedEmail.toLowerCase() !== message.expectedAccountEmail.toLowerCase()) {
       throw Object.assign(new Error('The selected Google account could not be verified. Open Gemini and select the correct account before retrying.'), {code:'ACCOUNT_CHANGED'});
     }
     const accountSlot = /^\/u\/(\d+)\//.exec(u.pathname)?.[1];
@@ -299,16 +356,22 @@
       let result;
       switch (message.type) {
         case 'ping': {
-          const draft=api.draftText(), users=dom.users();
+          const draft=api.draftText(), users=dom.users(), status=composerStatus();
           const valid=REQUEST_ID.test(message.requestId||'');
-          result={url:location.href,accountEmail:accountEmail(),composerFound:Boolean(composer()),busy:generating(),hasDraft:Boolean(draft.trim()),hasConversation:Boolean(users.length),
+          result={url:location.href,accountEmail:accountEmail(),composerFound:Boolean(status.editor),composerHiddenByOverlay:status.hiddenByOverlay,composerState:status.state,viewport:status.viewport,busy:generating(),hasDraft:Boolean(draft.trim()),hasConversation:Boolean(users.length),
             hidden:document.hidden,visibilityState:document.visibilityState,
             draftMatches:valid&&typeof message.prompt==='string'&&draft.replace(/\n$/,'')===message.prompt.replace(/\n$/,''),
             posted:valid&&(submittedRequests.has(message.requestId)||users.some(el=>dom.markerId(el)===message.requestId))};
           break;
         }
+        case 'dismissSidebar':
+          void GeminiEditChatManager.dismissOverlays({closeSidebar:true,deadline:Math.min(Date.now()+3000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          return true;
         case 'account': result = { url: location.href, email: accountEmail() }; break;
         case 'prepare': assertSession(message); assertTool(message); result = fillPrompt(message.requestId, message.prompt); break;
+        case 'selectTasks':
+          void selectTasks(()=>assertSession(message)).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message}));
+          return true;
         case 'ensureModel':
           void GeminiEditModelPicker.ensure({composer,generating,preference:message.preference??'neon-high',deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
@@ -340,6 +403,15 @@
           watchAnswer(result);
           break;
         case 'latest': result = replyFor(); break;
+        case 'listChats':
+          void GeminiEditChatManager.listManagedChats({deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          return true;
+        case 'renameChat':
+          void GeminiEditChatManager.renameChat({waitForWindow:message.waitForWindow===true,prefixExisting:message.prefixExisting===true,conversationUrl:message.conversationUrl,title:message.title,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          return true;
+        case 'deleteChat':
+          void GeminiEditChatManager.deleteChat({waitForWindow:message.waitForWindow===true,conversationUrl:message.conversationUrl,title:message.title,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          return true;
         default: throw new Error('Unknown Gemini Edit command.');
       }
       sendResponse({ ok: true, ...result });

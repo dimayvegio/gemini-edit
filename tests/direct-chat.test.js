@@ -215,3 +215,123 @@ test('Ctrl+K captures a range, direct send retains the original label without th
   assert.doesNotMatch(JSON.stringify(s.state().jobs),/hidden abc/);
   assert.equal(s.state().files.length,0);
 });
+test('Agent follow-ups keep the last selection after the cursor collapses',async()=>{
+  const editor={document:{uri:{scheme:'file',toString:()=>'file:///repo/test.sva'},version:1,text:'hidden abc outside'},
+    selection:{isEmpty:false,start:{line:11},end:{line:14,character:3}},selections:[{}]};
+  const s=setup(editor);
+  s.chat.attach(editor.document.uri,editor,true);
+  for(const instruction of ['Giải thích','Đánh giá mấy điểm?','Vì sao?']){
+    await s.call({type:'sendDirect',kind:'agent',instruction});
+    assert.deepEqual(s.errors,[]);
+    const job=s.bridge.jobs.get(s.state().lastQueuedId);
+    assert.deepEqual(job.contextLabels,['test.sva · L12–15']);
+    assert.match(job.prompt,/"content":"abc"/);
+    assert.doesNotMatch(job.prompt,/hidden|outside/);
+    job.targets=[];job.status='completed';job.conversationUrl='https://gemini.google.com/app/abc';
+    editor.selection={isEmpty:true};
+  }
+  editor.document.version++;
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Review'});
+  assert.match(s.errors.at(-1),/changed/);
+  assert.equal(s.bridge.jobs.size,3);
+  await s.call({type:'newChat'});
+  assert.equal(s.state().activeFile,'test.sva');
+});
+test('A new editor selection overrides the earlier range in the same chat',async()=>{
+  const editor={document:{uri:{scheme:'file',toString:()=>'file:///repo/test.sva'},version:1,text:'hidden abc outside'},
+    selection:{isEmpty:false,start:{line:11},end:{line:14,character:3}},selections:[{}]};
+  const s=setup(editor);
+  s.chat.attach(editor.document.uri,editor,true);
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Explain'});
+  const first=s.bridge.jobs.get(s.state().lastQueuedId);
+  first.status='completed';first.conversationUrl='https://gemini.google.com/app/abc';
+  editor.selection={isEmpty:false,start:{line:17},end:{line:21,character:0}};
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Review'});
+  assert.deepEqual(s.errors,[]);
+  assert.deepEqual(s.bridge.jobs.get(s.state().lastQueuedId).contextLabels,['test.sva · L18–21']);
+});
+test('muting completion notifications still reports a failed request once',async()=>{
+  const s=setup(),messages=[];
+  s.vscode.workspace={getConfiguration:()=>({get:(_name,fallback)=>fallback})};
+  s.vscode.window.showInformationMessage=async()=>messages.push('info');
+  s.vscode.window.showErrorMessage=async()=>messages.push('error');
+  const job={kind:'chat',sessionId:s.state().activeChat,status:'completed'};
+  await s.chat.notify(job);
+  await s.chat.notify({...job,kind:'agent'});
+  const failed={...job,status:'failed'};
+  await s.chat.notify(failed);
+  await s.chat.notify(failed);
+  assert.deepEqual(messages,['error']);
+});
+
+test('project analysis sends a single read-only Agent turn to the existing Gemini chat',async()=>{
+  const s=setup();
+  const sessionId=s.state().activeChat,conversationUrl='https://gemini.google.com/u/1/app/project123';
+  s.bridge.add({id:'previous',kind:'chat',sessionId,status:'completed',conversationUrl,instruction:'hello',reply:'hi'});
+  const uri={scheme:'file',toString:()=>'file:///repo/main.js'};
+  s.vscode.workspace={isTrusted:true,workspaceFolders:[{uri:{scheme:'file',fsPath:'/repo'}}],
+    getConfiguration:()=>({get:(_,fallback)=>fallback}),asRelativePath:()=> 'main.js',
+    findFiles:async()=>[uri],textDocuments:[{uri,getText:()=> 'export function runProject() {}'}]};
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Đọc code dự án này rồi phân tích'});
+  assert.deepEqual(s.errors,[]);
+  assert.equal(s.bridge.jobs.size,2);
+  const job=[...s.bridge.jobs.values()].at(-1);
+  assert.equal(job.sessionId,sessionId);
+  assert.equal(job.sessionUrl,conversationUrl);
+  assert.match(job.prompt,/runProject/);
+  assert.equal(job.createRoot,null);
+  assert.equal(job.targets.length,0);
+});
+test('folder search beyond 500 files keeps same-name subtrees isolated and supports workspace root',async()=>{
+  const s=setup();
+  const paths=[...Array.from({length:520},(_,i)=>'other/file'+i+'.js'),'one/rtl/a.sva','one/rtl/sub/b.sva','two/rtl/a.sva'];
+  const docs=paths.map(name=>({uri:{scheme:'file',toString:()=>name},getText:()=>name}));
+  const root={scheme:'file',toString:()=> 'file:///repo'};
+  s.vscode.workspace={isTrusted:true,workspaceFolders:[{name:'SVA',uri:root}],textDocuments:docs,
+    asRelativePath:(uri,include)=> (include?'SVA/':'')+uri.toString(),
+    findFiles:async(pattern,exclude,max)=>docs.slice(0,max).map(d=>d.uri)};
+  const posted=[];
+  const post=s.panel.webview.postMessage;
+  s.panel.webview.postMessage=m=>{posted.push(m);if(m.type==="state")post(m);};
+  for(const query of ['rtl','SVA']){
+    await s.call({type:'mentionFiles',query,requestId:1});
+    const items=posted.find(m=>m.query===query).items;
+    if(query==='rtl')assert.deepEqual(items.filter(i=>i.kind==='folder').map(i=>i.label),['one/rtl/','two/rtl/','one/rtl/sub/']);
+    else assert.ok(items.some(i=>i.label==='SVA/' && i.folder==='.'));
+  }
+  await s.call({type:'attachMentionFolder',folder:'one/rtl'});
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Review @one/rtl/'});
+  assert.deepEqual(s.errors,[]);
+  const job=[...s.bridge.jobs.values()][0];
+  assert.match(job.prompt,/one\/rtl\/sub\/b.sva/);
+  assert.doesNotMatch(job.prompt,/two\/rtl|other\/file/);
+});
+test('local delete is never sent to Gemini, even with Auto-accept enabled',async t=>{
+  const fs=require('node:fs'),path=require('node:path'),os=require('node:os');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ge-local-turn-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  fs.writeFileSync(path.join(root,'test.sva'),'temporary');
+  const s=setup();
+  let prompts=0;
+  s.vscode.Uri.file=fsPath=>({fsPath,scheme:'file'});
+  s.vscode.workspace={isTrusted:true,workspaceFolders:[{uri:s.vscode.Uri.file(root)}],textDocuments:[]};
+  s.vscode.window.showWarningMessage=async()=>{prompts++;return undefined;};
+  await s.call({type:'setAutoAccept',enabled:true});
+  await s.call({type:'sendDirect',kind:'agent',instruction:'Xóa test.sva đi'});
+  assert.deepEqual(s.errors,[]);
+  assert.equal(prompts,1);
+  const job=[...s.bridge.jobs.values()][0];
+  assert.equal(job.status,'completed');
+  assert.equal(job.prompt,'');
+  assert.equal(job.local,true);
+  assert.ok(fs.existsSync(path.join(root,'test.sva')));
+});
+
+test('new Tasks requests select the web tab and bypass Thinking',async()=>{
+  const s=setup();
+  s.vscode.workspace={getConfiguration:()=>({get:(key,fallback)=>key==='preferTasks'||fallback})};
+  await s.call({type:'sendDirect',kind:'chat',instruction:'Explain FIFO',requestedModel:'neon-high'});
+  const job=[...s.bridge.jobs.values()][0];
+  assert.equal(job.preferTasks,true);
+  assert.equal(job.requestedModel,'neon');
+});

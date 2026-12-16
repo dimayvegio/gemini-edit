@@ -31,9 +31,9 @@
         // before clicking. Never send it that command, even after a reload.
         const payload = { ...data, source: 'gemini-edit', type: type==='submit'?'submitAuthorized':type };
         const sendPhase = type==='submit'||type==='waitForSend';
-        if (type === 'ensureModel' || type === 'ensureTool') payload.deadline = Date.now()+10000;
+        if (['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type)) payload.deadline = Date.now()+10000;
         if (sendPhase) payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
-        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), ['ensureModel','ensureTool'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
+        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), ['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
         let response;
         try { response = await send(); }
         catch (error) {
@@ -43,7 +43,7 @@
           const missingReceiver = /receiving end does not exist|could not establish connection/i.test(error.message);
           if (sendPhase || !missingReceiver) throw error;
           if (!injections.has(tabId)) {
-            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'tool-picker.js', 'reply-format.js', 'gemini-adapter.js'] }));
+            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'tool-picker.js', 'reply-format.js', 'title-prefix.js', 'delete-chat.js', 'chat-manager.js', 'gemini-adapter.js'] }));
             injections.set(tabId, injection);
             void injection.finally(() => { if (injections.get(tabId) === injection) injections.delete(tabId); }).catch(() => {});
           }

@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
-const { boundedText, assertFresh, replacementDocument } = require('./model');
+const { MAX_CONTEXT, boundedText, assertFresh, replacementDocument } = require('./model');
 const { assertWorkspacePath, assertSafeText, assertDistinctJobs } = require('./security');
 
 function createEditorSecurity({vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview}) {
@@ -16,21 +16,35 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     return assertWorkspacePath(folder.uri.fsPath, uri.fsPath, {create,nested});
   }
   function isAllowed(uri) { try { assertFile(uri); return true; } catch { return false; } }
-  function newTarget(root, filename) {
+  function validateRelativePath(root, filename, errText) {
     const folders = vscode.workspace.workspaceFolders;
     if (!root || folders?.length !== 1 || folders[0].uri.toString() !== root ||
         typeof filename !== 'string' || filename.length > 240 ||
         filename.split('/').some(part => !part || /[<>:"\\|?*\x00-\x1f\u202a-\u202e\u2066-\u2069]|[. ]$|^ |^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part))) {
-      throw Error('Invalid new file path or workspace changed.');
+      throw Error(errText);
     }
     const uri = vscode.Uri.joinPath(folders[0].uri, ...filename.split('/'));
     const canonicalPath = assertFile(uri, true, true);
+    return { uri, canonicalPath };
+  }
+  function newTarget(root, filename) {
+    const { uri, canonicalPath } = validateRelativePath(root, filename, 'Invalid new file path or workspace changed.');
     if (fs.lstatSync(canonicalPath,{throwIfNoEntry:false}) ||
         vscode.workspace.textDocuments?.some(doc=>doc.uri.toString()===uri.toString())) {
       throw Error('New file already exists or is open: '+filename);
     }
     return {createRoot:root, newFile:true, uri:uri.toString(), canonicalPath, filename,
       language:'text', fullText:'', selectedText:'', start:0, end:0, version:0, eol:'\n'};
+  }
+  function resolveAgentPath(root, filename) {
+    const { uri, canonicalPath } = validateRelativePath(root, filename, 'Invalid workspace file path or workspace changed.');
+    const stat = fs.lstatSync(canonicalPath, { throwIfNoEntry: false });
+    if (stat) {
+      if (!stat.isFile()) throw Error('Target path is not a regular file: ' + filename);
+      if (stat.size > 64 * 1024) throw Error('Target file exceeds 64 KiB: ' + filename);
+      return { exists: true, uri, canonicalPath, filename, createRoot: root };
+    }
+    return { exists: false, target: newTarget(root, filename) };
   }
   function checkNew(job) {
     const target = newTarget(job.createRoot,job.filename);
@@ -44,7 +58,7 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
   function assertNoDraft() { if (draft) throw new Error('Send or discard the existing prompt preview before capturing another request.'); }
   function attach(document, selection) {
     const canonicalPath=assertFile(document.uri);
-    const text = boundedText(selection ? document.getText(selection) : document.getText(), 'Context attachment', 64 * 1024);
+    const text = boundedText(selection ? document.getText(selection) : document.getText(), 'Context attachment', MAX_CONTEXT);
     assertSafeText(text);
     const uri = document.uri.toString();
     if (!attachments.has(uri) && attachments.size >= 5) throw new Error('Attach at most five files. Clear context to start again.');
@@ -63,9 +77,9 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     for(const item of selected) {
       assertFile(item.uri);
       // Size check before opening large local files. Unsaved editor text is checked again.
-      if(fs.statSync(assertFile(item.uri)).size>64*1024) throw new Error('Context attachment exceeds 64 KiB: '+item.label);
+      if(fs.statSync(assertFile(item.uri)).size>MAX_CONTEXT) throw new Error('Context attachment exceeds 1 MiB: '+item.label);
       const doc=await vscode.workspace.openTextDocument(item.uri);
-      assertSafeText(boundedText(doc.getText(),'Context attachment',64*1024));
+      assertSafeText(boundedText(doc.getText(),'Context attachment',MAX_CONTEXT));
       docs.push(doc);
     }
     for(const doc of docs) attach(doc,null);
@@ -236,6 +250,6 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     await fs.promises.writeFile(canonical,'',{flag:'wx'});
     await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(uri));
   }
-  return {checkpoints,assertFile,newTarget,checkNew,addCreation,isAllowed,assertNoDraft,attach,pickContext,stageDraft,sendActiveDraft,discardActiveDraft,reviewPendingPrompt,reviewBatch,applyBatch,forgetJobs,createFile};
+  return {checkpoints,assertFile,newTarget,resolveAgentPath,checkNew,addCreation,isAllowed,assertNoDraft,attach,pickContext,stageDraft,sendActiveDraft,discardActiveDraft,reviewPendingPrompt,reviewBatch,applyBatch,forgetJobs,createFile};
 }
 module.exports={createEditorSecurity};

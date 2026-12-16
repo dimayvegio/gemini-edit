@@ -13,7 +13,7 @@
   const enabled = el => visible(el) && !el.matches(':disabled, [disabled]') && !el.closest('[aria-disabled="true"], [data-disabled="true"]');
   const unique = list => list.length === 1 ? list[0] : null;
   const error = message => Object.assign(new Error(message), {code:'MODEL_NOT_READY'});
-  const choices={'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]};
+  const choices={neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]};
   const modelName=(value,model)=>{
     const text=norm(value);
     if(model==='Auto')return /^(?:auto|automatic|tự động)(?:\s|$)/i.test(text);

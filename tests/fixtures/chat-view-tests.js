@@ -3,6 +3,11 @@
  const results=[];const assert=(v,m='Assertion failed')=>{if(!v)throw Error(m);};
  const fixture=document.getElementById('fixture'),out=document.getElementById('rendered');
  function test(name,fn){fixture.replaceChildren();out.replaceChildren();try{fn();results.push({name,ok:true});}catch(e){results.push({name,ok:false,error:e.message});}}
+ test('plain Agent SVA explanations get section titles and inline identifiers',()=>{
+   renderMarkdown(out,'1. Định nghĩa p_ctrl_no_x (dòng 18–21):\n\n- !$isunknown({r, a}) và rst_n',null,null,{agent:true});
+   assert(out.querySelector('h3 code')?.textContent==='p_ctrl_no_x');
+   assert([...out.querySelectorAll('li code')].map(el=>el.textContent).join(',')==='$isunknown,rst_n');
+ });
  function render(html){fixture.innerHTML=html;const md=GeminiEditReplyFormat.toMarkdown(fixture);renderMarkdown(out,md,text=>globalThis.copied=text);return md;}
  const forecast=['**Weather widget · °C**','Thứ Ba Dĩ An, Bình Dương','34','Có mây','Cao: 34 Thấp: 25 Lượng mưa: 15%','- 6 SA','10%','25°','- 12 CH','15%','32°','**Tóm tắt**'].join('\n\n');
  test('extra named series align by hour and never invent missing measurements',()=>{
@@ -157,6 +162,32 @@
    out.replaceChildren();
    renderMarkdown(out,bt+'latex\n\\vert{}x\\vert{}\n'+bt,()=>{});
    if(out.querySelector('pre code').textContent!=='\\vert{}x\\vert{}')throw Error('LaTeX should keep \\vert{}');
+ });
+ test('recovers collapsed headings, inline bullets, single-line tables, LaTeX pipes in inline code, and bold code with asterisks',()=>{
+   const bt=String.fromCharCode(96);
+   const md=[
+     '- Đợi trong 1–3 chu kỳ. * '+bt+'\\vert{}->'+bt+': Toán tử hoặc '+bt+'\\vert{}=> ##[0:2]'+bt+'.',
+     'Nếu thiếu điều kiện, sự kiện bị bỏ sót. * **Giao dịch nối tiếp**: tiếp tục.',
+     '**Nhân '+bt+'a * b'+bt+' với '+bt+'2'+bt+'**',
+     'Cửa sổ 1–3 chu kỳ. ## Ví dụ diễn biến theo chu kỳ | Chu kỳ | clk | ack || --- | --- | --- || T-1 | 1 | 0 || T | 1 | 1 |',
+     '| T+1 | 1 |',
+     '',
+     bt.repeat(3)+'sv',
+     '// . ## not a heading',
+     '| a | | --- |',
+     bt.repeat(3)
+   ].join('\n');
+   renderMarkdown(out,md,()=>{});
+   const codes=[...out.querySelectorAll('li code')].map(c=>c.textContent);
+   if(!codes.includes('|->')||!codes.includes('|=> ##[0:2]'))throw Error('Inline code pipes not cleaned: '+JSON.stringify(codes));
+   if(out.querySelectorAll('li').length<3)throw Error('Expected recovered list items: '+out.innerHTML);
+   const strong=out.querySelector('p strong');
+   if(!strong||strong.querySelector('code')?.textContent!=='a * b')throw Error('Bold with inline code asterisk broke: '+out.innerHTML);
+   const h3=out.querySelector('h3');
+   if(!h3||h3.textContent!=='Ví dụ diễn biến theo chu kỳ')throw Error('Collapsed heading not recovered: '+out.innerHTML);
+   if(out.querySelectorAll('table').length!==1||out.querySelectorAll('tbody tr').length!==3)throw Error('Expected 1 table with 3 body rows: '+out.innerHTML);
+   const pre=out.querySelector('pre code')?.textContent||'';
+   if(!pre.includes('// . ## not a heading')||!pre.includes('| a | | --- |'))throw Error('Fenced code altered: '+pre);
  });
  status.textContent=JSON.stringify({results});
 })();

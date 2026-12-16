@@ -68,7 +68,7 @@
     const same = (actual, expected) => actual.replace(/\n$/, '') === expected.replace(/\n$/, '');
     const marker = id => `[Gemini Edit request: ${id}]`;
     function validate(id, prompt) {
-      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || typeof prompt !== 'string' || !prompt.startsWith(marker(id)) || new TextEncoder().encode(prompt).length > 256 * 1024) throw new Error('Invalid edit request.');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) || typeof prompt !== 'string' || !prompt.startsWith(marker(id)) || new TextEncoder().encode(prompt).length > 2 * 1024 * 1024) throw new Error('Invalid edit request.');
     }
     function readyButton(id, prompt, deadline) {
       validate(id, prompt);

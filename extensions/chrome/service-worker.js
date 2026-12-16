@@ -1,6 +1,6 @@
 'use strict';
 
-importScripts('protocol.js','auth.js','page-client.js','background-bridge.js');
+importScripts('protocol.js','auth.js','mini-guard.js','page-client.js','background-bridge.js');
 const bridge = GeminiEditBackground.createBackgroundBridge(chrome);
 const ALARM = 'gemini-edit-background-poll';
 let timer = null, running = false, requested = false;
@@ -40,7 +40,10 @@ chrome.storage.onChanged.addListener((changes,area)=>{
 });
 chrome.tabs.onUpdated.addListener((id,change)=>{
   if(change.status==='loading'||change.url)bridge.invalidate(id);
-  if(change.status==='complete'||change.url)wake();
+  if(change.frozen===true||change.discarded===true||change.autoDiscardable===true||change.status==='complete'){
+    bridge.tabHealthChanged(id);
+    wake();
+  }else if(change.url)wake();
 });
 chrome.tabs.onRemoved.addListener(id=>{bridge.invalidate(id);wake();});
 chrome.runtime.onMessage.addListener((message,sender,respond)=>{

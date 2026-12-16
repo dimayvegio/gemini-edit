@@ -25,7 +25,7 @@ function routeAccount(value) {
 }
 
 class Bridge extends EventEmitter {
-  constructor({ token, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null, retainHistory = false }) {
+  constructor({ token, sessions = null, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null, retainHistory = false }) {
     super();
     this.auth = new RequestAuth(token);
     this.workspaceName = workspaceName;
@@ -36,7 +36,10 @@ class Bridge extends EventEmitter {
     this.instanceId = randomUUID();
     this.jobs = new Map();
     this.retainHistory=retainHistory;
+    this.sessions = sessions;
     this.sessionRoutes = new Map();
+    this.finishedSteps = new Map();
+    this.remoteDeletions = [];
     this.revision = 0;
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
@@ -124,6 +127,17 @@ class Bridge extends EventEmitter {
 
   changed(job) { this.revision++; this.emit('change', job); }
 
+  queueRemoteDelete(url) {
+    const normalized = sessionRoute(url);
+    if (!normalized || normalized !== url) return false;
+    if (this.remoteDeletions.some(item => item.url === normalized)) return false;
+    if (this.remoteDeletions.length >= 30) this.remoteDeletions.shift();
+    this.remoteDeletions.push({ id: randomUUID(), url: normalized, createdAt: Date.now() });
+    this.revision++;
+    this.emit('change');
+    return true;
+  }
+
   expireUncommittedClaims(now) {
     for (const job of this.jobs.values()) {
       const send=job.send;
@@ -203,7 +217,17 @@ class Bridge extends EventEmitter {
         this.expireUncommittedClaims(this.lastSeen);
         const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
-        return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob) });
+        return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob), remoteDeletions: this.remoteDeletions,
+          titleRequests:this.sessions?.titleRequests().filter(item=>this.sessionRoutes.get(item.id)===item.url) });
+      }
+      if(req.method==='POST' && url.pathname==='/v1/chat-titles'){
+        if(!this.sessions || !Array.isArray(decoded?.titles) || decoded.titles.length>30)return reply(400,{error:'Invalid chat titles.'});
+        let updated=0;
+        for(const item of decoded.titles){
+          if(item && this.sessionRoutes.get(item.id)===item.url && this.sessions.applyGeminiTitle(item.id,item.url,item.title))updated++;
+        }
+        if(updated)this.changed();
+        return reply(200,{updated});
       }
       if (req.method === 'POST' && url.pathname === '/v1/import') {
         if (!this.onImport) return reply(409, { error: 'Update the VS Code extension to import Gemini-only follow-ups.' });
@@ -244,12 +268,34 @@ class Bridge extends EventEmitter {
         } catch (error) { return reply(409, { error: error.message }); }
         finally { this.importing = false; }
       }
-      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress|reconnect)$/.exec(req.url);
+      const deleteMatch = /^\/v1\/remote-deletions\/([0-9a-f-]{36})$/.exec(url.pathname);
+      if (req.method === 'POST' && deleteMatch) {
+        const index = this.remoteDeletions.findIndex(item => item.id === deleteMatch[1]);
+        if (index >= 0) {
+          const [removed] = this.remoteDeletions.splice(index, 1);
+          this.emit('remoteDeleteResult', {url:removed.url, done:decoded?.done===true});
+          this.revision++;
+          this.emit('change');
+        }
+        return reply(200, { ok: true });
+      }
+      const match = /^\/v1\/jobs\/([0-9a-f-]{36})\/(delivery|response|send|complete|progress|reconnect|rename-error)$/.exec(req.url);
       if (req.method !== 'POST' || !match) return reply(404, { error: 'Unknown route.' });
+      const step=this.finishedSteps.get(match[1]);
+      if(step && match[2]==='complete' && decoded?.requestId===match[1] && decoded.deliveryId===step.delivery &&
+         decoded.tabId===step.tab && sessionRoute(decoded.url)===step.url)return reply(200,{status:'completed'});
       const job = this.jobs.get(match[1]);
       if (!job) return reply(404, { error: 'Request no longer exists.' });
       const body = decoded;
       if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'Expected a JSON object.' });
+      if (match[2] === 'rename-error') {
+        if (!isConversation(job) || !job.sessionId || !job.conversationUrl || job.conversationUrl !== body.url ||
+            !['completed','failed'].includes(job.status)) return reply(409,{error:'Chat does not match the completed request.'});
+        if (typeof body.reason !== 'string' || !body.reason.trim() || body.reason.length > 400) return reply(400,{error:'Invalid rename error.'});
+        job.renameError = body.reason.trim();
+        this.changed();
+        return reply(200,{ok:true});
+      }
       if (match[2] === 'progress') {
         if (!['pending','delivered'].includes(job.status) || (job.delivery?.id || null) !== body.deliveryId) return reply(409,{error:'Request or delivery changed.'});
         if (!['waiting','blocked','prepared','manual-review'].includes(body.phase)) return reply(400,{error:'Invalid progress phase.'});
@@ -297,12 +343,27 @@ class Bridge extends EventEmitter {
         try {
           const result = await this.onConversation(job, body);
           if (!valid()) return reply(409, { error: 'Conversation was cancelled or its delivery changed.' });
+          if(result.next){
+            const next=result.next;
+            if(job.kind!=='agent' || !job.agentPlan || !conversationUrl || this.jobs.has(next.id) ||
+               !next.prompt.startsWith('[Gemini Edit request: '+next.id+']'))throw Error('Invalid Agent continuation.');
+            // Consume each delivery once. Only the new request is visible to the browser and local history.
+            const turn={...job,...next,initialId:job.initialId||job.id,sessionUrl:conversationUrl,conversationUrl,
+              status:'pending',delivery:null,completing:false,send:null,progress:null,retryRequested:false,sessionTitle:undefined};
+            this.sessionRoutes.set(job.sessionId,conversationUrl);
+            this.finishedSteps.set(job.id,{delivery:delivery.id,tab:body.tabId,url:conversationUrl});
+            if(this.finishedSteps.size>100)this.finishedSteps.delete(this.finishedSteps.keys().next().value);
+            this.jobs.delete(job.id);
+            this.jobs.set(turn.id,turn);
+            this.changed(turn);
+            return reply(200,{status:'completed'});
+          }
           const children = result.children;
           if (!Array.isArray(children) || children.length > 5 || children.some(child => child.status !== 'review' || child.agentParentId !== job.id || this.jobs.has(child.id)) || new Set(children.map(child => child.id)).size !== children.length) throw new Error('Invalid conversation proposals.');
           if ([...this.jobs.values()].filter(item => !TERMINAL.has(item.status)).length - 1 + children.length > 10) throw new Error('Too many pending edits. Finish or cancel existing proposals before retrying.');
           // Commit the result and all children together, only after validation.
           if(conversationUrl)this.sessionRoutes.set(job.sessionId,conversationUrl);
-          job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
+          job.status = 'completed'; job.conversationUrl=conversationUrl; job.reply = result.reply; job.commands = Array.isArray(result.commands) ? result.commands : []; job.childIds = children.map(child => child.id); job.targets = []; job.prompt = '';
           this.reserveSnapshots(children.length, job.id);
           for (const child of children) this.jobs.set(child.id, child);
           this.changed(job);

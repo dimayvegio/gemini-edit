@@ -35,7 +35,7 @@ function restore(data,sessions,bridge){
      !Array.isArray(turns)||turns.length>MAX_TURNS+20)throw Error('Invalid chat history.');
   const ids=new Set(),urls=new Set();
   for(const item of chats.items){
-    if(!isId(item.id)||ids.has(item.id)||typeof item.title!=='string'||item.title.length>100||
+    if(!isId(item.id)||ids.has(item.id)||typeof item.title!=='string'||item.title.length>(item.titleSource==='gemini'?256:100)||
        (item.url!==null&&(!item.url||route(item.url)!==item.url||urls.has(item.url))))throw Error('Invalid chat route.');
     ids.add(item.id);
     if(item.url)urls.add(item.url);
@@ -52,7 +52,14 @@ function restore(data,sessions,bridge){
       archived:true,filename:kind==='chat'?'Chat':'Multi-file agent',prompt:'',targets:[],childIds:[],delivery:null,
       error:interrupted?'Interrupted by restart. Check Gemini before sending again.':hadDiff?'Previous diffs expired. Check your files before requesting new edits.':''});
   }
-  sessions.restore(chats);
+  // Older snapshots lack titleSource. Keep custom names distinct from the first prompt.
+  sessions.restore({...chats,items:chats.items.map(item=>{
+    if(item.titleSource || !item.url || item.title==='New chat')return item;
+    const first=turns.find(turn=>turn.sessionId===item.id);
+    if(first && item.title!==first.instruction.replace(/\s+/g,' ').trim().slice(0,54))
+      return {...item,titleSource:'local'};
+    return item;
+  })});
   for(const item of chats.items)if(item.url)bridge.sessionRoutes.set(item.id,item.url);
   for(const [id,job] of jobs)bridge.jobs.set(id,job);
 }

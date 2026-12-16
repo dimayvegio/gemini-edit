@@ -2,7 +2,8 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code to the Gemini website and review edits in VS Code. No API key.",
-  "version": "1.0.5",
+  "version": "1.9.6",
+  "icon": "logo.png",
   "publisher": "gemini-edit-local",
   "license": "MIT",
   "engines": {
@@ -99,7 +100,7 @@
       {
         "command": "geminiEdit.openChat",
         "title": "Gemini Edit: Open Chat",
-        "icon": "$(comment-discussion)"
+        "icon": "logo.svg"
       },
       {
         "command": "geminiEdit.attachToChat",
@@ -155,6 +156,31 @@
       {
         "command": "geminiEdit.editInChat",
         "title": "Gemini Edit: Edit in Chat"
+      },
+      {
+        "command": "geminiEdit.explainSelection",
+        "title": "Gemini Edit: Explain Selection / File"
+      },
+      {
+        "command": "geminiEdit.fixSelection",
+        "title": "Gemini Edit: Fix Problems with Agent"
+      },
+      {
+        "command": "geminiEdit.refactorSelection",
+        "title": "Gemini Edit: Refactor with Agent"
+      },
+      {
+        "command": "geminiEdit.generateTests",
+        "title": "Gemini Edit: Generate Tests with Agent"
+      },
+      {
+        "command": "geminiEdit.reviewGitDiff",
+        "title": "Gemini Edit: Review Current Git Diff"
+      },
+      {
+        "command": "geminiEdit.configureVisibility",
+        "title": "Gemini Edit: Configure Menu Visibility",
+        "icon": "$(settings-gear)"
       }
     ],
     "keybindings": [
@@ -200,22 +226,42 @@
         {
           "command": "geminiEdit.attachToChat",
           "group": "gemini@0",
-          "when": "resourceScheme == file && editorHasSelection"
+          "when": "resourceScheme == file && editorHasSelection && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.attachToChat"
         },
         {
           "command": "geminiEdit.attachFile",
           "group": "gemini@1",
-          "when": "resourceScheme == file && !editorHasSelection"
+          "when": "resourceScheme == file && !editorHasSelection && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.attachFile"
         },
         {
           "command": "geminiEdit.editInChat",
           "group": "gemini@1",
-          "when": "!editorReadonly && resourceScheme != gemini-edit"
+          "when": "!editorReadonly && resourceScheme != gemini-edit && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.editInChat"
         },
         {
           "command": "geminiEdit.addContext",
           "group": "gemini@2",
-          "when": "resourceScheme != gemini-edit"
+          "when": "resourceScheme != gemini-edit && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.addContext"
+        },
+        {
+          "command": "geminiEdit.explainSelection",
+          "group": "gemini@3",
+          "when": "resourceScheme == file && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.explainSelection"
+        },
+        {
+          "command": "geminiEdit.fixSelection",
+          "group": "gemini@4",
+          "when": "resourceScheme == file && !editorReadonly && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.fixSelection"
+        },
+        {
+          "command": "geminiEdit.refactorSelection",
+          "group": "gemini@5",
+          "when": "resourceScheme == file && !editorReadonly && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.refactorSelection"
+        },
+        {
+          "command": "geminiEdit.generateTests",
+          "group": "gemini@6",
+          "when": "resourceScheme == file && !editorReadonly && config.geminiEdit.visibility.editorMenu.enabled && config.geminiEdit.visibility.editorMenu.generateTests"
         }
       ],
       "editor/title": [
@@ -256,15 +302,22 @@
         },
         {
           "command": "geminiEdit.openChat",
-          "group": "navigation@99",
-          "when": "resourceScheme == file"
+          "group": "navigation@0.1",
+          "when": "config.geminiEdit.visibility.editorIcon"
         }
       ],
       "explorer/context": [
         {
           "command": "geminiEdit.attachFile",
           "group": "gemini@1",
-          "when": "resourceScheme == file && !explorerResourceIsFolder"
+          "when": "resourceScheme == file && !explorerResourceIsFolder && config.geminiEdit.visibility.explorerAttach"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "geminiEdit.configureVisibility",
+          "when": "view == geminiEdit.chatView",
+          "group": "navigation@99"
         }
       ]
     },
@@ -293,10 +346,168 @@
         },
         "geminiEdit.notifyOnCompletion": {
           "type": "boolean",
+          "default": false,
+          "description": "Show successful Gemini chat, proposal and automatic edit notifications. Background request failures are still reported."
+        },
+        "geminiEdit.projectIndex": {
+          "type": "boolean",
           "default": true,
-          "description": "Show a VS Code notification when a background Gemini chat or agent request finishes."
+          "scope": "application",
+          "description": "Build a local index of symbols and dependencies for up to 400 supported files. File contents are read again when needed."
+        },
+        "geminiEdit.smartContext": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Rank project files by symbols and dependencies. Include relevant code in Agent tasks without explicit attachments."
+        },
+        "geminiEdit.autoReadFiles": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Allow Agent to read additional checked files from the current project or selected folder catalog in the same Gemini chat."
+        },
+        "geminiEdit.multiStepAgent": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Allow additional Gemini turns for grouped file reads. Terminal commands still require confirmation."
+        },
+        "geminiEdit.maxAgentSteps": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 5,
+          "default": 3,
+          "scope": "application",
+          "description": "Maximum Gemini requests per Agent task, including the original request."
+        },
+        "geminiEdit.projectMemory": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Share your saved local project notes with Agent in this workspace. Edit or clear them in the chat menu."
+        },
+        "geminiEdit.terminalCapture": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "Keep the last 12,000 characters from a Gemini Edit terminal with shell integration. Sending requires a prompt preview."
+        },
+        "geminiEdit.preferTasks": {
+          "type": "boolean",
+          "default": true,
+          "description": "Select Tasks on Gemini Web for new standard chats. Stop before sending if unavailable. Turn off to use Gemini's default."
+        },
+        "geminiEdit.autoProjectContext": {
+          "type": "boolean",
+          "default": true,
+          "scope": "application",
+          "description": "In Agent mode, automatically send selected source excerpts and paths to Gemini for project analysis in a trusted local folder. Explicit attachments take priority. Use Preview to inspect the prompt."
+        },
+        "geminiEdit.autoAccept": {
+          "type": "boolean",
+          "default": false,
+          "description": "Automatically apply Agent file edits and creations with checkpoints saved for undo."
+        },
+        "geminiEdit.agentInstructions": {
+          "type": "string",
+          "default": "",
+          "description": "Additional project or coding instructions appended to every Agent prompt (also reads .gemini-edit-rules.md in the workspace root)."
+        },
+        "geminiEdit.visibility.editorMenu.attachToChat": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Attach Selection to Chat” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.attachFile": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Attach File to Chat” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.editInChat": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Edit in Chat” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.addContext": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Add Selection / File to Context” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.explainSelection": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Explain Selection / File” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.fixSelection": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Fix Problems with Agent” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.refactorSelection": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Refactor with Agent” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorMenu.generateTests": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show “Generate Tests with Agent” in the editor context menu."
+        },
+        "geminiEdit.visibility.editorIcon": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Gemini Edit chat icon in the editor title bar."
+        },
+        "geminiEdit.visibility.explorerAttach": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Attach File to Chat in Explorer."
+        },
+        "geminiEdit.visibility.lightbulb.explain": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Gemini explain action in the editor lightbulb."
+        },
+        "geminiEdit.visibility.lightbulb.fix": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Gemini fix action in the editor lightbulb."
+        },
+        "geminiEdit.visibility.lightbulb.refactor": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show the Gemini refactor action in the editor lightbulb."
+        },
+        "geminiEdit.visibility.editorMenu.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Gemini Edit commands in the editor context menu."
+        },
+        "geminiEdit.visibility.lightbulb.enabled": {
+          "type": "boolean",
+          "default": true,
+          "description": "Offer Gemini Edit actions in Quick Fix and Refactor. Other extensions may still show a lightbulb."
         }
       }
+    },
+    "viewsContainers": {
+      "secondarySidebar": [
+        {
+          "id": "geminiEditSidebar",
+          "title": "Gemini Edit",
+          "icon": "gemini-edit.svg"
+        }
+      ]
+    },
+    "views": {
+      "geminiEditSidebar": [
+        {
+          "type": "webview",
+          "id": "geminiEdit.chatView",
+          "name": "Gemini Edit"
+        }
+      ]
     }
   }
 }

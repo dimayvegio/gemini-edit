@@ -12,7 +12,7 @@
 </head>
 <body>
   <header>
-    <div class="brand"><span class="brand-mark" aria-hidden="true">✳</span><div><h1>gemini edit<span class="version" id="panelVersion"> / 1.0.3</span></h1><p>Background bridge · pair once, then close this panel.</p></div></div>
+    <div class="brand"><img class="brand-mark" src="icons/logo-64.png" alt=""><div><h1>gemini edit<span class="version" id="panelVersion"> / 1.0.31</span></h1><p>Background bridge · pair once, then close this panel.</p></div></div>
     <div class="connection-line"><span id="connectionDot" class="dot"></span><span id="connectionStatus" role="status">Not connected</span><button id="settingsButton" class="text-button" type="button" aria-expanded="true" aria-controls="pairing">Connection</button></div>
   </header>
 
@@ -40,11 +40,27 @@
     <select id="geminiTab"><option value="">Choose a Gemini tab…</option></select>
     <label class="select-label" for="geminiAccount">Google account for new chats</label>
     <select id="geminiAccount"><option value="">Use current Gemini account</option></select>
+    <div class="button-row account-actions">
+      <button id="saveDefaultAccount" class="primary small" type="button" disabled>Save as default</button>
+      <button id="openAccountGemini" class="secondary small" type="button">Open account ↗</button>
+    </div>
     <p id="accountStatus" class="fine" role="status">Switch accounts on Gemini’s website to add it here. Existing chats keep their saved account slot.</p>
     <label class="select-label" for="modelPreference">Default model</label><select id="modelPreference"><option value="neon-high">Neon · High thinking (default)</option><option value="current">Use current Gemini model</option></select><p id="modelStatus" class="fine" role="status">Will verify Neon · High before sending</p>
     <label class="select-label" for="quietMode">Background behavior</label>
-    <select id="quietMode"><option value="mini">Mini · title bar</option><option value="tab">Quiet · background tab</option><option value="normal">Standard · separate window</option></select>
-    <p class="fine">Mini requests a narrow title bar with minimum height. Quiet uses an inactive tab. Neither switches tabs automatically. Enlarge Gemini if its controls are hidden. Standard opens a desktop window. Applies to new windows only.</p>
+    <select id="quietMode"><option value="mini">Mini · minimized (taskbar)</option><option value="compact">Compact · smallest window</option><option value="tab">Quiet · background tab</option><option value="normal">Standard · separate window</option></select>
+    <p class="fine">Mini stays on the taskbar and automatically restores a suspended Gemini popup when possible. Compact requests the smallest possible popup window. Quiet uses an inactive tab. Standard opens a desktop window. Applies to new windows only.</p>
+
+    <section class="managed-chats" aria-label="Gemini-Edit chats">
+      <div class="section-heading">
+        <h2>Gemini-Edit chats</h2>
+        <div class="compact-actions">
+          <button id="scanManagedChats" class="text-button" type="button">Scan</button>
+          <button id="deleteAllManagedChats" class="text-button danger-text" type="button" hidden>Delete all</button>
+        </div>
+      </div>
+      <p id="managedChatsStatus" class="fine" role="status">New chats are named [Gemini-Edit] : chat title in Gemini. Scan to list or delete them.</p>
+      <ul id="managedChatsList" class="managed-chats-list" hidden></ul>
+    </section>
 
     <section id="emptyState" class="empty-state">
       <div class="selection-icon" aria-hidden="true">{ <span>↗</span> }</div>

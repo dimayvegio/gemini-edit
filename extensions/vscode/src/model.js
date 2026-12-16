@@ -1,6 +1,8 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
+const MAX_CONTEXT = 1024 * 1024;
+const MAX_PROMPT = 2 * MAX_CONTEXT;
 const MAX_TEXT = 256 * 1024;
 const TERMINAL = new Set(['applied', 'rejected', 'cancelled', 'stale', 'completed', 'failed']);
 
@@ -33,13 +35,15 @@ function buildPrompt(job) {
   for (const attachment of job.attachments || []) {
     parts.push(`READ-ONLY attachment: ${attachment.filename}\n${block(attachment.text, attachment.language)}`);
   }
-  return boundedText(parts.join('\n\n'), 'Combined prompt');
+  return boundedText(parts.join('\n\n'), 'Combined prompt', MAX_PROMPT);
 }
 
 function makeJob(snapshot) {
   const job = { ...snapshot, id: randomUUID(), status: 'pending', createdAt: Date.now(), delivery: null, proposal: null };
   boundedText(job.fullText, 'Active file', 2 * 1024 * 1024);
-  boundedText(job.selectedText, 'Selection');
+  boundedText(job.selectedText, 'Selection', MAX_CONTEXT);
+  const attached=(job.attachments || []).reduce((n,a)=>n+Buffer.byteLength(a.text),0);
+  if(attached + Buffer.byteLength(job.selectedText)>MAX_CONTEXT)throw Error('Combined prompt context exceeds 1 MiB.');
   boundedText(job.instruction, 'Instruction', 16 * 1024);
   if (!job.instruction.trim()) throw new Error('Enter an instruction.');
   if (!Number.isInteger(job.start) || !Number.isInteger(job.end) || job.start < 0 || job.end < job.start || job.end > job.fullText.length) throw new Error('Invalid edit range.');
@@ -65,7 +69,7 @@ function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
     language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) ? '' : job.prompt,
-    kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null,
+    ...(job.preferTasks ? {preferTasks:true} : {}), kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null, ...(job.sessionTitle ? {sessionTitle:job.sessionTitle} : {}),
     operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,
@@ -89,4 +93,4 @@ function continuationSnapshot(job, current) {
   };
 }
 
-module.exports = { MAX_TEXT, TERMINAL, boundedText, buildPrompt, makeJob, replacementDocument, assertFresh, publicJob, continuationSnapshot };
+module.exports = { MAX_CONTEXT, MAX_PROMPT, MAX_TEXT, TERMINAL, boundedText, buildPrompt, makeJob, replacementDocument, assertFresh, publicJob, continuationSnapshot };

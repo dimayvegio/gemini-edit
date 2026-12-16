@@ -1,7 +1,7 @@
 'use strict';
 const fs=require('node:fs');
 const {secretFindings}=require('./security');
-const {MAX_FILE}=require('./conversation');
+const MAX_FILE=64*1024;
 
 const LIMIT=2000;
 const EXCLUDE='**/{.git,.ssh,.aws,.gnupg,.kube,.vscode,node_modules,vendor,dist,build,.venv,.next,coverage,target,out}/**';

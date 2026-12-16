@@ -1,6 +1,10 @@
 'use strict';
 const fs = require('node:fs');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
+const runExec = promisify(execFile);
 const {html} = require('./chat-view');
+const {isSensitivePath}=require('./security');
 const {createSessions,route}=require('./sessions');
 const {boundedText} = require('./model');
 const {historyParents, historyEntries, removeHistory} = require('./history');
@@ -8,31 +12,107 @@ const { randomBytes } = require('node:crypto');
 const { assertFresh } = require('./model');
 const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
 
-function createChatPanel({ vscode, security, requireBridge, captureTarget, documentSnapshot, preview, reviewInline, acceptProposal, rejectProposal, report, storage }) {
-  const sessions=createSessions(), chatContexts=new Map();
-  let panel = null, selected = [], draft = null, busy = false, notice = '', lastQueuedId = null;
-  let queueNotice = '',focusRequest=null;
+function createChatPanel({ workspaceState, vscode, security, requireBridge, captureTarget, documentSnapshot, preview, reviewInline, acceptProposal, rejectProposal, report, storage }) {
+  const sessions=createSessions(), chatContexts=new Map(), retryInputs=new Map();
+  const {setting,createIndex}=require('./project-index');
+  const {captureTerminal,projectMemory,trackTerminal}=require('./agent-workspace');
+  const {configure,nextRead}=require('./agent-steps');
+  const ignoreKey='geminiEdit.ignoreContext.v1';
+  const exclusions=()=>new Set(workspaceState?.get(ignoreKey,[])||[]);
+  const memory=projectMemory(vscode.workspace,workspaceState);
+  const terminal=captureTerminal(vscode);
+  let indexedWorkspace,index;
+  function currentIndex(){
+    if(!index || indexedWorkspace!==vscode.workspace){
+      indexedWorkspace=vscode.workspace;
+      index=createIndex(indexedWorkspace,security);
+    }
+    return index;
+  }
+  let attachingMention=false;
+  let panel = null, selected = [], virtualSelected = [], draft = null, draftItems = null, busy = false, notice = '', lastQueuedId = null;
+  let queueNotice = '',focusRequest=null,mentionCache={at:0,items:[]};
+  let autoAccept = Boolean(vscode.workspace?.getConfiguration?.('geminiEdit')?.get?.('autoAccept', false));
+  const preferTasks=()=>vscode.workspace?.getConfiguration?.('geminiEdit')?.get?.('preferTasks',true)??false;
+  const tasksFor=session=>session.url||session.uncertain ? session.tasks===true : preferTasks();
+  let includeActiveFile = true;
   const proposalView=require('./proposal-view').proposalView;
   const notified=new WeakSet();
   async function notify(job){
     if(!job || !isConversation(job) || !job.sessionId || job.archived ||
         !['completed','failed'].includes(job.status) || notified.has(job))return;
     notified.add(job);
-    if(panel?.active && vscode.window.state?.focused!==false && sessions.active===job.sessionId)return;
-    if(!vscode.workspace.getConfiguration('geminiEdit').get('notifyOnCompletion',true))return;
-    const text=job.status==='failed'?'Gemini Edit: Request failed. Check the chat for details.':
-      job.kind==='agent'?'Gemini Edit: '+(job.childIds?.length||0)+' file proposals ready to review.':'Gemini Edit: Your reply is ready.';
-    const action=await vscode.window.showInformationMessage(text,'Open chat');
+    if((panel?.active ?? panel?.visible) && vscode.window.state?.focused!==false && sessions.active===job.sessionId)return;
+    const failed=job.status==='failed';
+    if(!failed && !vscode.workspace.getConfiguration('geminiEdit').get('notifyOnCompletion',false))return;
+    const action=failed
+      ? await vscode.window.showErrorMessage('Gemini Edit: Request failed. Check the chat for details.','Open chat')
+      : await vscode.window.showInformationMessage(job.kind==='agent'
+          ? 'Gemini Edit: '+(job.childIds?.length||0)+' file proposals ready to review.'
+          : 'Gemini Edit: Your reply is ready.','Open chat');
     if(action!=='Open chat' || requireBridge().jobs.get(job.id)!==job)return;
     if(busy)throw Error('Finish the current chat action before switching chats.');
     sessions.get(job.sessionId);
-    open();
+    await open();
     if(sessions.active!==job.sessionId)await handle({type:'switchChat',id:job.sessionId,activeChat:sessions.active},panel);
   }
   let lastEditor=vscode.window.activeTextEditor;
+  function activeEditorFile() {
+    const visible=(vscode.window.visibleTextEditors||[]).filter(e=>e?.document?.uri?.scheme==='file');
+    const editor=(vscode.window.activeTextEditor?.document?.uri?.scheme==='file'?vscode.window.activeTextEditor:null)
+      ||(visible.includes(lastEditor)?lastEditor:visible.length===1?visible[0]:null);
+    if(!editor||(security.isAllowed&&!security.isAllowed(editor.document.uri)))return null;
+    const label=(vscode.workspace?.asRelativePath?.(editor.document.uri)||editor.document.uri.fsPath||editor.document.uri.toString()).replace(/\\/g,'/');
+    return {uri:editor.document.uri,label};
+  }
+  function previousSelection(bridge, file) {
+    if (!file) return null;
+    const last = [...bridge.jobs.values()].findLast(job =>
+      isConversation(job) && job.sessionId === sessions.active && job.status === 'completed');
+    const items = last && retryInputs.get(last.id)?.items;
+    const item = items?.length === 1 ? items[0] : null;
+    if (!item?.target?.selectionOnly || item.target.uri !== file.uri.toString()) return null;
+    const editor = vscode.window.visibleTextEditors?.find(e => e.document.uri.toString() === item.target.uri);
+    if (!editor || editor.selection.isEmpty) return {item,label:item.label};
+    const {start,end} = editor.selection;
+    const lines = (start.line+1)+'–'+(end.line+(end.character?1:0));
+    return {editor,lines,label:file.label+' · L'+lines};
+  }
   const editorTracker=vscode.window.onDidChangeActiveTextEditor?.(editor=>{
     if(editor?.document.uri.scheme==='file')lastEditor=editor;
+    if(panel)render();
   });
+  const selectionTracker=vscode.window.onDidChangeTextEditorSelection?.(event=>{
+    if(panel && event.textEditor===lastEditor && !selected.length && includeActiveFile)render();
+  });
+  const diagnosticsTracker=vscode.languages?.onDidChangeDiagnostics?.(()=>{if(panel)render();});
+  function diagnosticsFor(uri,selection=null){
+    const raw=vscode.languages?.getDiagnostics?.(uri)||[];
+    const limit=vscode.DiagnosticSeverity?.Warning??1;
+    return raw
+      .filter(d=>d.severity<=limit&&(!selection||selection.isEmpty||selection.contains?.(d.range)))
+      .slice(0,20)
+      .map(d=>({line:d.range.start.line+1,level:d.severity===0?'error':'warning',message:String(d.message||'').slice(0,500)}));
+  }
+  function projectRulesUri(){
+    const folders=vscode.workspace?.workspaceFolders;
+    if(folders?.length!==1||!vscode.workspace?.isTrusted||folders[0].uri.scheme!=='file'||!vscode.Uri?.joinPath)return null;
+    return vscode.Uri.joinPath(folders[0].uri,'.gemini-edit-rules.md');
+  }
+  function loadAgentRules(){
+    const configured=String(vscode.workspace?.getConfiguration?.('geminiEdit')?.get?.('agentInstructions','')||'').trim();
+    let fileText='';
+    const uri=projectRulesUri();
+    if(uri&&security.assertFile){
+      try{
+        const canonical=security.assertFile(uri);
+        const stat=fs.lstatSync(canonical,{throwIfNoEntry:false});
+        if(stat?.isFile()&&stat.size<=16*1024)fileText=fs.readFileSync(canonical,'utf8').trim();
+      }catch{}
+    }
+    const text=[configured,fileText].filter(Boolean).join('\n\n').slice(0,16*1024);
+    return {text,hasFile:Boolean(fileText)};
+  }
   // Never infer a Gemini conversation from an answer link or from the Chrome
   // account preference. Only use canonical routes from this chat's jobs.
   function sourceFor(job) {
@@ -59,12 +139,17 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     const queued=bridge.jobs.get(lastQueuedId);
     if(queued?.status!=='pending'||queued.sessionId!==sessions.active||queued.progress)queueNotice='';
     const jobs = [...bridge.jobs.values()].filter(job=>isConversation(job)&&job.sessionId===sessions.active).map(job => ({
-      id: job.id, contextLabels:job.contextLabels||[], kind: job.kind, requestedTool: job.requestedTool || 'chat',
+      id: job.id, turnId:job.initialId||job.id, steps:job.steps,contextReport:job.contextReport,local:!!job.local, contextLabels:job.contextLabels||[], kind: job.kind, requestedTool: job.requestedTool || 'chat',
       geminiUrl: sourceFor(job)||(job.archived?sessions.get().url:null),
-      requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', progress:job.progress||null, send: job.send?.state || '',
+      requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', error: job.error || '', renameError:job.renameError || '', progress:job.progress||null, send: job.send?.state || '',
+      commands: Array.isArray(job.commands)?job.commands:[],
+      canUndo: Boolean(job.kind==='agent'&&security.checkpoints?.hasGroup?.(job.id)),
       files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(proposalView)
     }));
-    void panel.webview.postMessage({type:'state', focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
+    const openFile = activeEditorFile();
+    const activeDiagnosticsCount = openFile ? diagnosticsFor(openFile.uri).length : 0;
+    const rulesInfo = loadAgentRules();
+    void panel.webview.postMessage({type:'state', preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, jobs});
   }
   async function openTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -88,14 +173,15 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       const target={...captureTarget(editor.document,editor.selection),canonicalPath,selectionOnly:true,lines};
       boundedText(target.selectedText,'Selection',MAX_FILE);
       item={uri,label:label+' · L'+lines,target};
-    }else if(fs.statSync(canonicalPath).size>MAX_FILE)throw Error('File exceeds 64 KiB. Select a smaller range in the editor.');
+    }else if(fs.statSync(canonicalPath).size>MAX_FILE)throw Error('File exceeds 1 MiB. Select a smaller range in the editor.');
     const rest=selected.filter(entry=>entry.uri.toString()!==uri.toString());
     if(rest.length>=MAX_FILES)throw Error('Choose at most five files.');
-    open();
+    const opening=open();
     selected=[...rest,item];
     if(quick)focusRequest={chat:sessions.active,id:randomBytes(8).toString('hex')};
     notice=quick?'':'Attached to this chat. Preview prompt to check what will be sent.';
     render();
+    return opening;
   }
   async function pickFiles() {
     if (draft) throw new Error('Discard the prompt preview before changing its context.');
@@ -109,6 +195,131 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     if (result.length > MAX_FILES) throw new Error('Choose at most five files.');
     selected = result.map(({uri,label})=>existing.get(uri.toString())||{uri,label});
   }
+  async function refreshMentionCache() {
+    if (!vscode.workspace?.findFiles) return [];
+    const roots = vscode.workspace.workspaceFolders || [];
+    const key = roots.map(root=>root.uri.toString()).join('|');
+    if (mentionCache.key!==key || Date.now() - mentionCache.at > 10000) {
+      const found = await vscode.workspace.findFiles('**/*', '**/{.git,.ssh,.aws,.gnupg,.kube,.vscode,node_modules,dist,build,.venv}/**', 10000);
+      mentionCache = {
+        key, at: Date.now(),
+        items: found.map(uri => ({
+          uri: uri.toString(),
+          label: vscode.workspace.asRelativePath(uri).replace(/\\/g, '/')
+        })).filter(item=>!isSensitivePath(item.label))
+      };
+    }
+    return mentionCache.items;
+  }
+  async function captureGitDiff() {
+    const folders = vscode.workspace?.workspaceFolders?.filter(f => f.uri.scheme === 'file');
+    if (!vscode.workspace?.isTrusted || !folders?.length) throw Error('Open a trusted local workspace first.');
+    const cwd = folders[0].uri.fsPath;
+    const execGit = async args => (await runExec('git', args, { cwd, windowsHide: true, shell: false, timeout: 10000, maxBuffer: 2 * 1024 * 1024 })).stdout;
+    let diff = '';
+    try {
+      diff = await execGit(['diff', 'HEAD', '--no-ext-diff', '--no-textconv', '--no-color']);
+    } catch {
+      const staged = await execGit(['diff', '--cached', '--no-ext-diff', '--no-textconv', '--no-color']).catch(() => '');
+      const unstaged = await execGit(['diff', '--no-ext-diff', '--no-textconv', '--no-color']).catch(() => '');
+      diff = [staged.trim(), unstaged.trim()].filter(Boolean).join('\n');
+    }
+    let text = String(diff || '').trim();
+    if (!text) throw Error('No local Git changes found.');
+    if (Buffer.byteLength(text, 'utf8') > 40 * 1024) {
+      while (Buffer.byteLength(text, 'utf8') > 39 * 1024) text = text.slice(0, Math.floor(text.length * 0.85));
+      text += '\n... (diff truncated)';
+    }
+    return { id: 'git', label: '@git · diff', language: 'diff', content: text };
+  }
+  function captureWorkspaceProblems() {
+    const rawAll = vscode.languages?.getDiagnostics?.();
+    const limit = vscode.DiagnosticSeverity?.Warning ?? 1;
+    const lines = [];
+    if (Array.isArray(rawAll) && rawAll.every(entry => Array.isArray(entry) && entry.length >= 2)) {
+      for (const [uri, list] of rawAll) {
+        if (uri?.scheme !== 'file' || (security.isAllowed && !security.isAllowed(uri))) continue;
+        const rel = (vscode.workspace?.asRelativePath?.(uri) || uri.fsPath || uri.toString()).replace(/\\/g, '/');
+        for (const d of list || []) {
+          if (d.severity > limit) continue;
+          lines.push(rel + ':' + (d.range.start.line + 1) + ' [' + (d.severity === 0 ? 'error' : 'warning') + '] ' + String(d.message || '').slice(0, 300));
+          if (lines.length >= 50) break;
+        }
+        if (lines.length >= 50) break;
+      }
+    } else {
+      const openFile = activeEditorFile();
+      if (openFile) {
+        for (const d of diagnosticsFor(openFile.uri)) {
+          lines.push(openFile.label + ':' + d.line + ' [' + d.level + '] ' + d.message);
+        }
+      }
+    }
+    if (!lines.length) throw Error('No workspace errors or warnings found.');
+    return { id: 'problems', label: '@problems (' + lines.length + ')', language: 'text', content: lines.join('\n') };
+  }
+  async function searchMentionFiles(query, limit = 12, { includeFolders = true, includeVirtual = true } = {}) {
+    const cached = await refreshMentionCache();
+    const files = includeFolders ? cached : cached.slice(0,500).filter(item=>!security.isAllowed || security.isAllowed(vscode.Uri.parse(item.uri)));
+    const entries = files.map(item => ({ kind: 'file', uri: item.uri, label: item.label }));
+    if (includeVirtual) {
+      entries.push(
+        { kind: 'virtual', virtualId: 'terminal', label: 'terminal', description: 'Last Gemini Edit terminal output · review required' },
+        { kind: 'virtual', virtualId: 'git', label: 'git', description: 'Current Git diff' },
+        { kind: 'virtual', virtualId: 'problems', label: 'problems', description: 'Workspace errors & warnings' }
+      );
+    }
+    if (includeFolders) {
+      const folderCounts = new Map();
+      const roots=vscode.workspace.workspaceFolders;
+      if(roots?.length===1 && roots[0].name && files.length){
+        entries.push({kind:'folder',folder:'.',label:roots[0].name+'/',count:files.length});
+      }
+      for (const item of files) {
+        const parts = item.label.split('/');
+        for (let i = 1; i < parts.length; i++) {
+          const folder = parts.slice(0, i).join('/');
+          folderCounts.set(folder, (folderCounts.get(folder) || 0) + 1);
+        }
+      }
+      for (const [folder, count] of folderCounts) {
+        entries.push({ kind: 'folder', folder, label: folder + '/', count });
+      }
+    }
+    const q = String(query || '').trim().toLowerCase();
+    const score = (entry) => {
+      if (!q) return 0;
+      if (entry.kind === 'virtual') {
+        const lower = entry.label.toLowerCase();
+        if (lower === q) return 0;
+        if (lower.startsWith(q)) return 1;
+        if (lower.includes(q)) return 2;
+        return -1;
+      }
+      if (entry.kind === 'folder') {
+        const lower = entry.label.slice(0,-1).toLowerCase();
+        const withSlash = lower + '/';
+        const base = lower.split('/').pop() || lower;
+        if (lower === q || withSlash === q || base === q || base + '/' === q) return 0;
+        if (base.startsWith(q) || lower.startsWith(q)) return 1;
+        if (base.includes(q)) return 2;
+        if (withSlash.includes(q)) return 3;
+        return -1;
+      }
+      const lower = entry.label.toLowerCase();
+      const base = lower.split('/').pop() || lower;
+      if (base.startsWith(q)) return 1;
+      if (base.includes(q)) return 2;
+      if (lower.includes(q)) return 3;
+      return -1;
+    };
+    return entries
+      .map(item => ({ item, rank: score(item) }))
+      .filter(entry => entry.rank >= 0)
+      .sort((a, b) => a.rank - b.rank || a.item.label.length - b.item.label.length || a.item.label.localeCompare(b.item.label))
+      .slice(0, limit)
+      .map(entry => entry.item);
+  }
   async function prepare(message,owner) {
     if (draft) throw new Error('Send or discard the current draft first.');
     const bridge = requireBridge();
@@ -116,7 +327,20 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     const session=sessions.get();
     if(session.uncertain)throw Error('This chat has an uncertain first send. Start a New chat to avoid mixing conversations.');
     if ([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===session.id&&['pending','delivered'].includes(job.status))) throw new Error('Finish or cancel the current chat/agent request first.');
+    const local=require('./file-operations').prepareOperation(vscode,message,session);
+    if(local){
+      draft=local;
+      draftItems=[];
+      notice='Thao tác cục bộ. VS Code sẽ yêu cầu xác nhận trước khi thực hiện.';
+      return;
+    }
     const targets=[], canonicalPaths=new Set();
+    const {wantsProject,projectContext}=require('./project-context');
+    const ignored=exclusions();
+    const previousTurn=[...bridge.jobs.values()].findLast(job =>
+      isConversation(job) && job.sessionId===session.id && job.status==='completed');
+    const hasFolders=virtualSelected.some(v=>v.folder);
+    const project=wantsProject(message,selected.length || virtualSelected.length,vscode.workspace,previousTurn);
     let items=selected;
     if(message.type==='previewEditor'){
       const visible=vscode.window.visibleTextEditors.filter(e=>e.document.uri.scheme==='file');
@@ -132,14 +356,72 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
         target.selectionOnly=true;
         target.lines=(selection.start.line+1)+'–'+(selection.end.line+(selection.end.character?1:0));
       }
-      target.diagnostics=vscode.languages.getDiagnostics(document.uri)
-        .filter(d=>d.severity<=vscode.DiagnosticSeverity.Warning && (selection.isEmpty || selection.contains(d.range)))
-        .slice(0,20).map(d=>({line:d.range.start.line+1,level:d.severity===0?'error':'warning',message:d.message.slice(0,500)}));
+      target.diagnostics=diagnosticsFor(document.uri,selection);
       if(!message.instruction?.trim()){
         if(!target.diagnostics.length)throw Error('No errors or warnings here. Enter a request to preview with editor context.');
         message={...message,kind:'agent',requestedTool:'chat',instruction:'Fix the reported editor errors and warnings with minimal changes. Preserve unrelated behavior.'};
       }
       items=[...selected.filter(item=>item.uri.toString()!==target.uri),{uri:document.uri,target}];
+    }
+    if (Array.isArray(message.quickItems) && message.quickItems.length) {
+      items = message.quickItems;
+    } else if (message.forceOpenFile) {
+      const openFile = activeEditorFile();
+      if (openFile && !items.some(entry => entry.uri.toString() === openFile.uri.toString()) && items.length < MAX_FILES) {
+        items = [...items, openFile];
+      }
+    } else if (!project && !hasFolders && ((message.kind === 'agent' && includeActiveFile) || message.includeOpenFileIfEmpty) && message.type !== 'previewEditor' && !items.length) {
+      const active = activeEditorFile();
+      const openFile = active && !ignored.has(active.label) ? active : null;
+      const previous = !virtualSelected.length && !message.autoGitDiff && previousSelection(bridge, openFile);
+      if (previous) {
+        const {editor,lines,label,item} = previous;
+        if (editor) {
+          if (editor.selections.length !== 1) throw Error('Select a single range first.');
+          const target = {...captureTarget(editor.document,editor.selection),selectionOnly:true,lines,
+            canonicalPath:security.assertFile(openFile.uri),diagnostics:diagnosticsFor(openFile.uri,editor.selection)};
+          items = [{...openFile,label,target}];
+        } else {
+          // Recheck the saved snapshot below. Never widen a stale selection to the full file.
+          items = [{...item,target:{...item.target,diagnostics:[]}}];
+        }
+      } else if (openFile) {
+        try {
+          const canonicalPath = security.assertFile(openFile.uri);
+          if (fs.statSync(canonicalPath).size <= MAX_FILE) items = [openFile];
+        } catch {}
+      }
+    }
+    const ws=vscode.workspace;
+    const activeIndex=message.kind==='agent' && setting(ws,'projectIndex') ? currentIndex() : null;
+    const smart=setting(ws,'smartContext');
+    const related=activeIndex && smart && !project && ws?.isTrusted && ws.findFiles && ws.workspaceFolders?.length===1 &&
+      ws.workspaceFolders[0].uri.scheme==='file' && setting(ws,'autoProjectContext') &&
+      !selected.length && !virtualSelected.length && !message.quickItems && !message.autoGitDiff &&
+      includeActiveFile && !message.forceOpenFile && message.type!=='previewEditor' && !items.some(i=>i.target?.selectionOnly) &&
+      (/\b(?:dependencies|dependency|callers?|references?|implementation|imports?|defined|usages?|trace|debug|module|class|interface|component|package|function|[a-z]\w*_\w+)\b|định nghĩa|tham chiếu|phụ thuộc|liên quan|tìm lỗi|truy vết|gọi hàm|nằm ở đâu|sửa lỗi|khai báo|tìm file|kiểm tra lỗi|\w+\.(?:js|py|ts|sv|sva)\b/iu.test(message.instruction) || /\b[a-z]+[A-Z]\w+/.test(message.instruction));
+    let requestVirtual = project ? [await projectContext(ws,security,message.instruction,null,activeIndex,smart,{ignored})] : await Promise.all(virtualSelected.map(async item=>{
+      if(!item.folder)return item;
+      const roots=vscode.workspace.workspaceFolders || [];
+      if(!vscode.workspace.isTrusted || item.roots!==roots.map(root=>root.uri.toString()).join('|'))throw Error('Workspace changed. Reattach the folder.');
+      const root=roots.length===1?roots[0]:roots.find(r=>item.folder.startsWith(r.name+'/') || item.folder===r.name);
+      if(!root || root.uri.scheme!=='file')throw Error('Select a local folder.');
+      const parts=item.folder==='.'?[]:item.folder.split('/').slice(roots.length===1?0:1);
+      const pattern=vscode.RelativePattern ? new vscode.RelativePattern((parts.length?vscode.Uri.joinPath(root.uri,...parts):root.uri),'**/*') : '**/*';
+      return projectContext(vscode.workspace,security,message.instruction,{pattern,prefix:item.folder==='.'?'':item.folder+'/',label:item.label},activeIndex,smart,{ignored});
+    }));
+    if (message.autoGitDiff && !items.length && !requestVirtual.length) {
+      try {
+        requestVirtual = [await captureGitDiff()];
+      } catch {
+        const openFile = activeEditorFile();
+        if (openFile) {
+          try {
+            const canonicalPath = security.assertFile(openFile.uri);
+            if (fs.statSync(canonicalPath).size <= MAX_FILE) items = [openFile];
+          } catch {}
+        }
+      }
     }
     for (const item of items) {
       const canonicalPath=security.assertFile(item.uri);
@@ -149,25 +431,55 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       if(item.target){
         const doc=await openTarget(item.target);
         assertFresh(item.target,targetSnapshot(item.target,doc));
+        if(message.kind==='agent'&&!item.target.selectionOnly&&!item.target.diagnostics){
+          const diags=diagnosticsFor(item.uri);
+          if(diags.length)item.target.diagnostics=diags;
+        }
         targets.push(item.target);
         continue;
       }
-      if(fs.statSync(canonicalPath).size>MAX_FILE) throw new Error('Context file exceeds 64 KiB: '+item.label);
+      if(fs.statSync(canonicalPath).size>MAX_FILE) throw new Error('Context file exceeds 1 MiB: '+item.label);
       const doc=await vscode.workspace.openTextDocument(item.uri);
       if(security.assertFile(item.uri)!==canonicalPath) throw new Error('A selected file path changed.');
-      targets.push({...captureTarget(doc),canonicalPath});
+      const captured={...captureTarget(doc),canonicalPath};
+      if(message.kind==='agent'){
+        const diags=diagnosticsFor(item.uri);
+        if(diags.length)captured.diagnostics=diags;
+      }
+      targets.push(captured);
     }
     if(panel!==owner) throw new Error('The chat panel was closed.');
     const folders=vscode.workspace?.workspaceFolders;
-    const createRoot=message.kind==='agent' && folders?.length===1 && vscode.workspace.isTrusted && folders[0].uri.scheme==='file' ? folders[0].uri.toString() : null;
-    draft=makeConversation({kind:message.kind,createRoot,instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null});
+    const createRoot=!project && message.kind==='agent' && folders?.length===1 && vscode.workspace.isTrusted && folders[0].uri.scheme==='file' ? folders[0].uri.toString() : null;
+    if(related && createRoot){
+      const budget=require('./model').MAX_CONTEXT-targets.reduce((n,t)=>n+Buffer.byteLength(t.selectedText),0);
+      if(budget>1024){
+        const extra=await projectContext(ws,security,message.instruction,null,activeIndex,true,
+          {budget,ignored,exclude:new Set(items.map(i=>i.uri.toString())),seeds:targets.map(t=>t.selectedText),related:true});
+        if(extra)requestVirtual.push(extra);
+      }
+    }
+    const workspaceFiles=createRoot && !hasFolders && !related ? (await searchMentionFiles('', 120, { includeFolders: false, includeVirtual: false })).map(item => item.label).filter(name=>!ignored.has(name)) : [];
+    const note=message.kind==='agent'?memory.read():'';
+    const agentRules=message.kind==='agent'?[loadAgentRules().text,note && 'User-approved project memory: '+note].filter(Boolean).join('\n\n'):'';
+    if(panel!==owner || sessions.active!==session.id)throw Error('Chat changed while preparing context.');
+    draftItems = items.map(entry => ({ uri: entry.uri, label: entry.label, ...(entry.target ? { target: entry.target } : {}) }));
+    const prepared=makeConversation({project,kind:message.kind,createRoot,workspaceFiles,agentRules,virtualContext:requestVirtual.slice(0,2),instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null});
+    prepared.preferTasks=tasksFor(session)&&(!message.requestedTool||message.requestedTool==='chat');
+    if(prepared.preferTasks)prepared.requestedModel=message.requestedModel==='hydrogen'?'hydrogen':'neon';
+    configure(prepared,ws,requestVirtual,project);
+    if(note)prepared.contextLabels.push('Project memory');
+    if(requestVirtual.some(c=>c.id==='terminal'))prepared.hasTerminal=true;
+    draft=prepared;
     notice='Review the exact prompt below. It has not been queued or sent.';
   }
   async function send(id, owner, direct = false) {
     const item=draft;
     if(!item||item.id!==id) throw new Error('This preview is no longer current.');
+
     // Opening later files can yield to an edit or rename of an earlier one.
     // Take all snapshots together, immediately before queuing the prompt.
+    if(item.hasTerminal && (!vscode.workspace.isTrusted || !setting(vscode.workspace,'terminalCapture')))throw Error('Terminal sharing is off. Discard this preview.');
     const docs=await Promise.all(item.targets.map(openTarget));
     item.targets.forEach((target,i)=>assertFresh(target,targetSnapshot(target,docs[i])));
     if(draft!==item||panel!==owner||item.sessionId!==sessions.active) throw new Error('The preview was closed or discarded.');
@@ -175,7 +487,25 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
     const bridge=requireBridge();
     if([...bridge.jobs.values()].some(job=>isConversation(job)&&job.sessionId===item.sessionId&&['pending','delivered'].includes(job.status))) throw new Error('Another conversation is still pending.');
     focusRequest=null;
-    bridge.add(item); sessions.titleFrom(item.sessionId,item.instruction); lastQueuedId=item.id; draft=null; selected=[];
+    if(item.localOperation){
+      const current=()=>draft===item && panel===owner && sessions.active===item.sessionId;
+      const applied=await require('./file-operations').applyOperation(vscode,item,current);
+      const {op}=item.localOperation;
+      const reply=!applied?'Đã hủy thao tác.':op.dest?'Đã chuyển '+op.from+' → '+op.dest:'Đã chuyển '+op.from+' vào thùng rác.';
+      const {localOperation,...turn}=item;
+      draft=null; draftItems=null; notice=reply; queueNotice='';
+      if(applied){mentionCache={at:0,items:[]};selected=[];virtualSelected=[];}
+      bridge.add({...turn,prompt:'',status:'completed',createdAt:Date.now(),reply,local:true});
+      sessions.titleFrom(item.sessionId,item.instruction);
+      lastQueuedId=item.id;
+      return;
+    }
+    if(item.kind==='agent')item.autoAccept=autoAccept;
+    retryInputs.set(item.id,{folders:virtualSelected.filter(v=>v.folder),kind:item.kind,instruction:item.instruction,requestedTool:item.requestedTool||'chat',requestedModel:item.requestedModel??null,items:(draftItems||selected).map(entry=>({uri:entry.uri,label:entry.label,...(entry.target?{target:entry.target}:{})}))});
+    for(const stale of [...retryInputs.keys()].slice(0,-50))retryInputs.delete(stale);
+    if (!item.sessionUrl && sessions.get().title !== 'New chat') item.sessionTitle = sessions.get().title;
+    if(!item.sessionUrl)sessions.get(item.sessionId).tasks=!!item.preferTasks;
+    bridge.add(item); sessions.titleFrom(item.sessionId,item.instruction); lastQueuedId=item.id; draft=null; draftItems=null; selected=[]; virtualSelected=[];
     notice='';
     queueNotice=(direct?'Prompt queued.':'Reviewed prompt queued.')+' Keep Chrome running.' +
       (item.requestedTool==='deep-research'?' Review the plan and start research in Gemini Web.':
@@ -213,6 +543,16 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
   async function handle(message, owner) {
     if(panel!==owner||!message||typeof message.type!=='string') return;
     if(message.type==='ready'){render();return;}
+    if(message.type==='mentionFiles'){
+      try{
+        const items=await searchMentionFiles(message.query);
+        if(panel===owner)void owner.webview.postMessage({type:'mentionResults',requestId:message.requestId,query:message.query||'',items});
+      }catch(error){
+        if(panel===owner)void owner.webview.postMessage({type:'mentionResults',requestId:message.requestId,items:[]});
+        report(error);
+      }
+      return;
+    }
     // Clipboard and explicit external navigation do not mutate conversation state.
     // Allow them while a prompt preview/send/review is busy, and acknowledge the result.
     if(message.type==='copyText'||message.type==='openLink'||message.type==='openOriginal'){
@@ -235,6 +575,7 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       return;
     }
     if(busy)return;
+    attachingMention=['attachMention','attachMentionFolder','attachVirtual'].includes(message.type);
     busy=true; notice='';queueNotice='';render();
     try {
       // Webview messages are asynchronous. A click/Enter from the previous
@@ -243,9 +584,9 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
       switch(message.type){
         case 'newChat':
         case 'switchChat': {
-          chatContexts.set(sessions.active,{selected,draft,lastQueuedId});
+          chatContexts.set(sessions.active,{selected,virtualSelected,draft,draftItems,lastQueuedId});
           if(message.type==='newChat')sessions.create();else sessions.select(message.id);
-          const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];draft=saved?.draft||null;lastQueuedId=saved?.lastQueuedId||null;break;
+          const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];virtualSelected=saved?.virtualSelected||[];draft=saved?.draft||null;draftItems=saved?.draftItems||null;lastQueuedId=saved?.lastQueuedId||null;break;
         }
         case 'renameChat': {
           const item=sessions.get(message.id);
@@ -257,11 +598,14 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           const bridge=requireBridge(),item=sessions.get(message.id);
           if(item.id===sessions.active?draft:chatContexts.get(item.id)?.draft)throw Error('Discard that chat’s prompt preview first.');
           const parents=historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===item.id)));
-          const confirm=await vscode.window.showWarningMessage('Delete local chat?',{modal:true,detail:item.title+' — Gemini Web history and applied changes are not deleted. Unapproved proposals will be discarded.'},'Delete chat');
-          if(confirm!=='Delete chat'||panel!==owner||requireBridge()!==bridge)break;
-          removeHistory(bridge,parents,security.forgetJobs);const wasActive=sessions.active===item.id;sessions.remove(item.id);chatContexts.delete(item.id);
-          if(wasActive){const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];draft=saved?.draft||null;lastQueuedId=saved?.lastQueuedId||null;}
-          notice='Local chat deleted.';break;
+          if ([...bridge.jobs.values()].some(job=>job.sessionId===item.id && job.status==='delivered')) throw Error('Finish or cancel the current request before deleting this chat.');
+          const buttons=item.url?['Delete in VS Code only','Delete in VS Code & Gemini']:['Delete in VS Code only'];
+          const confirm=await vscode.window.showWarningMessage('Delete entire conversation?',{modal:true,detail:item.title+' — Unapproved proposals will be discarded. Applied changes are kept.'+(item.url?' Deleting in Gemini permanently removes every message in this conversation.':'')},...buttons);
+          if(!buttons.includes(confirm)||panel!==owner||requireBridge()!==bridge)break;
+          const deleteRemote=confirm==='Delete in VS Code & Gemini'&&item.url&&bridge.queueRemoteDelete?.(item.url);
+          removeHistory(bridge,parents,security.forgetJobs);for(const id of parents)retryInputs.delete(id);const wasActive=sessions.active===item.id;sessions.remove(item.id);chatContexts.delete(item.id);
+          if(wasActive){const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];virtualSelected=saved?.virtualSelected||[];draft=saved?.draft||null;draftItems=saved?.draftItems||null;lastQueuedId=saved?.lastQueuedId||null;}
+          notice=deleteRemote?'Chat deleted locally and queued for deletion in Gemini Web.':'Local chat deleted.';break;
         }
         case 'exportMarkdown': await exportMarkdown(owner);break;
         case 'pair': await vscode.commands.executeCommand('geminiEdit.pair');break;
@@ -269,6 +613,82 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           if(!draft&&Number.isInteger(message.index)&&selected[message.index]?.label===message.label)selected.splice(message.index,1);
           break;
         case 'files': await pickFiles();break;
+        case 'attachMention': {
+          if(draft)throw Error('Discard the prompt preview before changing its context.');
+          if(typeof message.uri!=='string'||!message.uri)throw Error('Invalid file reference.');
+          const uri=vscode.Uri.parse(message.uri);
+          const canonicalPath=security.assertFile(uri);
+          if(fs.statSync(canonicalPath).size>MAX_FILE)throw Error('File exceeds 1 MiB. Select a smaller range in the editor.');
+          const label=vscode.workspace.asRelativePath(uri);
+          if(!selected.some(entry=>entry.uri.toString()===uri.toString())){
+            if(selected.length>=MAX_FILES)throw Error('Choose at most five files.');
+            selected=[...selected,{uri,label}];
+          }
+          break;
+        }
+        case 'attachMentionFolder': {
+          if(draft)throw Error('Discard the prompt preview before changing its context.');
+          const folder=typeof message.folder==='string'?message.folder.replace(/\\/g,'/').replace(/^\/+|\/+$/g,''):'';
+          const roots=vscode.workspace.workspaceFolders || [];
+          if(!vscode.workspace.isTrusted || !roots.length)throw Error('Open a trusted workspace first.');
+          const root=folder==='.' && roots.length===1 && roots[0].name;
+          if(!root && (!folder || folder.split('/').some(p=>!p || p==='.' || p==='..') || isSensitivePath(folder)))throw Error('Invalid folder reference.');
+          const cached=await refreshMentionCache();
+          if(!root && !cached.some(entry=>entry.label.startsWith(folder+'/')))throw Error('Folder unavailable. Select it again with @.');
+          const item={id:'folder:'+folder,folder,label:'@'+(root||folder)+'/',roots:roots.map(r=>r.uri.toString()).join('|')};
+          const rest=virtualSelected.filter(v=>v.id!==item.id);
+          if(rest.length>=2)throw Error('Attach up to two folders or other context providers per message.');
+          virtualSelected=[...rest,item];
+          notice=item.label+' · Includes subfolders. Use Preview prompt to check the selected files.';
+          break;
+        }
+        case 'projectMemory': {
+          const job=message.id?requireBridge().jobs.get(message.id):null;
+          if(message.id && (!job?.reply || job.sessionId!==sessions.active))throw Error('Reply unavailable.');
+          notice=await memory.edit(vscode.window,job?.reply)||'';
+          break;
+        }
+        case 'manageContext': {
+          if(!workspaceState || !vscode.workspace?.isTrusted || vscode.workspace.workspaceFolders?.length!==1)
+            throw Error('Open a trusted local project to manage automatic context.');
+          if(draft)throw Error('Discard the preview before changing context.');
+          const ignored=exclusions();
+          const files=await refreshMentionCache();
+          const paths=[...new Set([...ignored,...files.map(f=>f.label)])];
+          const picks=await vscode.window.showQuickPick(paths.map(label=>({label,picked:ignored.has(label)})),{
+            canPickMany:true,title:'Context Manager · exclude checked files from automatic reads and folder mentions',
+            placeHolder:'Select files to exclude. Uncheck all to reset. Explicit attachments still work.'
+          });
+          if(!picks || panel!==owner || message.activeChat!==sessions.active)break;
+          await workspaceState.update(ignoreKey,picks.map(p=>p.label));
+          index?.clear();
+          notice=picks.length+' files excluded from automatic reads and folders.';
+          break;
+        }
+        case 'browseIndex': {
+          if(draft)throw Error('Discard the preview first.');
+          const ws=vscode.workspace;
+          if(!ws?.isTrusted || ws.workspaceFolders?.length!==1 || ws.workspaceFolders[0].uri.scheme!=='file' || !setting(ws,'projectIndex'))throw Error('Enable Project Index and open a trusted local folder.');
+          const rows=await require('./project-context').projectContext(ws,security,'',null,currentIndex(),false,{browse:true,ignored:exclusions()});
+          const pick=await vscode.window.showQuickPick(rows.map(r=>({label:r.path,description:r.symbols.join(' · '),detail:r.dependencies.join(', '),uri:r.uri})),
+            {title:'Project index · '+rows.length+' files',placeHolder:'Search a symbol, dependency or path to attach a file',matchOnDescription:true,matchOnDetail:true});
+          if(!pick || panel!==owner || sessions.active!==message.activeChat)break;
+          security.assertFile(pick.uri);
+          if(selected.some(i=>i.uri.toString()===pick.uri.toString()))break;
+          if(selected.length>=MAX_FILES)throw Error('Choose at most five files.');
+          selected.push({label:pick.label,uri:pick.uri,fromSearch:true});
+          notice='Index selection attached. Preview required before sending.';
+          break;
+        }
+        case 'attachTerminal': {
+          if(draft)throw Error('Discard the preview first.');
+          const output=await terminal.attachment();
+          const rest=virtualSelected.filter(v=>v.id!=='terminal');
+          if(rest.length>=2)throw Error('Remove a context provider first.');
+          virtualSelected=[...rest,output];
+          notice='Terminal output attached. Review the prompt before sending.';
+          break;
+        }
         case 'openTerminal':
         case 'commitStaged':
           void vscode.commands.executeCommand('geminiEdit.'+message.type).catch(report);
@@ -283,21 +703,58 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           break;
         }
         case 'restoreCheckpoint': await security.checkpoints.restore();break;
-        case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];break;
+        case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];virtualSelected=[];break;
+        case 'attachVirtual': {
+          if(draft)throw Error('Discard the prompt preview before changing its context.');
+          const item = message.virtualId === 'git'
+            ? await captureGitDiff()
+            : message.virtualId === 'problems'
+              ? captureWorkspaceProblems()
+              : message.virtualId==='terminal' ? await terminal.attachment() : null;
+          if (!item) throw Error('Unknown context provider.');
+          const rest=virtualSelected.filter(v=>v.id!==item.id);
+          if(rest.length>=2)throw Error('Remove a folder or context provider first.');
+          virtualSelected=[...rest,item];
+          notice = 'Attached ' + item.label + '.';
+          break;
+        }
+        case 'removeVirtual':
+          if (!draft && typeof message.id === 'string') {
+            virtualSelected = virtualSelected.filter(v => v.id !== message.id);
+          }
+          break;
         case 'previewEditor':
         case 'prepare': await prepare(message,owner);break;
         case 'sendDirect': {
           await prepare(message,owner);
-          if(selected.some(item=>item.fromSearch))break;
+          if(selected.some(item=>item.fromSearch) || draft.hasTerminal)break;
           await send(draft.id,owner,true);
           break;
         }
         case 'send': await send(message.id,owner);break;
-        case 'discard': if(draft?.id===message.id)draft=null;break;
+        case 'discard': if(draft?.id===message.id){draft=null;draftItems=null;}break;
         case 'retry': {
           const bridge=requireBridge(),job=bridge.jobs.get(message.id);
           if(!isConversation(job)||job.sessionId!==sessions.active||!['pending','delivered'].includes(job.status)||job.send&&!['not-sent'].includes(job.send.state))throw Error('Only a known unsent request may be retried.');
           job.retryRequested=true;job.progress=null;bridge.changed(job);notice='Retry requested. The background worker will verify the original draft and chat before sending.';break;
+        }
+        case 'retryFailed': {
+          const bridge=requireBridge(),job=bridge.jobs.get(message.id);
+          if(!isConversation(job)||job.sessionId!==sessions.active||job.status!=='failed')throw Error('Only a failed request may be retried.');
+          if(draft)throw Error('Discard the current preview first.');
+          const saved=retryInputs.get(job.initialId||job.id);
+          const baseInstruction=saved?.instruction||job.instruction;
+          const instruction=job.kind==='agent'&&/JSON|schema|code block/i.test(job.error||'')&&!/valid fenced JSON/i.test(baseInstruction)
+            ? baseInstruction+'\n\nReturn ONLY one complete, valid fenced JSON block matching the requested schema.'
+            : baseInstruction;
+          const prevSelected=selected, prevVirtual=virtualSelected;
+          if(saved?.folders?.length && !virtualSelected.length)virtualSelected=saved.folders;
+          if(saved?.items?.length&&!selected.length)selected=saved.items.map(entry=>({...entry}));
+          try{
+            await prepare({type:'prepare',kind:job.kind,instruction,requestedTool:saved?.requestedTool||job.requestedTool||'chat',requestedModel:saved?saved.requestedModel:(job.requestedModel??null)},owner);
+            await send(draft.id,owner,true);
+          }catch(err){selected=prevSelected;virtualSelected=prevVirtual;throw err;}
+          break;
         }
         case 'cancel': {
           const bridge=requireBridge(),job=bridge.jobs.get(message.id);
@@ -323,7 +780,8 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
             if(confirm!=='Delete history'||panel!==owner||requireBridge()!==bridge)break;
           }
           const removed=removeHistory(bridge,parents,security.forgetJobs);
-          if(message.type==='clearHistory'){const old=sessions.active; sessions.reset(old);chatContexts.delete(old);selected=[];draft=null;lastQueuedId=null;notice='Local messages cleared. This chat now starts with a fresh Gemini context.';}else notice=removed?'Local message removed. Gemini Web still retains its context. Clear messages to start fresh.':'No conversation history remains.';
+          for(const id of parents)retryInputs.delete(id);
+          if(message.type==='clearHistory'){const old=sessions.active; sessions.reset(old);chatContexts.delete(old);selected=[];virtualSelected=[];draft=null;draftItems=null;lastQueuedId=null;notice='Local messages cleared. This chat now starts with a fresh Gemini context.';}else notice=removed?'Local message removed. Gemini Web still retains its context. Clear messages to start fresh.':'No conversation history remains.';
           break;
         }
         case 'acceptProposal':
@@ -353,26 +811,235 @@ function createChatPanel({ vscode, security, requireBridge, captureTarget, docum
           if(parent?.kind!=='agent'||parent.sessionId!==sessions.active||parent.status!=='completed')throw new Error('Agent group is not ready.');
           await security.applyBatch(parent.id);break;
         }
+        case 'setStartMode': {
+          if(typeof message.tasks!=='boolean'||sessions.get().url||sessions.get().uncertain)break;
+          const config=vscode.workspace.getConfiguration('geminiEdit');
+          const global=config.inspect('preferTasks')?.workspaceValue===undefined;
+          await config.update('preferTasks',message.tasks,global);
+          break;
+        }
+        case 'setAutoAccept': {
+          autoAccept = Boolean(message.enabled);
+          try { await vscode.workspace?.getConfiguration?.('geminiEdit')?.update?.('autoAccept', autoAccept, true); } catch {}
+          notice = autoAccept
+            ? 'Auto-accept ON: agent edits and new files will be applied automatically (checkpoints saved).'
+            : 'Auto-accept OFF: agent edits require your review.';
+          break;
+        }
+        case 'setIncludeActiveFile': {
+          includeActiveFile = Boolean(message.enabled);
+          break;
+        }
+        case 'fixActiveErrors': {
+          const openFile = activeEditorFile();
+          if (!openFile) throw Error('Open a permitted workspace file first.');
+          const diags = diagnosticsFor(openFile.uri);
+          if (!diags.length) throw Error('No errors or warnings found in ' + openFile.label + '.');
+          await prepare({
+            type: 'prepare', kind: 'agent', requestedTool: 'chat',
+            requestedModel: message.requestedModel ?? null,
+            instruction: 'Fix the reported editor errors and warnings in ' + openFile.label + ' with minimal changes. Preserve unrelated behavior.',
+            forceOpenFile: true
+          }, owner);
+          await send(draft.id, owner, true);
+          break;
+        }
+        case 'acceptAllProposals': {
+          const bridge = requireBridge(), parent = bridge.jobs.get(message.id);
+          if (parent?.kind !== 'agent' || parent.sessionId !== sessions.active || parent.status !== 'completed') throw Error('Agent group is not ready.');
+          const children = (parent.childIds || []).map(id => bridge.jobs.get(id)).filter(c => c?.status === 'review' && !c.partialReview);
+          if (!children.length) throw Error('No pending proposals to accept.');
+          let applied = 0;
+          for (const child of children) {
+            await acceptProposal(child);
+            applied++;
+          }
+          notice = 'Applied ' + applied + ' file change' + (applied === 1 ? '' : 's') + '.';
+          break;
+        }
+        case 'rejectAllProposals': {
+          const bridge = requireBridge(), parent = bridge.jobs.get(message.id);
+          if (parent?.kind !== 'agent' || parent.sessionId !== sessions.active || parent.status !== 'completed') throw Error('Agent group is not ready.');
+          const children = (parent.childIds || []).map(id => bridge.jobs.get(id)).filter(c => c?.status === 'review');
+          if (!children.length) throw Error('No pending proposals to reject.');
+          for (const child of children) rejectProposal(child);
+          notice = 'Rejected ' + children.length + ' proposal' + (children.length === 1 ? '' : 's') + '.';
+          break;
+        }
+        case 'restoreTurnCheckpoint': {
+          const bridge = requireBridge(), parent = bridge.jobs.get(message.id);
+          if (parent?.kind !== 'agent' || parent.sessionId !== sessions.active) throw Error('Agent turn is not in the active chat.');
+          if (!security.checkpoints?.restoreGroup) throw Error('Checkpoint undo is unavailable.');
+          const restored = await security.checkpoints.restoreGroup(parent.id);
+          if (restored) notice = 'Restored turn changes from checkpoint.';
+          break;
+        }
+        case 'openProjectRules': {
+          const uri = projectRulesUri();
+          if (!uri) throw Error('Open a single trusted local workspace folder first.');
+          const canonical = security.assertFile(uri, true, false);
+          if (!fs.lstatSync(canonical, { throwIfNoEntry: false })) {
+            const edit = new vscode.WorkspaceEdit();
+            edit.createFile(uri, {
+              overwrite: false,
+              ignoreIfExists: true,
+              contents: Buffer.from('# Gemini Edit Agent Rules\n\n- Keep changes minimal and match existing project conventions.\n- Run relevant checks/tests after edits.\n')
+            });
+            if (!await vscode.workspace.applyEdit(edit)) throw Error('Could not create .gemini-edit-rules.md.');
+          }
+          const doc = await vscode.workspace.openTextDocument(uri);
+          await vscode.window.showTextDocument(doc, { preview: false });
+          break;
+        }
+        case 'runAgentCommand': {
+          const bridge = requireBridge(), job = bridge.jobs.get(message.id);
+          if (job?.kind !== 'agent' || job.sessionId !== sessions.active || !Array.isArray(job.commands)) throw Error('Agent commands are unavailable.');
+          if (!Number.isInteger(message.index) || message.index < 0 || message.index >= job.commands.length) throw Error('Invalid command selection.');
+          const entry = job.commands[message.index];
+          if (typeof entry?.command !== 'string' || !entry.command.trim() || /[\x00-\x1f\x7f]/.test(entry.command)) throw Error('Invalid command string.');
+          const folders = vscode.workspace?.workspaceFolders?.filter(f => f.uri.scheme === 'file');
+          if (!vscode.workspace?.isTrusted || !folders?.length) throw Error('Open a trusted local workspace first.');
+          const ok = await vscode.window.showWarningMessage('Run Agent command in terminal?', {
+            modal: true,
+            detail: folders[0].uri.fsPath + '\n\n' + entry.command + (entry.reason ? '\n\n' + entry.reason : '')
+          }, 'Run in terminal');
+          if (ok !== 'Run in terminal' || panel !== owner) break;
+          if(!vscode.workspace.isTrusted || folders[0].uri.toString()!==vscode.workspace.workspaceFolders?.[0]?.uri.toString())throw Error('Workspace changed.');
+          const term = trackTerminal(vscode.window.createTerminal({ name: 'Gemini Edit', cwd: folders[0].uri }));
+          terminal.reset();
+          term.show();
+          if(term.shellIntegration?.executeCommand)term.shellIntegration.executeCommand(entry.command);
+          else term.sendText(entry.command, true);
+          notice = 'Command sent. After it finishes, attach @terminal to review its output in this chat.';
+          break;
+        }
+        case 'openProposalFile': {
+          const job = requireBridge().jobs.get(message.id);
+          if (!job?.agentParentId || job.sessionId !== sessions.active || !job.uri) throw Error('Proposal file is unavailable.');
+          const uri = vscode.Uri.parse(job.uri);
+          security.assertFile(uri);
+          const doc = await vscode.workspace.openTextDocument(uri);
+          await vscode.window.showTextDocument(doc, { preview: false });
+          break;
+        }
         default: throw new Error('Unsupported panel action.');
       }
     }catch(error){notice=error.message;report(error);}
-    finally{if(panel!==owner){draft=null;selected=[];chatContexts.clear();}busy=false;render();}
+    finally{if(panel!==owner){draft=null;draftItems=null;selected=[];virtualSelected=[];chatContexts.clear();}attachingMention=false;busy=false;render();}
   }
-  function open(){
-    requireBridge();
-    if(panel){panel.reveal(panel.viewColumn||vscode.ViewColumn.Beside);render();return;}
-    const owner=vscode.window.createWebviewPanel('geminiEdit.chat','Gemini Edit Chat',vscode.ViewColumn.Beside,{enableScripts:true,localResourceRoots:[],retainContextWhenHidden:true});
+  function bindChat(owner){
     panel=owner;
-    owner.webview.html=html(randomBytes(18).toString('base64'));
     owner.webview.onDidReceiveMessage(message=>void handle(message,owner));
-    owner.onDidDispose(()=>{if(panel===owner){panel=null;focusRequest=null;draft=null;selected=[];chatContexts.clear();}});
-    owner.onDidChangeViewState(render);
+    owner.onDidDispose(()=>{if(panel===owner)panel=null;});
+    owner.webview.html=html(randomBytes(18).toString('base64'));
+    owner.onDidChangeVisibility?.(render);
+    owner.onDidChangeViewState?.(render);
+    render();
   }
-  function search(){
-    open();
+  const viewWaiters=new Set();
+  const sidebar=vscode.window.registerWebviewViewProvider?.('geminiEdit.chatView',{
+    resolveWebviewView(view){
+      view.webview.options={enableScripts:true,localResourceRoots:[]};
+      bindChat(view);
+      for(const ready of viewWaiters)ready();
+      viewWaiters.clear();
+    }
+  },{webviewOptions:{retainContextWhenHidden:true}});
+  async function open(){
+    requireBridge();
+    if(panel){
+      if(panel.show)panel.show(false);
+      else panel.reveal?.(panel.viewColumn||vscode.ViewColumn.Beside);
+      render();
+      return;
+    }
+    if(sidebar){
+      try {
+        await vscode.commands.executeCommand('geminiEdit.chatView.focus');
+        // VS Code can complete the focus command before resolving the view.
+        if(!panel)await new Promise((resolve,reject)=>{
+          const ready=()=>{clearTimeout(timer);resolve();};
+          const timer=setTimeout(()=>{
+            viewWaiters.delete(ready);
+            reject(Error('Gemini Edit sidebar did not open.'));
+          },5000);
+          viewWaiters.add(ready);
+        });
+        return;
+      } catch(error){
+        if(!/command .*not found/i.test(error.message))throw error;
+      }
+    }
+    bindChat(vscode.window.createWebviewPanel('geminiEdit.chat','Gemini Edit Chat',vscode.ViewColumn.Beside,{enableScripts:true,localResourceRoots:[],retainContextWhenHidden:true}));
+  }
+  async function search(){
+    await open();
     return handle({type:'searchWorkspace',activeChat:sessions.active},panel);
   }
-  return {sessions,attach,open,render,search,notify,dispose:()=>{editorTracker?.dispose();panel?.dispose();},onConversation:(job,body)=>prepareResult(job,body,async target=>targetSnapshot(target,await openTarget(target)),name=>security.newTarget(job.createRoot,name))};
+  async function runQuickAction({ action, uri, range } = {}) {
+    const editorAtStart = vscode.window.activeTextEditor;
+    const selectionAtStart = editorAtStart?.selection;
+    await open();
+    const owner = panel;
+    if (!owner) return;
+    if (action === 'reviewDiff') {
+      await handle({
+        type: 'sendDirect',
+        activeChat: sessions.active,
+        kind: 'chat',
+        requestedTool: 'chat',
+        instruction: 'Review the current Git diff for bugs, regressions, edge cases, and maintainability improvements.',
+        autoGitDiff: true
+      }, owner);
+      return;
+    }
+    const active = editorAtStart;
+    const targetUri = uri?.scheme ? uri : active?.document?.uri;
+    if (!targetUri) throw Error('Open a workspace file first.');
+    const canonicalPath = security.assertFile(targetUri);
+    const doc = active?.document?.uri?.toString() === targetUri.toString()
+      ? active.document
+      : await vscode.workspace.openTextDocument(targetUri);
+    const effectiveRange = range && !range.isEmpty
+      ? range
+      : (active?.document?.uri?.toString() === targetUri.toString() && !selectionAtStart?.isEmpty ? selectionAtStart : null);
+    const baseLabel = (vscode.workspace?.asRelativePath?.(targetUri) || targetUri.fsPath || targetUri.toString()).replace(/\\/g, '/');
+    let item = { uri: targetUri, label: baseLabel };
+    if (effectiveRange) {
+      const lines = (effectiveRange.start.line + 1) + '–' + (effectiveRange.end.line + (effectiveRange.end.character ? 1 : 0));
+      const target = { ...captureTarget(doc, effectiveRange), canonicalPath, selectionOnly: true, lines };
+      boundedText(target.selectedText, 'Selection', MAX_FILE);
+      item = { uri: targetUri, label: baseLabel + ' · L' + lines, target };
+    } else if (fs.statSync(canonicalPath).size > MAX_FILE) {
+      throw Error('File exceeds 1 MiB. Select a smaller range in the editor.');
+    }
+    const actions = {
+      explain: { kind: 'chat', instruction: 'Explain this code clearly: purpose, inputs/outputs, control flow, and any subtle edge cases.' },
+      fix: { kind: 'agent', instruction: 'Fix the reported errors, warnings, or bugs in this code with minimal changes. Preserve unrelated behavior.' },
+      refactor: { kind: 'agent', instruction: 'Refactor this code for readability and maintainability while strictly preserving existing behavior.' },
+      tests: { kind: 'agent', instruction: 'Write focused unit tests or verification assertions covering normal behavior and edge cases for this code.' }
+    };
+    const spec = actions[action];
+    if (!spec) throw Error('Unknown quick action.');
+    await handle({
+      type: 'sendDirect',
+      activeChat: sessions.active,
+      kind: spec.kind,
+      requestedTool: 'chat',
+      instruction: spec.instruction,
+      quickItems: [item]
+    }, owner);
+  }
+  return {sessions,attach,open,inSidebar:()=>Boolean(panel?.show),render,search,runQuickAction,notify,isAutoAccept:()=>autoAccept,dispose:()=>{terminal.dispose();index?.clear();editorTracker?.dispose();selectionTracker?.dispose();diagnosticsTracker?.dispose();sidebar?.dispose();panel?.dispose?.();},onConversation:async(job,body)=>{
+    const next=await nextRead(job,body,vscode.workspace,index,exclusions());
+    if(next)return {next};
+    return prepareResult(job,body,async target=>targetSnapshot(target,await openTarget(target)),name=>security.newTarget(job.createRoot,name),async relPath=>{
+    const info=security.resolveAgentPath(job.createRoot,relPath);
+    if(!info.exists)return info.target;
+    const doc=await vscode.workspace.openTextDocument(info.uri);
+    if(security.assertFile(info.uri)!==info.canonicalPath)throw new Error('A target file path changed.');
+    return {...captureTarget(doc),canonicalPath:info.canonicalPath};
+  });}};
 }
 
 module.exports={createChatPanel,html};

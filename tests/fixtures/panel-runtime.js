@@ -1,7 +1,7 @@
 'use strict';
 
 globalThis.panelFixture = {
-  storedTabId:7, prepared: [], submitted: 0, proposals: [], accountTabs: [], accountPreference: null,
+  storedTabId:7, prepared: [], submitted: 0, proposals: [], accountTabs: [], accountPreference: null, accountEmail: null, knownGeminiAccounts: {}, createdTabs: [], managedChats: [{ id: 'c1', title: '[Gemini-Edit-1]' }, { id: 'c2', title: '[Gemini-Edit-2]' }], deletedManagedChats: [],
   queryFailures: globalThis.panelFixtureOptions?.queryFailures || 0,
   queries: 0, injections: 0, deliveries: 0,
   tabStatus: 'complete', receiverPresent: true, composerReady: true,
@@ -21,8 +21,12 @@ function fixtureEvent() {
 }
 globalThis.chrome = {
   storage: { local: {
-    async get() { return { connection: panelFixture.connection, geminiTabId: panelFixture.storedTabId, autoInsert: false, modelPreference: 'current', geminiAccountRoute: panelFixture.accountPreference }; },
-    async set(values) { if('geminiAccountRoute' in values) panelFixture.accountPreference=values.geminiAccountRoute; }, async remove() {}
+    async get() { return { connection: panelFixture.connection, geminiTabId: panelFixture.storedTabId, autoInsert: false, modelPreference: 'current', geminiAccountRoute: panelFixture.accountPreference, geminiAccountEmail: panelFixture.accountEmail, knownGeminiAccounts: panelFixture.knownGeminiAccounts }; },
+    async set(values) {
+      if ('geminiAccountRoute' in values) panelFixture.accountPreference = values.geminiAccountRoute;
+      if ('geminiAccountEmail' in values) panelFixture.accountEmail = values.geminiAccountEmail;
+      if ('knownGeminiAccounts' in values) panelFixture.knownGeminiAccounts = values.knownGeminiAccounts;
+    }, async remove() {}
   } },
   tabs: {
     onUpdated: fixtureEvent(), onRemoved: fixtureEvent(),
@@ -38,6 +42,16 @@ globalThis.chrome = {
         const tab=panelFixture.accountTabs.find(t=>t.id===id);
         if(tab) return {ok:true,url:tab.url,email:tab.email};
         return {ok:true,url:'https://gemini.google.com/app/fixture',email:null};
+      }
+      if (payload.type === 'listChats') {
+        return { ok: true, chats: panelFixture.managedChats.slice() };
+      }
+      if (payload.type === 'deleteChat') {
+        const idx = panelFixture.managedChats.findIndex(c => (payload.conversationUrl && payload.conversationUrl.endsWith('/' + c.id)) || (payload.title && c.title === payload.title));
+        if (idx < 0) return { ok: true, deleted: false, notFound: true };
+        const [removed] = panelFixture.managedChats.splice(idx, 1);
+        panelFixture.deletedManagedChats.push(removed.id);
+        return { ok: true, deleted: true, id: removed.id, title: removed.title };
       }
       if (id !== 7) throw new Error('Wrong tab');
       if ('token' in payload || JSON.stringify(payload).includes(panelFixture.connection.token)) throw new Error('Token leaked to the content script.');
@@ -64,7 +78,13 @@ globalThis.chrome = {
       }
       throw new Error('Unknown page message');
     },
-    async update() {}
+    async update() {},
+    async create(opt) {
+      const created = { id: 900 + panelFixture.createdTabs.length, windowId: 1, title: 'Gemini', url: opt.url, status: 'complete' };
+      panelFixture.createdTabs.push(opt.url);
+      panelFixture.accountTabs.push(created);
+      return created;
+    }
   },
   windows: { async update() {} },
   scripting: { async executeScript() { panelFixture.injections++; panelFixture.receiverPresent = true; } }

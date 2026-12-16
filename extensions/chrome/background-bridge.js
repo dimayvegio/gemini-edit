@@ -32,6 +32,9 @@
       ? origin + (c.account === '/app' ? '/app' : c.account + '/app')
       : chatRoute(tab?.url || tab?.pendingUrl)?.fresh || origin + '/app';
     const managedStorage = browser.storage.session || browser.storage.local;
+    const miniGuard=(root.GeminiEditMiniGuard || require('./mini-guard')).createMiniGuard({
+      browser,storage:managedStorage,getTab:optionalTab,chatRoute,now,sleep,guard
+    });
     const sentOrUncertain = job => ['attempted','sent','uncertain'].includes(job.send?.state);
     async function optionalTab(id) {
       if (!Number.isInteger(id)) return null;
@@ -56,8 +59,15 @@
       if(mode==='tab')return browser.tabs.create({url,active:false});
       if (browser.windows?.create) {
         try {
-          const win = await browser.windows.create({url,type:'popup',focused:false,
-            ...(mode==='mini'?{width:256,height:1}:{width:1024,height:520})});
+          const opt = mode === 'mini'
+            ? { url, type: 'popup', state: 'minimized' }
+            : mode === 'compact'
+              ? { url, type: 'popup', focused: false, width: 256, height: 1 }
+              : { url, type: 'popup', focused: false, width: 1024, height: 520 };
+          const win = await browser.windows.create(opt);
+          if (mode === 'mini' && win && Number.isInteger(win.id) && win.state !== 'minimized' && browser.windows?.update) {
+            await browser.windows.update(win.id, { state: 'minimized' }).catch(() => {});
+          }
           const created = win?.tabs?.[0];
           if (created && Number.isInteger(created.id)) {
             logEvent('opened-dedicated-window', { windowId: win.id, tabId: created.id });
@@ -94,7 +104,7 @@
       const account = stored.geminiAccountRoute ?? null;
       if (account !== null && (typeof account !== 'string' || !/^(?:\/u\/\d+|\/app)$/.test(account))) throw failure('Choose a valid Gemini account in Chrome settings.');
       const accountEmail = account !== null && typeof stored.geminiAccountEmail==='string' ? stored.geminiAccountEmail.trim().toLowerCase() : '';
-      const mode=stored.quietMode===false?'normal':stored.quietMode==='tab'?'tab':'mini';
+      const mode=stored.quietMode===false?'normal':stored.quietMode==='tab'?'tab':stored.quietMode==='compact'?'compact':'mini';
       return {connection:c, mode, quiet:mode!=='normal', account, accountEmail, tabId:Number.isInteger(stored.geminiTabId)?stored.geminiTabId:null, model:stored.modelPreference==='current'?'current':'neon-high'};
     }
     const key = c => c.connection.port + ':' + c.connection.token;
@@ -238,14 +248,14 @@
       const pin = (await loadBindings())[id];
       const email = String(ready.accountEmail || '').trim().toLowerCase();
       const fingerprint = email ? await proof(id,email) : '';
-      if ((pin?.fresh && pin.fresh!==route.fresh) || (pin?.fingerprint && pin.fingerprint!==fingerprint)) {
+      if ((pin?.fresh && pin.fresh!==route.fresh) || (pin?.fingerprint && fingerprint && pin.fingerprint!==fingerprint)) {
         throw failure('This chat belongs to a different Google account or its account cannot be verified. Check the original account.','ACCOUNT_CHANGED');
       }
       if (!pin?.fingerprint && job.sessionId && c.accountEmail && route.fresh===freshRoute(c)) {
         verifyAccount({expectedAccountEmail:c.accountEmail},ready);
       }
       if (email) verifiedEmails.set(job,email);
-      if (!pin || pin.fingerprint!==fingerprint) await saveBinding(id,{fresh:route.fresh,fingerprint});
+      if (!pin || (fingerprint && pin.fingerprint!==fingerprint)) await saveBinding(id,{fresh:route.fresh,fingerprint:fingerprint||pin?.fingerprint||''});
     }
     function verifyPanel(c,job,intent) {
       if (!intent) return;
@@ -266,6 +276,18 @@
       if(!response.ok)throw failure(result.error||`Local bridge error (${response.status}).`,'BRIDGE_REJECTED');
       return result;
     }
+    async function syncTitles(c,requests){
+      if(!Array.isArray(requests)||!requests.length)return;
+      const {geminiChatNames}=await browser.storage.local.get(['geminiChatNames']);
+      const titles=[];
+      for(const {id,url} of requests.slice(0,30)){
+        if(!url || conversationUrl(url)!==url)continue;
+        const entry=geminiChatNames?.[url];
+        if(entry?.verified===true && entry.renamed===true && typeof entry.title==='string')
+          titles.push({id,url,title:entry.title});
+      }
+      if(titles.length)await api(c,'/v1/chat-titles',{titles});
+    }
     async function state(c, fresh=false) {
       if(connectionKey!==key(c)){connectionKey=key(c);cache=null;observation=null;hiddenWait=null;verifiedRead=null;}
       const cursor='?client=background'+(!fresh&&cache?`&since=${cache.revision}&instance=${encodeURIComponent(cache.instanceId)}`:'');
@@ -273,6 +295,10 @@
       if(result.protocol!==2)throw failure('Incompatible VS Code bridge.');
       if(!result.unchanged){if(!Array.isArray(result.jobs))throw failure('Invalid bridge state.');if(cache?.instanceId!==result.instanceId){observation=null;hiddenWait=null;verifiedRead=null;}cache=result;}
       if(!cache)throw failure('Missing bridge state.');
+      if(!result.unchanged)await syncTitles(c,result.titleRequests).catch(error=>{
+        logEvent('chat-title-sync-failed',{error:error.message});
+        cache.revision=-1;
+      });
       await rememberPending(c,cache.jobs);
       return cache;
     }
@@ -349,7 +375,7 @@
       if(!tab&&tabs.length===1&&c.tabId===null)tab=tabs[0];
       if(!tab&&tabs.length>1)throw failure('Choose one Gemini tab in Chrome settings before sending.');
       if(!tab && (await loadBindings())[queueId(job)]?.urlProof)throw failure('Original Gemini tab is unavailable. Restore the tab or cancel this request.');
-      if(!tab){await guard(c);tab=await browser.tabs.create({url:'https://gemini.google.com/app',active:false});}
+      if(!tab){await guard(c);tab=await browser.tabs.create({url:freshRoute(c),active:false});}
       if(c.tabId!==tab.id){await guard(c);await browser.storage.local.set({geminiTabId:tab.id});c.tabId=tab.id;lastConfig=signature(c);}
       await verifyPreference(c,job,tab,intent);
       if(tab.discarded||tab.status==='loading'||!protocol.isGeminiUrl(tab.url))throw failure('Waiting for the Gemini tab to load. Sign in if necessary.','PAGE_LOADING');
@@ -358,7 +384,7 @@
     async function ensure(c,tabId,job) {
       const preference=job?.requestedModel||c.model;
       if(preference==='current')return;
-      const expected={'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]}[preference];
+      const expected={neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]}[preference];
       if(!Array.isArray(expected))throw failure('Unsupported model preference. Update both extensions.','MODEL_NOT_READY');
       await guard(c);
       const original=await pages.getTab(tabId);
@@ -390,7 +416,8 @@
         ...(pinnedEmail ? {expectedAccountEmail:pinnedEmail} : {})};
     }
     function verifyAccount(expected,ready) {
-      if (expected.expectedAccountEmail && String(ready.accountEmail || '').trim().toLowerCase()!==expected.expectedAccountEmail) {
+      const observed = String(ready.accountEmail || '').trim().toLowerCase();
+      if (expected.expectedAccountEmail && observed && observed!==expected.expectedAccountEmail) {
         throw failure('Cannot verify the selected Google account. Check the account shown in Gemini and select it again in Chrome settings.','ACCOUNT_CHANGED');
       }
     }
@@ -409,21 +436,41 @@
       const tab=await target(c,job,intent);
       if(job.status==='delivered'&&job.delivery?.tabId!==tab.id)throw failure('Select the original delivery tab or cancel and create a new request.');
       const targetUrl=tab.url;
-      const ready=await pages.request(tab.id,'ping',{requestId:job.id});
+      let ready=await pages.request(tab.id,'ping',{requestId:job.id});
       if (!job.sessionId && intent) {
         if (tab.id!==intent.tabId || chatRoute(intent.url)?.url!==chatRoute(targetUrl)?.url) throw failure('The selected Gemini tab or conversation changed. Refresh the panel.');
         verifyAccount({expectedAccountEmail:intent.email},ready);
       }
       if (!job.sessionId && job.delivery && deliveryRoute(job)!==chatRoute(targetUrl)?.url) throw failure('The original delivery conversation changed. Check Gemini before retrying.');
-      await bindIdentity(c,job,targetUrl,ready);
       if(job.sessionId && chatRoute(ready.url)?.url!==(job.sessionUrl || freshRoute(c,tab)))throw failure('Gemini changed accounts or chats while loading. Check the intended chat and retry.');
+      if(!ready.composerFound && ready.composerHiddenByOverlay){
+        try{
+          await pages.request(tab.id,'dismissSidebar');
+          ready=await pages.request(tab.id,'ping',{requestId:job.id});
+        }catch{}
+      }
+      if(!ready.composerFound){
+        const stateMsg=ready.composerState==='zero-rect'
+          ? `Gemini composer has no visible area (${ready.viewport?.w||0}×${ready.viewport?.h||0}). Restore or enlarge the Gemini window.`
+          : ready.composerState==='disabled'
+            ? 'Gemini composer is temporarily disabled. Waiting…'
+            : ready.composerState==='overlay'
+              ? 'A Gemini menu, dialog, or sidebar is covering the composer. Close it in the Gemini window.'
+              : 'Gemini needs sign-in or its composer is not loaded.';
+        throw failure(stateMsg,'PAGE_NOT_READY');
+      }
+      await bindIdentity(c,job,targetUrl,ready);
       if(job.sessionId && job.sessionUrl && !ready.hasConversation)throw failure('Waiting for Gemini to load the selected chat history. Check that the chat still exists in this account.','PAGE_NOT_READY');
       if(job.sessionId && job.status==='pending' && ready.hasDraft)throw failure('The managed Gemini tab contains an unsent draft. Clear it manually before sending.');
-      if(!ready.composerFound)throw failure('Gemini needs sign-in or its composer is not loaded.','PAGE_NOT_READY');
       if(ready.busy)throw failure('Gemini is still generating.','GEMINI_BUSY');
       if(job.sessionId&&!job.sessionUrl&&ready.hasConversation){
         if(!ready.hasDraft&&!freshReloaded.has(job.id)){freshReloaded.add(job.id);await guard(c);await browser.tabs.reload(tab.id);throw failure('Refreshing a fresh Gemini chat…','PAGE_LOADING');}
         throw failure('New chat still has existing turns. Use a fresh Gemini chat before sending.');
+      }
+      if(job.preferTasks && job.sessionId && !job.sessionUrl && (job.requestedTool||'chat')==='chat'){
+        const result=await pages.request(tab.id,'selectTasks',sessionExpectation(c,job,targetUrl));
+        if(!result?.selected)throw failure('Gemini Tasks selection failed. Reload FlowRead or disable geminiEdit.preferTasks.');
+        await guard(c);
       }
       await ensure(c,tab.id,job);await ensureTool(c,job,tab.id,targetUrl);await guard(c);
       const r=await api(c,`/v1/jobs/${job.id}/delivery`,{tabId:tab.id,url:targetUrl,requestedModel:job.requestedModel||null,requestedTool:job.requestedTool||'chat'});
@@ -657,6 +704,84 @@
       const route=isChat(job)?'complete':'response';
       const result=await api(c,`/v1/jobs/${job.id}/${route}`,payload);
       job.status=result.status;freshReloaded.delete(job.id);observation=null;hiddenWait=null;verifiedRead=null;
+      if(job.sessionId&&isChat(job)){
+        const conv=conversationUrl(r.url)||job.sessionUrl||delivery.observedUrl;
+        if(conv && !job.sessionUrl)await ensureManagedChatTitle(c,tabId,conv,job);
+      }
+    }
+    async function inManagedWindow(c,tabId,type,data) {
+      const run=()=>pages.request(tabId,type,data);
+      if(c.mode!=='mini'||!browser.windows?.get||!browser.windows?.update)return run();
+      const saved=await managedStorage.get(['managedGeminiTabId']);
+      if(saved.managedGeminiTabId!==tabId)return run();
+      const tab=await optionalTab(tabId);
+      if(!Number.isInteger(tab?.windowId))return run();
+      const id=tab.windowId;
+      const win=await browser.windows.get(id);
+      if(win?.type!=='popup'||win.state!=='minimized')return run();
+      const checkTab=async()=>{
+        const current=await optionalTab(tabId);
+        if(current?.windowId!==id || current.pendingUrl || (type==='deleteChat' ? chatRoute(current.url)?.fresh!==chatRoute(data.conversationUrl).fresh : conversationUrl(current.url)!==data.conversationUrl))
+          throw Error('Gemini đã chuyển cửa sổ hoặc cuộc trò chuyện trước khi xử lý.');
+      };
+      await checkTab();
+      await browser.windows.update(id,{state:'maximized',focused:false});
+      try {
+        await sleep(350);
+        await checkTab();
+        return await pages.request(tabId,type,{...data,waitForWindow:true});
+      } finally {
+        const current=await optionalTab(tabId);
+        if(current?.windowId===id)await browser.windows.update(id,{state:'minimized'});
+      }
+    }
+    async function ensureManagedChatTitle(c,tabId,convUrl,job) {
+      if(!convUrl||conversationUrl(convUrl)!==convUrl)return;
+      try {
+        const stored=await browser.storage.local.get(['geminiChatNames']);
+        const names=stored.geminiChatNames&&typeof stored.geminiChatNames==='object'&&!Array.isArray(stored.geminiChatNames)?{...stored.geminiChatNames}:{};
+        if(names[convUrl]?.attempted || names[convUrl]?.renamed)return;
+        names[convUrl]={attempted:true,renamed:false};
+        for(const stale of Object.keys(names).slice(0,-200))delete names[stale];
+        await browser.storage.local.set({geminiChatNames:names});
+        const result=await inManagedWindow(c,tabId,'renameChat',{conversationUrl:convUrl,prefixExisting:true});
+        if(!result?.renamed || !result.title)throw Error('Conversation title not confirmed.');
+        names[convUrl]={title:result.title,attempted:true,renamed:true,verified:true};
+        await browser.storage.local.set({geminiChatNames:names});
+      } catch(e){
+        logEvent('rename-chat-skipped',{convUrl,error:e.message});
+        const reason=String(e.message || 'Gemini returned no rename confirmation.').slice(0,400);
+        try {await browser.storage.local.set({lastChatRenameFailure:{at:Date.now(),reason}});} catch {}
+        try {await api(c,'/v1/jobs/'+job.id+'/rename-error',{url:convUrl,reason});}
+        catch(reportError){logEvent('rename-report-failed',{error:reportError.message});}
+      }
+    }
+    async function processRemoteDelete(c,item) {
+      if(!item||!/^[0-9a-f-]{36}$/.test(item.id||''))return;
+      const convUrl=conversationUrl(item.url);
+      if(!convUrl){try{await api(c,`/v1/remote-deletions/${item.id}`,{done:false,error:'Invalid Gemini conversation URL.'});}catch{}return;}
+      const accountFresh=chatRoute(convUrl).fresh;
+      const saved=await managedStorage.get(['managedGeminiTabId']);
+      const allTabs=(await browser.tabs.query({url:'https://gemini.google.com/*'})).filter(t=>protocol.isGeminiUrl(t.url||t.pendingUrl));
+      const sameAccount=t=>chatRoute(t.url||t.pendingUrl)?.fresh===accountFresh;
+      const tab=allTabs.find(t=>t.id===saved.managedGeminiTabId&&sameAccount(t))||allTabs.find(sameAccount);
+      if(!tab){await guard(c);const created=await openManagedTab(accountFresh,c.mode);if(!saved.managedGeminiTabId)await managedStorage.set({managedGeminiTabId:created.id});return;}
+      if(tab.status==='loading'||tab.pendingUrl)return;
+      if(tab.discarded){if(tab.id!==saved.managedGeminiTabId)return;await guard(c);await browser.tabs.reload(tab.id);return;}
+      let done=false,errMsg='';
+      try {
+        const res=await inManagedWindow(c,tab.id,'deleteChat',{conversationUrl:convUrl});
+        done=Boolean(res?.deleted);
+        if(done){
+          const stored=await browser.storage.local.get(['geminiChatNames']);
+          if(stored.geminiChatNames&&Object.hasOwn(stored.geminiChatNames,convUrl)){
+            const names={...stored.geminiChatNames};
+            delete names[convUrl];
+            await browser.storage.local.set({geminiChatNames:names});
+          }
+        }
+      } catch(e){errMsg=e.message;}
+      try{await api(c,`/v1/remote-deletions/${item.id}`,{done,...(errMsg?{error:errMsg.slice(0,400)}:{})});}catch{}
     }
     async function execute(c,op,id,intent) {
       const s=await state(c,true);
@@ -692,17 +817,22 @@
       }
       try {
         const s=await state(c);
+        const busy=s.jobs.some(j=>['pending','delivered'].includes(j.status))||Boolean(s.remoteDeletions?.length);
+        await miniGuard.check(c,busy).catch(e=>logEvent('mini-guard',{error:e.message}));
         const delivered=s.jobs.find(j=>j.status==='delivered'&&isChat(j))||s.jobs.find(j=>j.status==='delivered'&&j.progress?.phase!=='manual-review');
         if(delivered)await collect(c,delivered);
         else {
           const job=s.jobs.find(j=>j.status==='pending'&&j.sendRequested&&(j.progress?.phase!=='blocked'||retryBlocked));
           if(job){retryBlocked=false;try{await insert(c,job);await send(c,job,true);}
             catch(e){const transient=['PAGE_LOADING','PAGE_NOT_READY','GEMINI_BUSY','PAGE_TIMEOUT','CONFIG_CHANGED'].includes(e.code);await progress(c,job,job.status==='pending'&&!transient?'blocked':'waiting',e.message);}}
+          else if(Array.isArray(s.remoteDeletions)&&s.remoteDeletions.length){
+            await processRemoteDelete(c,s.remoteDeletions[0]);
+          }
         }
-        lastError='';return {paired:true,connected:true,active:s.jobs.some(j=>['pending','delivered'].includes(j.status))};
+        lastError='';return {paired:true,connected:true,active:s.jobs.some(j=>['pending','delivered'].includes(j.status))||Boolean(s.remoteDeletions?.length)};
       }catch(e){lastError=String(e.message||e);return {paired:true,connected:false,error:lastError};}
     }
-    return {tick:()=>serialize(tick),execute:(op,id,intent)=>serialize(async()=>{const c=await config();if(!c)throw failure('Pair Chrome with VS Code first.');return execute(c,op,id,intent);}),invalidate,settingsChanged,get lastError(){return lastError;}};
+    return {tabHealthChanged:miniGuard.changed,tick:()=>serialize(tick),execute:(op,id,intent)=>serialize(async()=>{const c=await config();if(!c)throw failure('Pair Chrome with VS Code first.');return execute(c,op,id,intent);}),invalidate,settingsChanged,get lastError(){return lastError;}};
   }
   root.GeminiEditBackground={createBackgroundBridge};
   if(typeof module!=='undefined')module.exports={createBackgroundBridge};

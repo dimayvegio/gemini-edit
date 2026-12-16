@@ -58,3 +58,83 @@ test('small SVA workspace includes full files even with uneven sizes',async()=>{
   assert.equal(files.length,3);
   for(const f of files){assert.equal(f.partial,false);assert.equal(f.code,docs[f.path]);}
 });
+
+test('createProjectZip builds a filtered ZIP excluding secrets, ignored files, and binary content',async()=>{
+  const {createProjectZip}=require('../extensions/vscode/src/project-zip');
+  const docs={
+    'rtl/axi.sv':'module axi; endmodule',
+    '.env':'API_KEY=secret',
+    'leak.js':'const token = "ghp_123456789012345678901234567890123456";',
+    'ignored.sv':'module skip; endmodule',
+    'bin.dat':'abc\0def'
+  };
+  const ws={
+    isTrusted:true,
+    workspaceFolders:[{name:'my_rtl',uri:{scheme:'file',fsPath:'C:/repo'}}],
+    asRelativePath:x=>x,
+    findFiles:async()=>Object.keys(docs),
+    textDocuments:Object.entries(docs).map(([uri,text])=>({uri,getText:()=>text}))
+  };
+  const result=await createProjectZip(ws,{assertFile:uri=>uri},new Set(['ignored.sv']));
+  assert.equal(result.name,'my_rtl-project.zip');
+  assert.equal(result.mimeType,'application/zip');
+  assert.equal(result.fileCount,1);
+  assert.equal(result.skipped,4);
+  const raw=Buffer.from(result.base64,'base64');
+  assert.equal(raw.readUInt32LE(0),0x04034b50);
+  assert.ok(raw.includes('rtl/axi.sv'));
+  assert.ok(!raw.includes('.env'));
+  assert.ok(!raw.includes('leak.js'));
+  assert.ok(!raw.includes('ignored.sv'));
+});
+
+test('createProjectZip respects .gitignore rules, skips sim artifacts, and prioritizes open files',async t=>{
+  const fs=require('node:fs');
+  const os=require('node:os');
+  const path=require('node:path');
+  const {pathToFileURL,fileURLToPath}=require('node:url');
+  const {createProjectZip}=require('../extensions/vscode/src/project-zip');
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'gemini-zip-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const files={
+    '.gitignore':'*.tmp\nsim_out/*\n!sim_out/keep.sv',
+    'a.sv':'module a; endmodule',
+    'b.sv':'module b; endmodule',
+    'z_open.sv':'module z; endmodule',
+    'scratch.tmp':'temp data',
+    'run.log':'sim log output',
+    'wave.vcd':'$timescale 1ns',
+    'sim_out/drop.sv':'module drop; endmodule',
+    'sim_out/keep.sv':'module keep; endmodule'
+  };
+  for(const [rel,body] of Object.entries(files)){
+    const full=path.join(dir,rel);
+    fs.mkdirSync(path.dirname(full),{recursive:true});
+    fs.writeFileSync(full,body);
+  }
+  const uris=Object.keys(files).map(rel=>({scheme:'file',fsPath:path.join(dir,rel),toString:()=>pathToFileURL(path.join(dir,rel)).href}));
+  const zUri=uris.find(u=>u.fsPath.endsWith('z_open.sv'));
+  const ws={
+    isTrusted:true,
+    workspaceFolders:[{name:'rtl_proj',uri:{scheme:'file',fsPath:dir}}],
+    asRelativePath:x=>path.relative(dir,x.fsPath).replaceAll('\\','/'),
+    findFiles:async()=>uris,
+    textDocuments:[{uri:zUri,isDirty:true,getText:()=>files['z_open.sv']}]
+  };
+  const resAll=await createProjectZip(ws,{assertFile:u=>u.fsPath||fileURLToPath(u.toString())},new Set(),{maxFiles:10});
+  const rawAll=Buffer.from(resAll.base64,'base64');
+  assert.ok(rawAll.includes('a.sv'));
+  assert.ok(rawAll.includes('b.sv'));
+  assert.ok(rawAll.includes('z_open.sv'));
+  assert.ok(rawAll.includes('sim_out/keep.sv'));
+  assert.ok(!rawAll.includes('scratch.tmp'));
+  assert.ok(!rawAll.includes('run.log'));
+  assert.ok(!rawAll.includes('wave.vcd'));
+  assert.ok(!rawAll.includes('sim_out/drop.sv'));
+
+  const resTop2=await createProjectZip(ws,{assertFile:u=>u.fsPath||fileURLToPath(u.toString())},new Set(),{maxFiles:2});
+  const rawTop2=Buffer.from(resTop2.base64,'base64');
+  assert.ok(rawTop2.includes('z_open.sv'));
+  assert.ok(rawTop2.includes('a.sv'));
+  assert.ok(!rawTop2.includes('b.sv'));
+});

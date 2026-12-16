@@ -23,14 +23,31 @@ test('workspace canonical path rejects traversal, sibling prefixes and sensitive
   assert.throws(() => assertWorkspacePath(root, path.join(root, '.env.local'), {create: true}), /sensitive/);
   assert.equal(assertWorkspacePath(root, path.join(root, 'new.sv'), {create:true}), path.join(fs.realpathSync(root), 'new.sv'));
 });
-test('symlink escaping the workspace and symlink to a blocked file are refused', t => {
+test('directory links cannot escape the workspace for reads or new files', t => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-link-')); t.after(() => fs.rmSync(tmp, {recursive:true,force:true}));
-  const root = path.join(tmp, 'repo'); fs.mkdirSync(root); const secret = path.join(root, '.env'); fs.writeFileSync(secret, 'secret');
+  const root = path.join(tmp, 'repo'); fs.mkdirSync(root);
   const outside = path.join(tmp, 'outside'); fs.mkdirSync(outside); fs.writeFileSync(path.join(outside,'a.sv'),'x');
-  try { fs.symlinkSync(outside, path.join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir'); fs.symlinkSync(secret,path.join(root,'alias.sv'),'file'); }
+  try { fs.symlinkSync(outside, path.join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir'); }
   catch (error) { if (['EPERM','EACCES'].includes(error.code)) return t.skip('Symlinks unavailable on this host'); throw error; }
   assert.throws(() => assertWorkspacePath(root,path.join(root,'link','a.sv')), /outside/);
   assert.throws(() => assertWorkspacePath(root,path.join(root,'link','new.sv'),{create:true}), /outside/);
+});
+test('directory links cannot disguise a sensitive file inside the workspace', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-internal-link-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const hidden = path.join(root, '.ssh');
+  fs.mkdirSync(hidden);
+  fs.writeFileSync(path.join(hidden, 'config'), 'example');
+  fs.symlinkSync(hidden, path.join(root, 'alias'), process.platform === 'win32' ? 'junction' : 'dir');
+  assert.throws(() => assertWorkspacePath(root,path.join(root,'alias','config')), /sensitive/);
+});
+test('file symlinks to sensitive paths are refused', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'gemini-file-link-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const secret=path.join(root,'.env');
+  fs.writeFileSync(secret,'secret');
+  try { fs.symlinkSync(secret,path.join(root,'alias.sv'),'file'); }
+  catch(error){ if(['EPERM','EACCES'].includes(error.code))return t.skip('File symlinks unavailable on this host');throw error; }
   assert.throws(() => assertWorkspacePath(root,path.join(root,'alias.sv')), /sensitive/);
 });
 test('scanner flags synthetic credentials without echoing the credential', () => {

@@ -1,0 +1,118 @@
+'use strict';
+
+const fs = require('node:fs/promises');
+const path = require('node:path');
+const { zip } = require('./zip');
+const { isSensitivePath, secretFindings } = require('./security');
+
+const EXCLUDE = '**/{.git,.ssh,.aws,.gnupg,.kube,.vscode,node_modules,vendor,dist,build,coverage,target,out,__pycache__,.venv,.next,bin,obj,work,sim,simv.daidir,csrc,xcelium.d,INCA_libs,xsim.dir,.Xil,logs}/**';
+const SKIP_EXT = /\.(?:log|vcd|wlf|fsdb|shm|trn|dsn|ucdb|vdb|dump|o|obj|a|so|dll|exe|bin|zip|tar|gz|7z|rar|pdf|png|jpe?g|gif|webp|ico|mp4|wav|lock)$/i;
+const LOCK_FILES = /(?:^|\/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$/i;
+const MAX_ZIP_BYTES = 4 * 1024 * 1024;
+const MAX_FILE_BYTES = 256 * 1024;
+const MAX_FILES = 200;
+
+const {ignoredFiles}=require('./workspace-git');
+
+async function excludedByGit(ws,found){
+  if(ws.textDocuments?.some(d=>d.isDirty && /(?:^|[\\/])\.gitignore$/i.test(d.uri.fsPath||''))){
+    throw Error('Save .gitignore changes before creating a project ZIP.');
+  }
+  const excluded=new Set();
+  const roots=new Map();
+  for(const uri of found){
+    if(uri.scheme!=='file')continue;
+    const root=ws.getWorkspaceFolder?.(uri) ?? (ws.workspaceFolders.length===1?ws.workspaceFolders[0]:null);
+    if(!root?.uri.fsPath || !uri.fsPath){excluded.add(uri);continue;}
+    const cwd=root.uri.fsPath;
+    const rel=path.relative(cwd,uri.fsPath).replaceAll('\\','/');
+    if(!rel || rel.startsWith('../') || path.isAbsolute(rel) || /(^|\/)\.|[\x00-\x1f]/.test(rel)){excluded.add(uri);continue;}
+    if(!roots.has(cwd))roots.set(cwd,new Map());
+    roots.get(cwd).set(rel,uri);
+  }
+  for(const [cwd,paths] of roots){
+    const ignored=await ignoredFiles(cwd,[...paths.keys()]);
+    for(const name of ignored)excluded.add(paths.get(name));
+  }
+  return excluded;
+}
+
+async function createProjectZip(ws, security, ignored = new Set(), options = {}) {
+  if (!ws?.isTrusted || !ws.workspaceFolders?.length || ws.workspaceFolders[0].uri.scheme !== 'file') {
+    throw Error('Open a trusted local workspace before creating a project ZIP.');
+  }
+  const maxFiles = options.maxFiles ?? MAX_FILES;
+  const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
+  const maxTotalBytes = options.maxTotalBytes ?? MAX_ZIP_BYTES;
+  const found = await ws.findFiles('**/*', EXCLUDE, 2000);
+  const open = new Map((ws.textDocuments || []).map(doc => [doc.uri.toString(), doc]));
+  const excluded=await excludedByGit(ws,found);
+  const files=[];
+  const prioritySet = new Set(Array.isArray(options.priorityPaths) ? options.priorityPaths : (options.priorityPaths || []));
+  const entries = [];
+  let totalRawBytes = 0;
+  let skipped = 0;
+
+  const rankOf = (uri, rel) => {
+    if (prioritySet.has(rel)) return 0;
+    const doc = open.get(uri?.toString?.() ?? String(uri));
+    if (doc?.isDirty) return 1;
+    if (doc) return 2;
+    return 3;
+  };
+  const sorted = [...found].sort((a, b) => {
+    const ra = ws.asRelativePath(a, ws.workspaceFolders.length > 1).replaceAll('\\', '/');
+    const rb = ws.asRelativePath(b, ws.workspaceFolders.length > 1).replaceAll('\\', '/');
+    return (rankOf(a, ra) - rankOf(b, rb)) || ra.localeCompare(rb);
+  });
+
+  for (const uri of sorted) {
+    if (entries.length >= maxFiles) { skipped++; continue; }
+    if (uri.scheme && uri.scheme !== 'file') { skipped++; continue; }
+    const rel = ws.asRelativePath(uri, ws.workspaceFolders.length > 1).replaceAll('\\', '/');
+    if (!rel || rel.length > 200 || /(^|\/)\.|[\x00-\x1f]|\.min\.|(?:secret|credential|private[-_]?key)/i.test(rel) ||
+        SKIP_EXT.test(rel) || LOCK_FILES.test(rel) || excluded.has(uri) ||
+        ignored.has(rel) || isSensitivePath(rel) || secretFindings(rel).length) {
+      skipped++;
+      continue;
+    }
+    try {
+      const file = security.assertFile(uri);
+      const doc = open.get(uri.toString());
+      if (!doc && (await fs.stat(file)).size > maxFileBytes) { skipped++; continue; }
+      const text = doc ? doc.getText() : await fs.readFile(file, 'utf8');
+      if (!text || security.assertFile(uri) !== file || Buffer.byteLength(text) > maxFileBytes ||
+          /[\0\uFFFD]/.test(text) || secretFindings(text).length) {
+        skipped++;
+        continue;
+      }
+      const bytes = Buffer.byteLength(text);
+      if (totalRawBytes + bytes > maxTotalBytes) { skipped++; continue; }
+      totalRawBytes += bytes;
+      entries.push([rel, Buffer.from(text, 'utf8')]);
+      files.push({path:rel,bytes,state:doc?.isDirty?'zip (unsaved)':'zip'});
+    } catch {
+      skipped++;
+    }
+  }
+
+  if (!entries.length) {
+    throw Error('No eligible workspace source files found for project ZIP.');
+  }
+  const archive = zip(entries);
+  if (archive.length > MAX_ZIP_BYTES) {
+    throw Error('Compressed project ZIP exceeds 4 MiB limit. Exclude large folders in Context Manager.');
+  }
+  const rawName = ws.workspaceFolders[0].name || path.basename(ws.workspaceFolders[0].uri.fsPath || 'workspace') || 'workspace';
+  const safeName = rawName.replace(/[^A-Za-z0-9._-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64) || 'workspace';
+  return {
+    name: `${safeName}-project.zip`,
+    mimeType: 'application/zip',
+    base64: archive.toString('base64'),
+    files, fileCount: entries.length,
+    bytes: archive.length,
+    skipped
+  };
+}
+
+module.exports = { createProjectZip, MAX_ZIP_BYTES };

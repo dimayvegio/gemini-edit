@@ -19,9 +19,12 @@ function installInline({vscode,context,register,pickJob,assertReviewable,documen
     const {job,hunks,states}=r;
     const included=new Set();
     r.pending=[];
+    r.kept=[];
     for(const [index,h] of hunks.entries()){
       if(states[index]!=='reverted')included.add(index);
-      if(states[index]==='pending')r.pending.push({...h,index,start:job.start+h.start,end:job.start+h.end});
+      const view={...h,index,start:job.start+h.start,end:job.start+h.end};
+      if(states[index]==='pending')r.pending.push(view);
+      if(states[index]==='kept')r.kept.push({...view,kept:true});
     }
     r.slice=combine(job.fullText.slice(job.start,job.end),hunks,included);
     r.expected=job.fullText.slice(0,job.start)+r.slice+job.fullText.slice(job.end);
@@ -34,15 +37,17 @@ function installInline({vscode,context,register,pickJob,assertReviewable,documen
   function paint(){
     for(const editor of vscode.window.visibleTextEditors){
       const doc=editor.document,added=[],removed=[];
-      for(const h of active(doc)?.pending || []){
+      const review=active(doc);
+      for(const h of review?[...review.pending,...review.kept]:[]){
         const hover=new vscode.MarkdownString();
+        hover.appendText('Preview only. Editing the source invalidates this proposal.\n');
         if(h.removed)hover.appendText('Original\n').appendCodeblock(h.removed,doc.languageId);
         if(h.added)hover.appendText('Proposed\n').appendCodeblock(h.added,doc.languageId);
         const last=Math.max(h.start,h.end-(h.removed.endsWith('\n')?1:0));
         const label=h.added?'→ '+h.added.trim().replace(/\s+/g,' ').slice(0,110):'− Delete';
         (h.added?added:removed).push({
           range:new vscode.Range(doc.positionAt(h.start),doc.positionAt(last)),hoverMessage:hover,
-          renderOptions:{after:{contentText:label+' (hover for diff)'}}
+          renderOptions:{after:{contentText:(h.kept?'Kept · pending apply · ':'')+label+' (hover for diff)'}}
         });
       }
       editor.setDecorations(addedLine,added);
@@ -72,13 +77,22 @@ function installInline({vscode,context,register,pickJob,assertReviewable,documen
       const r=active(doc);
       if(!r)return [];
       const lenses=[];
+      const progress=(r.hunks.length-r.pending.length)+'/'+r.hunks.length+' reviewed';
+      for(const h of r.kept){
+        const p=doc.positionAt(h.start);
+        lenses.push(new vscode.CodeLens(new vscode.Range(p,p),{
+          title:'$(check) Kept · pending apply · '+progress,
+          tooltip:'Click to review this block again. The source is unchanged.',
+          command:'geminiEdit.reopenHunk',arguments:[r.job.id,h.index]
+        }));
+      }
       for(const h of r.pending){
         const p=doc.positionAt(h.start),span=new vscode.Range(p,p);
         const lens=(title,command)=>lenses.push(new vscode.CodeLens(span,{
           title,command:'geminiEdit.'+command,arguments:[r.job.id,h.index]
         }));
-        lens('$(check) Keep','keepHunk');
-        lens('$(discard) Undo','undoHunk');
+        lens('$(check) Keep'+(r.pending.length===1?' & apply':'')+' · '+progress,'keepHunk');
+        lens('$(discard) Undo'+(r.pending.length===1 && r.kept.length?' & apply kept':''),'undoHunk');
         if(r.pending.length>1){
           lens('$(arrow-up) Prev','prevHunk');
           lens('$(arrow-down) Next','nextHunk');
@@ -169,6 +183,12 @@ function installInline({vscode,context,register,pickJob,assertReviewable,documen
     editor.revealRange(new vscode.Range(p,p),vscode.TextEditorRevealType.InCenterIfOutsideViewport);
   }
   register('inlineReview',async uri=>start(await pickJob(uri)));
+  register('reopenHunk',(id,index)=>{
+    const r=current(id);
+    if(r.states[index]!=='kept')return;
+    r.states[index]='pending';
+    return update(r);
+  });
   register('keepHunk',(id,index)=>decide(id,index,'kept'));
   register('undoHunk',(id,index)=>decide(id,index,'reverted'));
   register('nextHunk',(id,index)=>step(id,index,1));

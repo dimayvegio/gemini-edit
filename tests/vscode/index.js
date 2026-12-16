@@ -188,6 +188,14 @@ async function run() {
     await vscode.commands.executeCommand('geminiEdit.closeInline',inlineId);
     assert.equal(document.version,originalVersion);
     await vscode.commands.executeCommand('geminiEdit.inlineReview');
+    const keepLens=lenses.find(l=>l.command?.command==='geminiEdit.keepHunk');
+    await vscode.commands.executeCommand(keepLens.command.command,...keepLens.command.arguments);
+    const pendingLenses=await queryProvider('vscode.executeCodeLensProvider',document.uri,50);
+    const reopen=pendingLenses.find(l=>l.command?.command==='geminiEdit.reopenHunk');
+    assert.match(reopen.command.title,/Kept .*pending apply .*1\/2 reviewed/);
+    assert.equal(document.version,originalVersion);
+    await vscode.commands.executeCommand(reopen.command.command,...reopen.command.arguments);
+    assert.equal((await queryProvider('vscode.executeCodeLensProvider',document.uri,50)).filter(l=>l.command?.command==='geminiEdit.keepHunk').length,2);
     await vscode.commands.executeCommand(undoLenses[1].command.command,...undoLenses[1].command.arguments);
     assert.equal(document.version,originalVersion);
     assert.equal(document.getText(),beforeInline+sample);

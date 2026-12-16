@@ -31,11 +31,12 @@
         // before clicking. Never send it that command, even after a reload.
         const payload = { ...data, source: 'gemini-edit', type: type==='submit'?'submitAuthorized':type };
         const sendPhase = type==='submit'||type==='waitForSend';
-        if (['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type)) payload.deadline = Date.now()+10000;
+        if (type === 'uploadFile') payload.deadline = Date.now() + 15000;
+        else if (['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type)) payload.deadline = Date.now() + 10000;
         if (sendPhase) payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
-        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), ['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
+        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), type === 'uploadFile' ? 17000 : ['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
         let response;
-        try { response = await send(); }
+        try { response = await send(); if (response === undefined) throw Error('Receiving end does not exist'); }
         catch (error) {
           checkNavigation();
           // A Send action might already have reached the website. Never replay
@@ -43,7 +44,10 @@
           const missingReceiver = /receiving end does not exist|could not establish connection/i.test(error.message);
           if (sendPhase || !missingReceiver) throw error;
           if (!injections.has(tabId)) {
-            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files: ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'tool-picker.js', 'reply-format.js', 'title-prefix.js', 'delete-chat.js', 'chat-manager.js', 'gemini-adapter.js'] }));
+            const manifest = browser.runtime?.getManifest?.();
+            const prefix = manifest && !(manifest.content_scripts || []).some(c => (c.js || []).includes('gemini-adapter.js')) ? 'gemini-edit/' : '';
+            const files = ['send-controls.js', 'reply-dom.js', 'model-picker.js', 'tool-picker.js', 'reply-format.js', 'title-prefix.js', 'delete-chat.js', 'chat-manager.js', 'gemini-adapter.js'].map(file => prefix + file);
+            const injection = timed(() => browser.scripting.executeScript({ target: { tabId }, files }));
             injections.set(tabId, injection);
             void injection.finally(() => { if (injections.get(tabId) === injection) injections.delete(tabId); }).catch(() => {});
           }

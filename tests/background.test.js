@@ -26,8 +26,15 @@ async function setup(t){
   }
   if(type==='prepare'){flags.posted=false;if(flags.prepareError)throw Error('Interrupted before filling');flags.draftMatches=true;flags.hasDraft=true;return {ok:true};}if(type==='submit'){await flags.beforeClick?.(data);if(flags.sendError)throw Object.assign(Error('Send button not ready'),{code:flags.sendError===true?'SEND_NOT_READY':flags.sendError});flags.posted=true;flags.draftMatches=false;flags.hasDraft=false;if(data?.freshChat){const tab=tabs.find(t=>t.id===id);tab.url=data.expectedUrl+'/'+data.requestId.slice(0,8);}if(flags.uncertain)throw Object.assign(Error('message port lost'),{code:'PAGE_TIMEOUT'});return {ok:true,submitted:true};}
   if(type==='exactReply' && flags.waitingMarker)return {found:false,busy:true,exact:true,anchorId:data.requestId,url:tabs.find(t=>t.id===id).url};
+  if(type==='exactReply' && flags.completion==='streaming' && flags.partialText)return {found:true,exact:true,busy:true,completion:'streaming',partialText:flags.partialText,anchorId:data.requestId,url:tabs.find(t=>t.id===id).url,blocks:[]};
   if(type==='exactReply')return flags.posted?{found:true,exact:true,busy:false,anchorId:flags.wrongMarker?'wrong':data.requestId,responseKey:'turn:1',text:flags.text??'Hello from Gemini',imageReady:flags.imageReady,researchReady:flags.researchReady,researchState:flags.researchState,markdownState:flags.markdownState,hasWidget:flags.hasWidget,completion:flags.completion??'finished',blocks:flags.blocks,url:tabs.find(t=>t.id===id).url}:{found:false,busy:false,message:'Waiting for original request'};
   if(type==='renameChat'){if(flags.renameError)throw Error('Could not open the conversation menu in Gemini.');return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};}
+  if(type==='uploadFile'){
+    if(flags.uploadError)throw Object.assign(Error('Upload failed'),{code:'UPLOAD_FAILED'});
+    flags.upload={name:data.name,id:data.requestId};
+    return {uploaded:true,name:data.name};
+  }
+  if(type==='verifyUpload')return {verified:flags.upload?.id===data.requestId && flags.upload?.name===data.attachmentName};
   if(type==='deleteChat')return {ok:true,deleted:!flags.deleteError,id:'deleted'};
   throw Error('Unexpected '+type);
  }};
@@ -1211,4 +1218,58 @@ test('multi-step Agent groups file requests into one VS Code turn on the same Ge
   assert.equal(s.calls.filter(c=>c[0]==='submit').length,2);
   assert.equal(s.calls.filter(c=>c[0]==='create').length,1);
   assert.equal(s.calls.filter(c=>c[0]==='renameChat').length,1);
+});
+
+test('background worker streams partialText chunks before final completion',async t=>{
+  const s=await setup(t),job=s.bridge.add(chat()),streamed=[];
+  s.bridge.on('stream',e=>streamed.push({id:e.job.id,text:e.text,delta:e.delta}));
+  s.flags.completion='streaming';
+  s.flags.partialText='Hello';
+  await s.step(); // send
+  await s.step(); // stream chunk 1
+  s.flags.partialText='Hello streaming';
+  await s.step(); // stream chunk 2
+  assert.deepEqual(streamed.map(x=>x.delta),['Hello',' streaming']);
+  assert.equal(job.streamText,'Hello streaming');
+  s.flags.completion='finished';
+  s.flags.text='Hello streaming world';
+  await s.step();
+  await s.step();
+  assert.equal(job.status,'completed');
+  assert.equal(job.reply,'Hello streaming world');
+  assert.equal(job.streamText,'');
+});
+
+test('background worker fetches and uploads job.fileUpload before submitting',async t=>{
+  const s=await setup(t);
+  const c=chat();
+  c.fileUpload={name:'repo-project.zip',mimeType:'application/zip',base64:Buffer.from('ZIPDATA').toString('base64'),bytes:7,fileCount:3};
+  const job=s.bridge.add(c);
+  await s.step();
+  assert.equal(job.status,'delivered');
+  assert.equal(job.send.state,'sent');
+  const upload=s.calls.find(x=>x[0]==='uploadFile');
+  assert.ok(upload);
+  assert.equal(upload[2].name,'repo-project.zip');
+  const prepIdx=s.calls.findIndex(x=>x[0]==='prepare');
+  const upIdx=s.calls.findIndex(x=>x[0]==='uploadFile');
+  const subIdx=s.calls.findIndex(x=>x[0]==='submit');
+  assert.ok(prepIdx>=0 && upIdx>prepIdx && subIdx>upIdx);
+});
+
+test('failed ZIP stays unsent on polling and worker restart until a verified retry',async t=>{
+  const s=await setup(t),job=s.bridge.add({...chat(),fileUpload:{name:'demo.zip',mimeType:'application/zip',base64:'UEs=',bytes:2,fileCount:1}});
+  s.flags.uploadError=true;
+  await s.step();
+  s.restart();
+  await s.step();
+  await s.step();
+  assert.equal(job.progress.phase,'blocked');
+  assert.equal(submits(s).length,0);
+  s.flags.uploadError=false;
+  job.retryRequested=true;job.progress=null;s.bridge.changed(job);
+  await s.step();
+  assert.equal(submits(s).length,1);
+  assert.equal(submits(s)[0][2].attachmentName,'demo.zip');
+  assert.ok(s.calls.filter(c=>c[0]==='uploadFile').length>=2);
 });

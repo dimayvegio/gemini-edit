@@ -15,6 +15,79 @@
   await api.selectTasks();await api.selectTasks();
   results.push({name:'select Gemini Tasks once on Vietnamese landing screen',ok:clicks===1});
   tabs.remove();
+  const wrong=document.createElement('uploader-file-preview');
+  wrong.textContent='not-demo-project.zip';
+  document.body.append(wrong);
+  let rejected=false;
+  try{await api.uploadFile({requestId:id,name:'demo-project.zip',base64:btoa('demo')});}
+  catch(error){rejected=error.code==='UPLOAD_FAILED';}
+  results.push({name:'a different attachment cannot satisfy a ZIP request',ok:rejected});
+  wrong.remove();
+  const upInput=document.createElement('input');
+  upInput.type='file';
+  upInput.style.display='none';
+  upInput.addEventListener('change',()=>{
+    const chip=document.createElement('uploader-file-preview');
+    chip.textContent=upInput.files[0]?.name||'';
+    document.body.append(chip);
+  });
+  document.body.append(upInput);
+  const upRes=await api.uploadFile({requestId:id,name:'demo-project.zip',mimeType:'application/zip',base64:btoa('PKdemo')});
+  results.push({name:'uploadFile attaches ZIP via hidden file input and confirms preview',ok:upRes.uploaded===true && upInput.files[0]?.name==='demo-project.zip'});
+  const verifyZip=()=>new Promise(resolve=>globalThis.messageListener({source:'gemini-edit',type:'verifyUpload',requestId:id,attachmentName:'demo-project.zip'},{id:'test-extension'},resolve));
+  const preview=document.querySelector('uploader-file-preview');
+  results.push({name:'upload verified for the original request',ok:(await verifyZip()).verified===true});
+  preview.setAttribute('aria-busy','true');
+  results.push({name:'pending uploads block send',ok:(await verifyZip()).ok===false});
+  preview.removeAttribute('aria-busy');
+  preview.replaceWith(preview.cloneNode(true));
+  results.push({name:'a replaced attachment with the same name is rejected',ok:(await verifyZip()).ok===false});
+  document.querySelector('uploader-file-preview')?.remove();
+  upInput.remove();
+  const plusBtn=document.createElement('button');
+  plusBtn.setAttribute('aria-label','Add files');
+  plusBtn.textContent='+';
+  plusBtn.onclick=()=>{
+    const lazy=document.createElement('input');
+    lazy.type='file';
+    lazy.style.display='none';
+    lazy.addEventListener('change',()=>{
+      const chip=document.createElement('uploader-file-preview');
+      chip.textContent=lazy.files[0]?.name||'';
+      document.body.append(chip);
+    });
+    document.body.append(lazy);
+  };
+  api.composer().parentElement.append(plusBtn);
+  const lazyRes=await api.uploadFile({name:'lazy-project.zip',mimeType:'application/zip',base64:btoa('PKlazy')});
+  results.push({name:'uploadFile clicks composer + button fallback to mount lazy file input',ok:lazyRes.uploaded===true && document.querySelector('uploader-file-preview')?.textContent==='lazy-project.zip'});
+  document.querySelector('uploader-file-preview')?.remove();
+  document.querySelector('input[type="file"]')?.remove();
+  plusBtn.remove();
+  const delayedInput=document.createElement('input');
+  delayedInput.type='file';
+  delayedInput.style.display='none';
+  let extraEvents=0;
+  const countExtra=()=>{extraEvents++;};
+  const ed=api.composer();
+  const area=ed.closest('input-area-v2, .input-area-container, form')||ed;
+  area.addEventListener('drop',countExtra);
+  ed.addEventListener('paste',countExtra);
+  delayedInput.addEventListener('change',()=>{
+    setTimeout(()=>{
+      const chip=document.createElement('uploader-file-preview');
+      chip.textContent=delayedInput.files[0]?.name||'';
+      document.body.append(chip);
+    },900);
+  });
+  document.body.append(delayedInput);
+  const delayedRes=await api.uploadFile({name:'slow-project.zip',mimeType:'application/zip',base64:btoa('PKslow')});
+  const chips=[...document.querySelectorAll('uploader-file-preview')];
+  results.push({name:'uploadFile waits for delayed preview without duplicate drop or paste events',ok:delayedRes.uploaded===true && chips.length===1 && chips[0].textContent==='slow-project.zip' && extraEvents===0});
+  area.removeEventListener('drop',countExtra);
+  ed.removeEventListener('paste',countExtra);
+  chips.forEach(c=>c.remove());
+  delayedInput.remove();
   function assert(condition, message = 'Assertion failed') { if (!condition) throw new Error(message); }
   function test(name, fn) {
     try { fn(); results.push({ name, ok: true }); }

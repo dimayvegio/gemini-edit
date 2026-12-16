@@ -14,5 +14,5 @@
   "engines": {
     "node": ">=20"
   },
-  "chromeVersion": "1.0.32"
+  "chromeVersion": "1.0.40"
 }

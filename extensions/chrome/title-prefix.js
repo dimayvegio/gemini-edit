@@ -3,10 +3,14 @@
 // Only work on the row resolved by the bridge's Gemini conversation ID.
 (function(root) {
   const prefix = '[Gemini-Edit] : ';
-  function prefixed(value) {
-    const name = value.trim();
+  function prefixed(value, fallback = '') {
+    let name = String(value || '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
     if (!name) throw Error('Gemini chưa có tên cuộc trò chuyện.');
-    return /^\[Gemini-Edit(?:\]|-[\w-]+\])/i.test(name) ? name : prefix + name;
+    if (/^\[Gemini-Edit(?:\]|-[\w-]+\])/i.test(name)) return name;
+    const alt = String(fallback || '').replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/^\[Gemini Edit request:/i.test(name) && alt) name = alt;
+    if (name.length > 60) name = name.slice(0, 57).trimEnd() + '…';
+    return prefix + name;
   }
 
   function prepare(item, button, doc) {

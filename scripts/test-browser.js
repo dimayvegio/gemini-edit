@@ -35,7 +35,7 @@ try {
     const filename = path.join(temp, name + '.html');
     fs.writeFileSync(filename, html);
     const extra = name === 'panel' && process.env.GEMINI_EDIT_SCREENSHOT ? [`--screenshot=${process.env.GEMINI_EDIT_SCREENSHOT}`, '--window-size=400,1050', '--hide-scrollbars'] : [];
-    const result = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(temp, 'profile-' + name)}`, ['send-controls','model-picker','tool-picker','chat-manager'].includes(name) ? '--virtual-time-budget=20000' : '--virtual-time-budget=5000', ...extra, '--dump-dom', pathToFileURL(filename).href], { encoding: 'utf8', timeout: 40000, maxBuffer: 4 * 1024 * 1024 });
+    const result = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${path.join(temp, 'profile-' + name)}`, ['adapter','send-controls','model-picker','tool-picker','chat-manager'].includes(name) ? '--virtual-time-budget=20000' : '--virtual-time-budget=5000', ...extra, '--dump-dom', pathToFileURL(filename).href], { encoding: 'utf8', timeout: 40000, maxBuffer: 4 * 1024 * 1024 });
     if (result.error) throw result.error;
     if (result.status !== 0) throw new Error(result.stderr || `Chrome exited with ${result.status}.`);
     const output = /<pre id="test-results"[^>]*>([\s\S]*?)<\/pre>/.exec(result.stdout)?.[1];

@@ -43,6 +43,7 @@
     }
     const deliveryRoute=job=>job.sessionUrl||pageRoute(job.delivery?.url);
     const freshReloaded=new Set();
+    const lastStreamed=new Map();
     const maxSendAttempts=3;
     const canAutoRetry=job=>job.sendRequested===true&&job.send?.state==='not-sent'&&['SEND_NOT_READY','SEND_BLOCKED'].includes(job.send.reason)&&Number.isInteger(job.send.attempts)&&job.send.attempts<maxSendAttempts;
     const pageRoute=value=>{try{const u=new URL(value);return u.origin+u.pathname.replace(/\/$/,'');}catch{return '';}};
@@ -288,13 +289,24 @@
       }
       if(titles.length)await api(c,'/v1/chat-titles',{titles});
     }
+    async function streamChunk(c, job, text) {
+      if (!cache?.supportsStream || typeof text !== 'string' || !text.trim()) return;
+      const prev = lastStreamed.get(job.id);
+      const t = now();
+      if (prev && (prev.text === text || t - prev.at < 350)) return;
+      lastStreamed.set(job.id, { text, at: t });
+      try { await api(c, `/v1/jobs/${job.id}/stream`, { deliveryId: job.delivery?.id || null, text }); } catch { /* Advisory stream only. */ }
+    }
     async function state(c, fresh=false) {
-      if(connectionKey!==key(c)){connectionKey=key(c);cache=null;observation=null;hiddenWait=null;verifiedRead=null;}
+      if(connectionKey!==key(c)){connectionKey=key(c);cache=null;observation=null;hiddenWait=null;verifiedRead=null;lastStreamed.clear();}
       const cursor='?client=background'+(!fresh&&cache?`&since=${cache.revision}&instance=${encodeURIComponent(cache.instanceId)}`:'');
       const result=await api(c,'/v1/state'+cursor);
       if(result.protocol!==2)throw failure('Incompatible VS Code bridge.');
       if(!result.unchanged){if(!Array.isArray(result.jobs))throw failure('Invalid bridge state.');if(cache?.instanceId!==result.instanceId){observation=null;hiddenWait=null;verifiedRead=null;}cache=result;}
       if(!cache)throw failure('Missing bridge state.');
+      for(const id of lastStreamed.keys()){
+        if(!cache.jobs.some(j=>j.id===id && j.status==='delivered'))lastStreamed.delete(id);
+      }
       if(!result.unchanged)await syncTitles(c,result.titleRequests).catch(error=>{
         logEvent('chat-title-sync-failed',{error:error.message});
         cache.revision=-1;
@@ -476,7 +488,20 @@
       const r=await api(c,`/v1/jobs/${job.id}/delivery`,{tabId:tab.id,url:targetUrl,requestedModel:job.requestedModel||null,requestedTool:job.requestedTool||'chat'});
       job.delivery=r.delivery;job.status='delivered';
       await guard(c);await pages.request(tab.id,'prepare',{requestId:job.id,prompt:job.prompt,...sessionExpectation(c,job,targetUrl)});
+      if(job.fileUpload){
+        await progress(c,job,'prepared','Uploading '+job.fileUpload.name+' to Gemini…');
+        await upload(c,job);
+      }
       await progress(c,job,'prepared','Prompt inserted in the original Gemini tab.');
+    }
+    async function upload(c,job){
+      const file=await api(c,'/v1/jobs/'+job.id+'/attachment');
+      await guard(c);
+      const result=await pages.request(job.delivery.tabId,'uploadFile',{
+        requestId:job.id,prompt:job.prompt,name:file.name,mimeType:file.mimeType,base64:file.base64,
+        ...sessionExpectation(c,job,job.delivery.url)
+      });
+      if(!result?.uploaded || result.name!==job.fileUpload.name)throw failure('ZIP upload was not confirmed.','UPLOAD_FAILED');
     }
     async function send(c,job,prepared=false,intent) {
       if(job.status==='pending'){await insert(c,job,intent);prepared=true;}
@@ -499,12 +524,20 @@
       await ensureTool(c,job,job.delivery.tabId,job.delivery.url);
       await guard(c);
       const base={deliveryId:job.delivery.id,tabId:job.delivery.tabId};
+      const data={requestId:job.id,prompt:job.prompt,...sessionExpectation(c,job,job.delivery.url)};
+      if(job.fileUpload){
+        if(!prepared && job.retryRequested)await upload(c,job);
+        data.attachmentName=job.fileUpload.name;
+        const check=await pages.request(base.tabId,'verifyUpload',data);
+        if(!check?.verified)throw failure('ZIP was not verified. Retry the upload.','UPLOAD_FAILED');
+        base.attachmentName=data.attachmentName;
+        await guard(c);
+      }
       const claim=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'claim',clickProtocol:1,requestedModel:job.requestedModel||null,requestedTool:job.requestedTool||'chat'});
       job.send=claim.send;
       let dispatched=false;
       try {
         await guard(c);
-        const data={requestId:job.id,prompt:job.prompt,...sessionExpectation(c,job,job.delivery.url)};
         const ready=await pages.request(base.tabId,'waitForSend',data);
         if(ready.ready!==true)throw failure('Update both Gemini Edit extensions and reload Gemini before sending.');
         await guard(c);
@@ -519,7 +552,7 @@
         const result=await pages.request(base.tabId,'submit',{...data,clickBy:permit.clickBy});
         if(result.submitted!==true)throw failure('Gemini did not confirm the click. Check the original chat.','SEND_UNCERTAIN');
       }catch(e){
-        const notSent=!dispatched||['SEND_EXPIRED','DRAFT_CHANGED','SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','CONFIG_CHANGED','SESSION_CHANGED','ACCOUNT_CHANGED','TOOL_NOT_READY'].includes(e.code);
+        const notSent=!dispatched||['UPLOAD_FAILED','SEND_EXPIRED','DRAFT_CHANGED','SEND_NOT_READY','SEND_BLOCKED','SEND_AMBIGUOUS','CONFIG_CHANGED','SESSION_CHANGED','ACCOUNT_CHANGED','TOOL_NOT_READY'].includes(e.code);
         job.send={...claim.send,state:notSent?'not-sent':'uncertain',error:e.message,reason:notSent?e.code:null};
         try{const r=await api(c,`/v1/jobs/${job.id}/send`,{...base,action:'failed',claimId:claim.claimId,notSent,reason:notSent?e.code:null,error:String(e.message).slice(0,400)});job.send=r.send;}catch{job.send={state:'uncertain'};}
         throw e;
@@ -652,6 +685,9 @@
             ?'Gemini is thinking… (background tab hidden — switch to Gemini tab if stuck)'
             :'Gemini is thinking… (background tab hidden)';
         }
+        if((r.busy||r.completion==='streaming')&&typeof r.partialText==='string'&&r.partialText.trim()){
+          await streamChunk(c,job,r.partialText);
+        }
         await progress(c,job,'waiting',waitText);return;
       }
       // Text describing an image or a research plan is not the requested
@@ -703,7 +739,7 @@
       if(!isChat(job)&&format==='invalid'){await progress(c,job,'manual-review','Gemini returned zero or multiple code blocks. Open Chrome settings to choose a block, or cancel this request.');observation=null;return;}
       const route=isChat(job)?'complete':'response';
       const result=await api(c,`/v1/jobs/${job.id}/${route}`,payload);
-      job.status=result.status;freshReloaded.delete(job.id);observation=null;hiddenWait=null;verifiedRead=null;
+      job.status=result.status;freshReloaded.delete(job.id);lastStreamed.delete(job.id);observation=null;hiddenWait=null;verifiedRead=null;
       if(job.sessionId&&isChat(job)){
         const conv=conversationUrl(r.url)||job.sessionUrl||delivery.observedUrl;
         if(conv && !job.sessionUrl)await ensureManagedChatTitle(c,tabId,conv,job);
@@ -744,7 +780,8 @@
         names[convUrl]={attempted:true,renamed:false};
         for(const stale of Object.keys(names).slice(0,-200))delete names[stale];
         await browser.storage.local.set({geminiChatNames:names});
-        const result=await inManagedWindow(c,tabId,'renameChat',{conversationUrl:convUrl,prefixExisting:true});
+        const fallbackTitle=typeof job?.instruction==='string'?job.instruction.replace(/\s+/g,' ').trim().slice(0,60):'';
+        const result=await inManagedWindow(c,tabId,'renameChat',{conversationUrl:convUrl,prefixExisting:true,fallbackTitle});
         if(!result?.renamed || !result.title)throw Error('Conversation title not confirmed.');
         names[convUrl]={title:result.title,attempted:true,renamed:true,verified:true};
         await browser.storage.local.set({geminiChatNames:names});
@@ -808,7 +845,7 @@
     }
     async function tick() {
       const c=await config();
-      if(!c){cache=null;connectionKey='';observation=null;hiddenWait=null;verifiedRead=null;lastConfig='';lastError='';return {paired:false};}
+      if(!c){cache=null;connectionKey='';observation=null;hiddenWait=null;verifiedRead=null;lastStreamed.clear();lastConfig='';lastError='';return {paired:false};}
       await loadSessionMeta();
       if(lastConfig!==signature(c)){
         // Switching accounts, tabs or workspaces is never retry consent.

@@ -95,3 +95,45 @@ test('send readiness cannot reinject a receiver and final dispatch never uses le
   assert.equal(chrome.calls.messages[0].type,'submitAuthorized');
   assert.equal(chrome.calls.messages[0].clickBy,clickBy);
 });
+
+
+test('FlowRead hosts returning undefined inject gemini-edit/ prefixed scripts while submit never replays', async () => {
+  let count = 0;
+  let injectedFiles = null;
+  const chrome = {
+    runtime: { getManifest: () => ({ content_scripts: [{ js: ['content-scripts/loader.js'] }] }) },
+    tabs: {
+      get: async () => ({ id: 7, url: 'https://gemini.google.com/app/chat', status: 'complete' }),
+      sendMessage: async () => (++count === 1 ? undefined : { ok: true, attached: true })
+    },
+    scripting: { executeScript: async ({ files }) => { injectedFiles = files; } }
+  };
+  const res = await createPageClient(chrome).request(7, 'prepare', { requestId: '1', prompt: 'hi' });
+  assert.equal(res.attached, true);
+  assert.equal(count, 2);
+  assert.ok(injectedFiles.every(f => f.startsWith('gemini-edit/')));
+
+  let submitSends = 0;
+  let submitInjected = 0;
+  const chromeSubmit = {
+    runtime: { getManifest: () => ({ content_scripts: [{ js: ['content-scripts/loader.js'] }] }) },
+    tabs: {
+      get: async () => ({ id: 7, url: 'https://gemini.google.com/app/chat', status: 'complete' }),
+      sendMessage: async () => { submitSends++; return undefined; }
+    },
+    scripting: { executeScript: async () => { submitInjected++; } }
+  };
+  await assert.rejects(createPageClient(chromeSubmit).request(7, 'submit'), /Receiving end/);
+  assert.equal(submitSends, 1);
+  assert.equal(submitInjected, 0);
+});
+
+test('uploadFile receives 15s deadline and 17s send window', async () => {
+  const seen = [];
+  const chrome = browser({
+    sendMessage: async (_id, payload) => { seen.push(payload); return { ok: true, uploaded: true }; }
+  });
+  const now = Date.now();
+  await createPageClient(chrome).request(7, 'uploadFile', { name: 'proj.zip', mimeType: 'application/zip', base64: 'QQ==' });
+  assert.ok(seen[0].deadline >= now + 14000 && seen[0].deadline <= Date.now() + 16000);
+});

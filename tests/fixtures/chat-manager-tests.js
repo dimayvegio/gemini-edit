@@ -268,5 +268,19 @@
     assert(toggled === 0, 'Expected visible collapsed rail without conversations not to be toggled');
   });
 
+  await test('prefixExisting replaces raw Gemini Edit request header with concise fallbackTitle and caps long titles', async () => {
+    const dom = buildGeminiDom();
+    dom.addConv('convRaw', '[Gemini Edit request: df670749-2290-4355-872d-d18a7887b4ef] Answer the latest user request...');
+    const rawRes = await GeminiEditChatManager.renameChat({
+      conversationUrl: 'https://gemini.google.com/app/convRaw',
+      prefixExisting: true,
+      fallbackTitle: 'Phân tích và đề xuất giải pháp tối ưu cho file SVA'
+    });
+    assert(rawRes.title === '[Gemini-Edit] : Phân tích và đề xuất giải pháp tối ưu cho file SVA');
+
+    const long = 'A'.repeat(90);
+    assert(GeminiEditTitlePrefix.prefixed(long) === '[Gemini-Edit] : ' + 'A'.repeat(57) + '…');
+  });
+
   document.getElementById('test-results').textContent = JSON.stringify({ results });
 })();

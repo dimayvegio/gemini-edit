@@ -94,7 +94,7 @@
   function generating() { return GeminiEditSendControls.generating(composer()); }
 
   function fillPrompt(requestId, prompt) {
-    if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || bytes(prompt) > 2 * 1024 * 1024 || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
+    if (!REQUEST_ID.test(requestId) || typeof prompt !== 'string' || bytes(prompt) > 256 * 1024 || !prompt.startsWith(marker(requestId))) throw new Error('Invalid edit request.');
     if (submittedRequests.has(requestId) || dom.users().some(element => dom.markerId(element) === requestId)) throw new Error('This request was already sent. Use its response, or capture a new edit in VS Code.');
     if (generating()) throw new Error('Gemini is still generating. Wait for it to finish.');
     const editor = composer();
@@ -251,7 +251,23 @@
     const response = matchingResponses.at(-1);
     if (!response) return { found: false, busy, blocks: [], ...matched, message: 'Request found. Waiting for its response container.' };
     const completion = dom.completion(response);
-    if (busy || completion === 'streaming') return { found: true, busy: true, completion:'streaming', blocks: [], ...matched, message: 'Gemini is generating. The full answer will be collected when it finishes.' };
+    if (busy || completion === 'streaming') {
+      let partialText = '';
+      if (exact && typeof GeminiEditReplyFormat !== 'undefined') {
+        try {
+          const md = dom.responseParts(response).map(GeminiEditReplyFormat.toMarkdown).filter(Boolean).join('\n\n');
+          if (md) {
+            if (bytes(md) <= MAX_TEXT) partialText = md;
+            else {
+              let end = Math.min(md.length, MAX_TEXT);
+              while (end > 0 && bytes(md.slice(0, end)) > MAX_TEXT) end = Math.floor(end * 0.8);
+              partialText = md.slice(0, end);
+            }
+          }
+        } catch { partialText = ''; }
+      }
+      return { found: true, busy: true, completion:'streaming', blocks: [], ...matched, ...(partialText ? { partialText } : {}), message: 'Gemini is generating. The full answer will be collected when it finishes.' };
+    }
     // Read only the presented answer, not accessibility headings or hidden drafts.
     const parts = dom.responseParts(response);
     if(exact&&collectMetrics&&completion==='finished'){
@@ -335,7 +351,136 @@
     }
     throw Error((clicked?'Chưa xác nhận được lựa chọn Nhiệm vụ.':'Không tìm thấy cặp nút Cuộc trò chuyện / Nhiệm vụ.')+' Kiểm tra Gemini Web hoặc tắt geminiEdit.preferTasks.');
   }
-  const api = { selectTasks, composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
+  let uploadReceipt=null;
+  const uploadError=msg=>Object.assign(Error(msg),{code:'UPLOAD_FAILED'});
+  function attachments(){
+    const selector='uploader-file-preview, file-preview, .file-chip, .attachment-chip, [data-test-id*="file-preview"], [data-testid*="file-preview"]';
+    return [...document.querySelectorAll(selector)].filter(el=>visible(el) &&
+      !el.closest('user-query, model-response, nav, [role="navigation"], [role="menu"]') &&
+      !el.parentElement?.closest(selector));
+  }
+  function matchingPreview(name){
+    const chips=attachments();
+    if(!chips.length)return null;
+    const el=chips[0];
+    const labels=[el,...el.querySelectorAll('[aria-label],[title],span,[data-file-name]')].flatMap(node=>[
+      node.textContent,node.getAttribute('title'),node.getAttribute('aria-label'),node.getAttribute('data-file-name')
+    ]);
+    const matches=labels.some(value=>value?.trim()===name);
+    if(chips.length!==1 || !matches)throw uploadError('Unexpected attachment. Remove other files before retrying.');
+    const failed='[aria-invalid="true"],[data-state="error"],.upload-error,[role="alert"]';
+    if(el.matches(failed)||el.querySelector(failed))throw uploadError('Gemini reported an upload error.');
+    const pending='[aria-busy="true"],[role="progressbar"],progress,mat-spinner,mat-progress-spinner,[data-state="uploading"]';
+    if(el.matches(pending)||el.querySelector(pending))return null;
+    return el;
+  }
+  function verifyAttachment(message){
+    const name=message.attachmentName;
+    if(!name){
+      if(attachments().length)throw uploadError('Remove unrelated attachments before sending.');
+      return;
+    }
+    if(!uploadReceipt || uploadReceipt.id!==message.requestId || uploadReceipt.name!==name ||
+       matchingPreview(name)!==uploadReceipt.chip)throw uploadError('ZIP is missing or changed. Retry the upload.');
+  }
+  async function uploadFile({ requestId, verify=()=>{}, name, mimeType = 'application/zip', base64, deadline = Date.now() + 15000 } = {}) {
+    if (typeof name !== 'string' || !name.trim() || name.length > 160 || /[\\/\x00-\x1f\x7f]/.test(name)) {
+      throw Object.assign(new Error('Invalid upload file name.'), { code: 'UPLOAD_FAILED' });
+    }
+    if (typeof base64 !== 'string' || !base64 || base64.length > 6 * 1024 * 1024) {
+      throw Object.assign(new Error('Invalid upload file payload.'), { code: 'UPLOAD_FAILED' });
+    }
+    const editor = composer();
+    if (!editor) throw Object.assign(new Error('Cannot find Gemini’s message box before uploading file.'), { code: 'UPLOAD_FAILED' });
+    const attachmentPresent=()=>{
+      verify();
+      const chip=matchingPreview(name);
+      if(!chip)return false;
+      uploadReceipt={id:requestId,name,chip};
+      return true;
+    };
+    if(attachments().length){
+      if(!requestId)throw uploadError('Remove existing attachments before uploading.');
+      verifyAttachment({requestId,attachmentName:name});
+      return {uploaded:true,alreadyAttached:true,name};
+    }
+    uploadReceipt=null;
+    verify();
+    const bin = atob(base64);
+    const bytesOut = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytesOut[i] = bin.charCodeAt(i);
+    const file = new File([bytesOut], name, { type: mimeType || 'application/zip' });
+    const dt = new DataTransfer();
+    dt.items.add(file);
+
+    const until = Math.min(deadline, Date.now() + 15000);
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    const checkUntil = async (limit) => {
+      while (Date.now() < limit || (Date.now()<until && attachments().length)) {
+        if (attachmentPresent()) return true;
+        await wait(120);
+      }
+      return attachmentPresent();
+    };
+
+    const inputs = [...document.querySelectorAll('input[type="file"]')]
+      .filter(el => !el.disabled && !el.closest('nav, [role="dialog"], user-query, model-response'));
+    if (inputs.length) {
+      const targetInput = inputs.find(el => !el.accept || el.accept.includes('zip') || el.accept.includes('*')) || inputs[0];
+      targetInput.files = dt.files;
+      targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+      targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+      if (await checkUntil(Math.min(until, Date.now() + 3000))) return { uploaded: true, name };
+    }
+
+    if (attachmentPresent()) return { uploaded: true, name };
+    if(attachments().length)throw uploadError('Upload still pending.');
+    const dropTarget = editor.closest('input-area-v2, .input-area-container, form') || editor;
+    for (const type of ['dragenter', 'dragover', 'drop']) {
+      try {
+        dropTarget.dispatchEvent(new DragEvent(type, { bubbles: true, cancelable: true, dataTransfer: dt }));
+      } catch {}
+    }
+    if (await checkUntil(Math.min(until, Date.now() + 2000))) return { uploaded: true, name };
+
+    if (attachmentPresent()) return { uploaded: true, name };
+    try {
+      editor.focus();
+      editor.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt }));
+    } catch {}
+    if (await checkUntil(Math.min(until, Date.now() + 2000))) return { uploaded: true, name };
+
+    if (attachmentPresent()) return { uploaded: true, name };
+    // Fallback: click composer "+" / Upload button if Gemini only mounts input[type="file"] lazily (never click menu items).
+    const area = editor.closest('input-area-v2, .input-area-container, form') || editor.closest('rich-textarea')?.parentElement || editor.parentElement || editor;
+    const uploadBtn = [...area.querySelectorAll('button, [role="button"]')]
+      .find(el => visible(el) && !el.closest('nav, [role="dialog"], user-query, model-response') && !el.matches(':disabled,[aria-disabled="true"],.send-button') && (
+        el.matches('[data-test-id*="upload"], [data-testid*="upload"]') ||
+        /^(?:upload|add files?|attach|open upload file menu|tải tệp.*|thêm tệp|đính kèm|mở trình đơn tải tệp.*|\+)$/i.test(((el.getAttribute('aria-label') || el.getAttribute('title') || el.textContent || '').trim()))
+      ));
+    if (uploadBtn) {
+      uploadBtn.click();
+      await wait(250);
+      const lazyInputs = [...document.querySelectorAll('input[type="file"]')]
+        .filter(el => !el.disabled && !el.closest('nav, [role="dialog"], user-query, model-response'));
+      if (lazyInputs.length) {
+        const targetInput = lazyInputs.find(el => !el.accept || el.accept.includes('zip') || el.accept.includes('*')) || lazyInputs[0];
+        targetInput.files = dt.files;
+        targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+        targetInput.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+      const openMenu = [...document.querySelectorAll('[role="menu"]')].find(el => visible(el));
+      if (openMenu) {
+        for (const type of ['keydown', 'keyup']) {
+          openMenu.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+          document.dispatchEvent(new KeyboardEvent(type, { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true }));
+        }
+      }
+    }
+    if (await checkUntil(until)) return { uploaded: true, name };
+    throw Object.assign(new Error('Could not verify file upload in Gemini. Attach ' + name + ' manually or check Gemini UI.'), { code: 'UPLOAD_FAILED' });
+  }
+  const api = { selectTasks, uploadFile, composer, draftText: () => { const editor = composer(); return editor instanceof HTMLTextAreaElement ? editor.value : text(editor); }, generating, fillPrompt, submitPrompt, replyFor };
   function assertSession(message) {
     if (message.expectedUrl === undefined) return;
     const u = new URL(location.href);
@@ -369,6 +514,25 @@
           return true;
         case 'account': result = { url: location.href, email: accountEmail() }; break;
         case 'prepare': assertSession(message); assertTool(message); result = fillPrompt(message.requestId, message.prompt); break;
+        case 'verifyUpload':
+          assertSession(message);
+          verifyAttachment(message);
+          result={verified:true};
+          break;
+        case 'uploadFile':
+          assertSession(message);
+          void uploadFile({
+            requestId: message.requestId,
+            verify: ()=>{
+              assertSession(message);
+              if(api.draftText().replace(/\n$/,'')!==message.prompt?.replace(/\n$/,''))throw uploadError('Upload draft changed.');
+            },
+            name: message.name,
+            mimeType: message.mimeType,
+            base64: message.base64,
+            deadline: Math.min(Date.now() + 15000, Number.isFinite(message.deadline) ? message.deadline : Infinity)
+          }).then(value => sendResponse({ ok: true, ...value }), error => sendResponse({ ok: false, error: error.message, code: error.code }));
+          return true;
         case 'selectTasks':
           void selectTasks(()=>assertSession(message)).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message}));
           return true;
@@ -380,7 +544,7 @@
           void GeminiEditToolPicker.ensure({composer,generating,preference:message.preference,guard:()=>assertSession(message),deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
         case 'waitForSend':
-          void waitForSend(message.requestId, message.prompt, message.deadline, () => {assertSession(message);assertTool(message);}).then(
+          void waitForSend(message.requestId, message.prompt, message.deadline, () => {assertSession(message);assertTool(message);verifyAttachment(message);}).then(
             (value) => sendResponse({ ok: true, ...value }),
             (error) => sendResponse({ ok: false, error: error.message, code: error.code })
           );
@@ -394,6 +558,7 @@
           }
           assertSession(message);
           assertTool(message);
+          verifyAttachment(message);
           result=submitPrompt(message.requestId,message.prompt,message.clickBy);
           break;
         }
@@ -407,7 +572,7 @@
           void GeminiEditChatManager.listManagedChats({deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
         case 'renameChat':
-          void GeminiEditChatManager.renameChat({waitForWindow:message.waitForWindow===true,prefixExisting:message.prefixExisting===true,conversationUrl:message.conversationUrl,title:message.title,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          void GeminiEditChatManager.renameChat({waitForWindow:message.waitForWindow===true,prefixExisting:message.prefixExisting===true,fallbackTitle:typeof message.fallbackTitle==='string'?message.fallbackTitle:'',conversationUrl:message.conversationUrl,title:message.title,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
         case 'deleteChat':
           void GeminiEditChatManager.deleteChat({waitForWindow:message.waitForWindow===true,conversationUrl:message.conversationUrl,title:message.title,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));

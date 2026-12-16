@@ -282,7 +282,7 @@
     }
   }
 
-  async function renameChat({ doc = document, waitForWindow = false, prefixExisting = false, conversationUrl = '', title = '', deadline = Date.now() + 10000 } = {}) {
+  async function renameChat({ doc = document, waitForWindow = false, prefixExisting = false, fallbackTitle = '', conversationUrl = '', title = '', deadline = Date.now() + 10000 } = {}) {
     if (waitForWindow) {
       const ready = await waitUntil(() => !doc.hidden && doc.defaultView.innerHeight > 240 && doc.defaultView.innerWidth > 320,
         Math.min(deadline,Date.now()+2000));
@@ -300,7 +300,7 @@
       if (!item) throw error('Gemini conversation not found in sidebar.');
       if (prefixExisting) {
         if (!item.title) throw error('Waiting for the Gemini conversation title.');
-        title = root.GeminiEditTitlePrefix.prefixed(item.title);
+        title = root.GeminiEditTitlePrefix.prefixed(item.title, fallbackTitle);
       }
       title = cleanTitle(title);
       if (!MANAGED_TITLE.test(title)) throw error('Invalid managed chat title.');
@@ -319,7 +319,7 @@
         const original=cleanTitle(input.value);
         if(original!==item.title && !original.startsWith(item.title.replace(/…$/, '')))
           throw error('Tên trong hộp thoại không khớp với cuộc trò chuyện đã chọn.');
-        title=root.GeminiEditTitlePrefix.prefixed(original);
+        title=root.GeminiEditTitlePrefix.prefixed(original, fallbackTitle);
         if(input.maxLength>0 && title.length>input.maxLength)throw error('Tên sau khi thêm tiền tố vượt giới hạn '+input.maxLength+' ký tự của Gemini.');
       }
       input.focus();

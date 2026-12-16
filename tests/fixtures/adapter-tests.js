@@ -43,6 +43,28 @@
   preview.replaceWith(preview.cloneNode(true));
   results.push({name:'a replaced attachment with the same name is rejected',ok:(await verifyZip()).ok===false});
   document.querySelector('uploader-file-preview')?.remove();
+  const scoped='demo-project-'+id+'.zip';
+  await api.uploadFile({requestId:id,name:scoped,base64:btoa('PKdemo')});
+  const verifyScoped=(requestId=id)=>new Promise(resolve=>globalThis.messageListener(
+    {source:'gemini-edit',type:'verifyUpload',requestId,attachmentName:scoped},{id:'test-extension'},resolve));
+  const nextChip=document.createElement('uploader-file-preview');
+  nextChip.innerHTML='<span>'+scoped.slice(0,-4)+'</span> <span>.zip</span> · 1,2 MB';
+  document.querySelector('uploader-file-preview').replaceWith(nextChip);
+  results.push({name:'request-specific ZIP survives remount and split extension with localized size',ok:(await verifyScoped()).verified===true});
+  nextChip.textContent=scoped+' (12 KiB)';
+  results.push({name:'ZIP and size in one label',ok:(await verifyScoped()).verified===true});
+  results.push({name:'same chip cannot cross requests',ok:(await verifyScoped(other)).ok===false});
+  nextChip.setAttribute('data-file-name','other.zip');
+  results.push({name:'conflicting filename blocks a matching display label',ok:(await verifyScoped()).ok===false});
+  nextChip.removeAttribute('data-file-name');
+  nextChip.innerHTML='<span>'+scoped+'</span>.exe';
+  results.push({name:'filename fragment cannot authorize a different extension',ok:(await verifyScoped()).ok===false});
+  nextChip.textContent=scoped;
+  nextChip.setAttribute('data-file-id','first');
+  await verifyScoped();
+  nextChip.setAttribute('data-file-id','second');
+  results.push({name:'changed file identifier blocks a same-name replacement',ok:(await verifyScoped()).ok===false});
+  nextChip.remove();
   upInput.remove();
   const plusBtn=document.createElement('button');
   plusBtn.setAttribute('aria-label','Add files');

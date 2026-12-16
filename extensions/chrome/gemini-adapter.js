@@ -363,15 +363,24 @@
     const chips=attachments();
     if(!chips.length)return null;
     const el=chips[0];
-    const labels=[el,...el.querySelectorAll('[aria-label],[title],span,[data-file-name]')].flatMap(node=>[
-      node.textContent,node.getAttribute('title'),node.getAttribute('aria-label'),node.getAttribute('data-file-name')
-    ]);
-    const matches=labels.some(value=>value?.trim()===name);
-    if(chips.length!==1 || !matches)throw uploadError('Unexpected attachment. Remove other files before retrying.');
+    if(chips.length!==1)throw uploadError('Unexpected attachments. Remove other files before retrying.');
     const failed='[aria-invalid="true"],[data-state="error"],.upload-error,[role="alert"]';
     if(el.matches(failed)||el.querySelector(failed))throw uploadError('Gemini reported an upload error.');
     const pending='[aria-busy="true"],[role="progressbar"],progress,mat-spinner,mat-progress-spinner,[data-state="uploading"]';
     if(el.matches(pending)||el.querySelector(pending))return null;
+    const nodes=[el,...el.querySelectorAll('[aria-label],[title],[data-file-name],span')];
+    const names=nodes.map(node=>node.getAttribute('data-file-name')).filter(Boolean);
+    const matches=value=>{
+      const label=value?.trim().replace(/\s+\.zip(?=$|\s|[·•(])/i,'.zip');
+      if(!label?.startsWith(name))return false;
+      const rest=label.slice(name.length);
+      return !rest || /^(?:\s+|[·•(])[\s·•(]*\d+(?:[.,]\d+)?\s*(?:bytes?|[kmgt]?i?b)\s*\)?$/i.test(rest);
+    };
+    // A filename fragment in a child span cannot override a conflicting name.
+    const labels=nodes.flatMap(node=>[node.getAttribute('title'),node.getAttribute('aria-label')]);
+    const ok=names.length ? names.every(value=>value.trim()===name)
+      : matches(el.textContent) || labels.some(matches);
+    if(!ok)throw uploadError('Unexpected attachment. Check the uploaded filename before retrying.');
     return el;
   }
   function verifyAttachment(message){
@@ -380,8 +389,16 @@
       if(attachments().length)throw uploadError('Remove unrelated attachments before sending.');
       return;
     }
-    if(!uploadReceipt || uploadReceipt.id!==message.requestId || uploadReceipt.name!==name ||
-       matchingPreview(name)!==uploadReceipt.chip)throw uploadError('ZIP is missing or changed. Retry the upload.');
+    const receipt=uploadReceipt;
+    if(!receipt || receipt.id!==message.requestId || receipt.name!==name)
+      throw uploadError('ZIP is missing or changed. Retry the upload.');
+    const chip=matchingPreview(name);
+    const unique=/^[0-9a-f-]{36}$/i.test(receipt.id) && name.endsWith('-'+receipt.id+'.zip');
+    if(!chip || (chip!==receipt.chip && !unique) ||
+       (receipt.fileId && receipt.fileId!==chip.getAttribute('data-file-id')))
+      throw uploadError('ZIP is missing or changed. Retry the upload.');
+    receipt.chip=chip;
+    receipt.fileId ||= chip.getAttribute('data-file-id');
   }
   async function uploadFile({ requestId, verify=()=>{}, name, mimeType = 'application/zip', base64, deadline = Date.now() + 15000 } = {}) {
     if (typeof name !== 'string' || !name.trim() || name.length > 160 || /[\\/\x00-\x1f\x7f]/.test(name)) {
@@ -396,7 +413,7 @@
       verify();
       const chip=matchingPreview(name);
       if(!chip)return false;
-      uploadReceipt={id:requestId,name,chip};
+      uploadReceipt={id:requestId,name,chip,fileId:chip.getAttribute('data-file-id')};
       return true;
     };
     if(attachments().length){

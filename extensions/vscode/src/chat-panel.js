@@ -523,6 +523,8 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     if(prepared.preferTasks)prepared.requestedModel=message.requestedModel==='hydrogen'?'hydrogen':'neon';
     configure(prepared,ws,requestVirtual,project,workspaceCatalog);
     if(zipData){
+      // A request-specific name lets the browser recognize a re-rendered chip.
+      zipData.name=zipData.name.slice(0,-4)+'-'+prepared.id+'.zip';
       prepared.fileUpload=zipData;
       prepared.zipRoots=ws.workspaceFolders.map(f=>f.uri.toString()).join('|');
       const kb=Math.max(1,Math.round(zipData.bytes/1024));

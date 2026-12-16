@@ -530,7 +530,8 @@ test('workingSet, openMultiDiff, and explicit ZIP preview with removal and retry
   const jobId=s.state().draft.id;
   await s.call({type:'send',id:jobId});
   const queued=s.bridge.jobs.get(jobId);
-  assert.ok(queued.fileUpload);
+  assert.ok(queued.fileUpload.name.endsWith('-'+queued.id+'.zip'));
+  assert.ok(queued.prompt.includes(queued.fileUpload.name));
   assert.equal(queued.instruction,'Phân tích');
   queued.status='failed';queued.fileUpload=null;
   await s.call({type:'retryFailed',id:queued.id});

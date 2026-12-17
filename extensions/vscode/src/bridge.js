@@ -444,6 +444,7 @@ class Bridge extends EventEmitter {
           return reply(409, {error:'Gemini conversation or account does not match this delivery.'});
         }
         if (d.observedUrl !== url || d.readTabId !== body.tabId) {
+          this.sessionRoutes.set(job.sessionId,url);
           d.observedUrl = url;
           d.readTabId = body.tabId;
           this.changed(job);

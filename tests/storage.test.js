@@ -144,3 +144,20 @@ test('no remote deletion on applying edits, changed URL, pending work or uncerta
   assert.equal(b.remoteDeletions[0].sessionId,id);
   assert.throws(()=>sessions.get(id));
 });
+
+test('restart retains only exact observed first turns in the original account and keeps Tasks',()=>{
+  const sessions=createSessions(),id=sessions.active;
+  sessions.get().tasks=true;
+  const job=makeConversation({kind:'chat',sessionId:id,instruction:'first'});
+  const url='https://gemini.google.com/u/2/app/abc';
+  Object.assign(job,{status:'delivered',send:{state:'sent'},delivery:{url:'https://gemini.google.com/u/2/app',observedUrl:url}});
+  const jobs=new Map([[job.id,job]]);
+  const copy=createSessions(),b=new Bridge({});
+  restore(snapshot(sessions,jobs),copy,b);
+  assert.equal(copy.get().anchor,job.id);
+  assert.equal(copy.get().tasks,true);
+  assert.equal(copy.get().url,url);
+  assert.equal(b.jobs.get(job.id).status,'cancelled');
+  job.delivery.observedUrl=url.replace('/2/','/1/');
+  assert.equal(snapshot(sessions,jobs).chats.items[0].uncertain,true);
+});

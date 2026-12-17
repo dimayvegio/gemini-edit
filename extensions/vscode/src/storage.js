@@ -20,7 +20,17 @@ function snapshot(sessions,jobs){
     if(!chat||!isConversation(job))continue;
     const {id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt}=job;
     const interrupted=['pending','delivered','tool-confirm'].includes(job.status);
-    if(interrupted&&job.delivery&&!chat.url&&job.send?.state!=='not-sent')chat.uncertain=true;
+    if(interrupted && job.delivery && !chat.url && job.send?.state!=='not-sent'){
+      // Only /reconnect can set observedUrl, after matching the exact posted request.
+      const observed=job.delivery.observedUrl;
+      if(observed && route(observed)===observed && ['sent','attempted','uncertain'].includes(job.send?.state)
+        && job.delivery.url?.replace(/\/$/,'')===observed.slice(0,observed.lastIndexOf('/'))
+        && !chats.items.some(other=>other.url===observed)){
+        chat.url=observed;
+        chat.anchor=job.id;
+        chat.uncertain=false;
+      }else chat.uncertain=true;
+    }
     turns.push({contextLabels:job.contextLabels,id,sessionId,kind,instruction,requestedTool,requestedModel,createdAt,
       status:interrupted?'cancelled':job.status,reply:job.reply||'',
       interrupted:interrupted||job.interrupted===true,

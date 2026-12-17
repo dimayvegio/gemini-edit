@@ -174,3 +174,22 @@ test('legacy encrypted histories retain an exact previous request marker per cha
   b.add(next);
   assert.equal(require('../extensions/vscode/src/model').publicJob(next).previousAnchor,previous.id);
 });
+
+test('encrypted pending deletions resume once and claimed or expired deletions never replay',async()=>{
+  const context=memory(),store=await openStorage(context,fail),sessions=createSessions();
+  const b=new Bridge({sessions}),url='https://gemini.google.com/u/1/app/abc';
+  b.queueRemoteDelete(url,require('node:crypto').randomUUID());
+  store.save(sessions,b.jobs,b.revision,b.remoteDeletions);
+  assert.equal(await store.flush(),true);
+  assert.doesNotMatch([...context.state.values()].join(),/gemini.google/);
+  const data=(await openStorage(context,fail)).data;
+  const restored=new Bridge({});
+  restore(data,createSessions(),restored);
+  assert.deepEqual(restored.remoteDeletions,b.remoteDeletions);
+  for(const changes of [{claimed:true},{createdAt:1}]){
+    const next=new Bridge({});
+    const interrupted=restore({...data,deletions:[{...data.deletions[0],...changes}]},createSessions(),next);
+    assert.equal(next.remoteDeletions.length,0);
+    assert.deepEqual(interrupted,[url]);
+  }
+});

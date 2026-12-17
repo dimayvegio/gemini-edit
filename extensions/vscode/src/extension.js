@@ -531,7 +531,13 @@ async function activate(context) {
   try {
     bridge = new Bridge({ token, sessions:chat.sessions, retainHistory:!!storage, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
     if(saved)bridge.auth.notBefore=Date.now();
-    restore(storage?.data,chat.sessions,bridge);
+    const interrupted=restore(storage?.data,chat.sessions,bridge);
+    if(interrupted?.length)void vscode.window.showWarningMessage('Gemini Edit: Deletion expired or may already have been attempted. Verify in Gemini: '+interrupted.join(' '));
+    bridge.persistDeletion=async()=>{
+      if(!storage)return false;
+      storage.save(chat.sessions,bridge.jobs,bridge.revision,bridge.remoteDeletions);
+      return await storage.flush()===true;
+    };
     bridge.on('revoked',()=>{
       bridge.revocation=storage?.forget();
       bridge.revocation?.catch(report);

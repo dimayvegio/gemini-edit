@@ -141,7 +141,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     let bridge;
     try { bridge = requireBridge(); } catch { return; }
     sessions.sync(bridge.jobs);
-    storage?.save(sessions,bridge.jobs,bridge.revision);
+    storage?.save(sessions,bridge.jobs,bridge.revision,bridge.remoteDeletions);
     if (!panel) return;
     // A queue acknowledgement is not a permanent notice. Once Chrome has
     // reported progress, let the turn show its real status (or its answer).

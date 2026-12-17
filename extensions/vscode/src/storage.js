@@ -11,7 +11,7 @@ function archiveTurn(job){
     contextLabels:job.contextLabels,filename:job.filename,archived:true,hadDiff:!!job.childIds?.length||job.hadDiff===true,
     interrupted:job.interrupted===true,prompt:'',targets:[],childIds:[],delivery:null};
 }
-function snapshot(sessions,jobs){
+function snapshot(sessions,jobs,deletions=[]){
   const chats=sessions.snapshot();
   const byId=new Map(chats.items.map(item=>[item.id,item]));
   const turns=[];
@@ -36,7 +36,7 @@ function snapshot(sessions,jobs){
       interrupted:interrupted||job.interrupted===true,
       hadDiff:!!job.childIds?.length||job.hadDiff===true});
   }
-  return {chats,turns};
+  return {chats,turns,deletions:deletions.map(item=>({...item}))};
 }
 function restore(data,sessions,bridge){
   if(!data)return;
@@ -62,6 +62,20 @@ function restore(data,sessions,bridge){
       archived:true,filename:kind==='chat'?'Chat':'Multi-file agent',prompt:'',targets:[],childIds:[],delivery:null,
       error:interrupted?'Interrupted by restart. Check Gemini before sending again.':hadDiff?'Previous diffs expired. Check your files before requesting new edits.':''});
   }
+  const interrupted=[];
+  if(Array.isArray(data.deletions)){
+    for(const item of data.deletions.slice(0,30)){
+      if(!item || !isId(item.id) || !isId(item.sessionId) || !item.url || route(item.url)!==item.url ||
+        (item.anchor && !isId(item.anchor)) || !Number.isSafeInteger(item.createdAt) || ids.has(item.sessionId) ||
+        urls.has(item.url) || bridge.remoteDeletions.some(x=>x.id===item.id||x.url===item.url))continue;
+      // An interrupted confirmation is never replayed, even after a browser restart.
+      if(item.claimed || Date.now()-item.createdAt>86400000 || item.createdAt>Date.now()){
+        interrupted.push(item.url);
+        continue;
+      }
+      bridge.remoteDeletions.push({...item});
+    }
+  }
   // Older snapshots lack titleSource. Keep custom names distinct from the first prompt.
   sessions.restore({...chats,items:chats.items.map(item=>{
     if(item.url && !item.anchor){
@@ -76,6 +90,7 @@ function restore(data,sessions,bridge){
   })});
   for(const item of chats.items)if(item.url)bridge.sessionRoutes.set(item.id,item.url);
   for(const [id,job] of jobs)bridge.jobs.set(id,job);
+  return interrupted;
 }
 
 async function openStorage(context,report){
@@ -106,22 +121,23 @@ async function openStorage(context,report){
     pair,data,
     remember:(token,port,preferred)=>secrets.store(pairing,JSON.stringify({token,port,preferred})),
     forget:()=>secrets.delete(pairing),
-    save(sessions,jobs,version){
+    save(sessions,jobs,version,deletions=[]){
       if(disabled)return;
       const current=JSON.stringify(sessions.snapshot());
       if(version!==undefined&&revision===version&&metadata===current)return;
       revision=version;
       metadata=current;
-      const json=JSON.stringify(snapshot(sessions,jobs));
+      const json=JSON.stringify(snapshot(sessions,jobs,deletions));
       if(json===last)return;
       last=json;
       pending=pending.then(async()=>{
         const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);
         const body=Buffer.concat([cipher.update(json,'utf8'),cipher.final()]);
         await workspaceState.update(HISTORY,Buffer.concat([iv,cipher.getAuthTag(),body]).toString('base64'));
+        return true;
       }).catch(error=>{last=revision=undefined;report(error);});
     },
-    flush:()=>pending
+    flush:()=>disabled?Promise.resolve(false):pending
   };
 }
 module.exports={openStorage,snapshot,restore,archiveTurn,MAX_TURNS};

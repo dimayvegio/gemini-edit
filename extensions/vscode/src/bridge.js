@@ -27,6 +27,8 @@ function routeAccount(value) {
 // Never forward raw page messages or DOM content to the editor.
 function deletionReason(error) {
   if(typeof error!=='string')return;
+  if(/verify the Google account|original account|account binding|prior chat marker/i.test(error))return 'Verify your Google account and open the original Gemini conversation.';
+  if(/persist deletion|no longer authorized|not authorized by VS Code/i.test(error))return 'Deletion was not authorized or may already have been attempted.';
   if(/confirmation|delete action|dialog/i.test(error))return 'Gemini could not verify the Delete dialog.';
   if(/menu button|conversation menu|sidebar|đổi tên/i.test(error))return 'Gemini could not open the chat menu.';
   if(/exact Gemini conversation|verify conversation deletion/i.test(error))return 'Could not confirm removal of the exact chat from the sidebar.';
@@ -104,6 +106,7 @@ class Bridge extends EventEmitter {
     this.auth.rotate();
     for (const {res} of this.sseClients) res.end();
     this.sseClients.clear();
+    this.remoteDeletions.length=0;
     this.emit('revoked');
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
@@ -148,6 +151,7 @@ class Bridge extends EventEmitter {
         if(chat.uncertain || chat.url!==job.sessionUrl)throw Error('Chat context changed. Reopen the chat before sending.');
         job.previousAnchor=chat.anchor;
       }
+      if(job.sessionUrl && this.remoteDeletions.some(item=>item.url===job.sessionUrl))throw Error('Deletion is pending for this conversation.');
       const bound=this.sessionRoutes.get(job.sessionId);
       if(bound&&job.sessionUrl!==bound)throw Error('Chat context changed. Reopen the chat before sending.');
       if(job.sessionUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===job.sessionUrl))throw Error('Gemini conversation belongs to another chat.');
@@ -299,7 +303,7 @@ class Bridge extends EventEmitter {
         this.expireUncommittedClaims(this.lastSeen);
         const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true, supportsStream: true, supportsFileUpload: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
-        return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob), remoteDeletions: this.remoteDeletions,
+        return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob), remoteDeletions: this.remoteDeletions.filter(item=>!item.sessionId || url.searchParams.get('chatSafety')==='1'),
           titleRequests:this.sessions?.titleRequests().filter(item=>this.sessionRoutes.get(item.id)===item.url) });
       }
       const attachMatch = /^\/v1\/jobs\/([0-9a-f-]{36})\/attachment$/.exec(url.pathname);
@@ -389,6 +393,17 @@ class Bridge extends EventEmitter {
       const deleteMatch = /^\/v1\/remote-deletions\/([0-9a-f-]{36})$/.exec(url.pathname);
       if (req.method === 'POST' && deleteMatch) {
         const index = this.remoteDeletions.findIndex(item => item.id === deleteMatch[1]);
+        if(decoded?.claim===true){
+          const item=this.remoteDeletions[index];
+          if(!item || item.claimed || !item.sessionId || decoded.url!==item.url || decoded.sessionId!==item.sessionId ||
+             Date.now()-item.createdAt>86400000 || Date.now()<item.createdAt || this.sessions?.snapshot().items.some(x=>x.url===item.url))
+            return reply(409,{error:'Deletion no longer authorized.'});
+          item.claimed=true;
+          this.revision++;
+          const saved=await this.persistDeletion?.();
+          if(!saved || !this.remoteDeletions.includes(item))return reply(409,{error:'Cannot persist deletion state.'});
+          return reply(200,{granted:true});
+        }
         if (index >= 0) {
           const [removed] = this.remoteDeletions.splice(index, 1);
           const done=decoded?.done===true;

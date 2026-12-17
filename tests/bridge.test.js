@@ -353,3 +353,17 @@ test('remote delete feedback identifies the stage without displaying raw page er
     assert.doesNotMatch(JSON.stringify(result),/private-data/);
   }
 });
+
+test('remote delete claim is scoped, durable and single use',async t=>{
+  const {bridge,request}=await setup(t);
+  const url='https://gemini.google.com/u/0/app/abc',sessionId=require('node:crypto').randomUUID();
+  bridge.queueRemoteDelete(url,sessionId);
+  bridge.persistDeletion=async()=>true;
+  const path='/v1/remote-deletions/'+bridge.remoteDeletions[0].id;
+  const body={claim:true,sessionId,url};
+  assert.equal((await (await request('/v1/state')).json()).remoteDeletions.length,0);
+  assert.equal((await (await request('/v1/state?client=background&chatSafety=1')).json()).remoteDeletions.length,1);
+  assert.equal((await request(path,{...body,url:url+'x'})).status,409);
+  assert.equal((await request(path,body)).status,200);
+  assert.equal((await request(path,body)).status,409);
+});

@@ -126,7 +126,7 @@
     const composer=document.querySelector('.composer'),toolbar=document.querySelector('.toolbar');
     for(const width of [278,334,527,794]){
       composer.style.width=(width+26)+'px';
-      const controls=Array.from(toolbar.children);
+      const controls=Array.from(toolbar.children).filter(c=>!c.hidden);
       check('composer options align without overflow at '+width+'px',
         toolbar.clientWidth===width&&toolbar.scrollWidth<=toolbar.clientWidth&&controls.every(control=>control.clientHeight===controls[0].clientHeight));
     }
@@ -330,7 +330,16 @@
     document.querySelector('#workingSet .ws-close')?.click();
     check('clicking close button hides workingSet bar',$('workingSet').hidden);
     state('a',{workingSet:{parentId:'ws-3',mode:'applied',totalPlus:1,totalMinus:0,files:[{id:'a2',filename:'axi.sva',status:'applied',plus:1,minus:0,canUndo:true}]}});
+    for(const width of [278,334,527,794]){
+      composer.style.width=(width+26)+'px';
+      check('visible Show changes fits beside model at '+width,toolbar.scrollWidth<=toolbar.clientWidth&&$('showChanges').offsetTop===$('modelPreference').offsetTop);
+    }
+    composer.style.width='';
+    check('Show changes follows the model selector',$('modelPreference').nextElementSibling===$('showChanges'));
     check('hidden until explicitly reopened',$('workingSet').hidden&&!$('showChanges').hidden);
+    state('a');
+    check('Show changes hidden without diff',$('showChanges').hidden);
+    state('a',{workingSet:{parentId:'ws-3',mode:'applied',files:[{id:'a2',filename:'axi.sva',status:'applied'}]}});
     $('showChanges').click();
     check('reopen shows current changes',!$('workingSet').hidden&&$('workingSet').textContent.includes('axi.sva'));
     state('a');

@@ -74,7 +74,7 @@ body{font-size:13px;line-height:1.55;--soft:color-mix(in srgb,var(--fg) 6%,var(-
 .composer .toolbar select{max-width:145px;text-overflow:ellipsis;background:transparent}
 .composer .toolbar #mode{width:76px}
 .composer select option{background:var(--bg);color:var(--fg)}
-.composer .toolbar select:hover,.composer .toolbar #more:hover{background:var(--edge)}
+.composer .toolbar select:hover,.composer .toolbar #more:hover,.composer .toolbar #showChanges:hover{background:var(--edge)}
 .composer .toolbar #more{font-size:20px;padding:0;background:transparent}
 .composer .toolbar #sendDirect{padding:0;font-size:0;background:var(--accent);color:var(--vscode-button-foreground,white);border-radius:50%;width:30px;justify-self:end}
 #sendDirect::after{content:'↑';font-size:20px;font-weight:600}
@@ -115,7 +115,7 @@ body{font-size:13px;line-height:1.55;--soft:color-mix(in srgb,var(--fg) 6%,var(-
 .post-edit-list{display:flex;flex-direction:column;gap:3px;font-size:12px;max-height:140px;overflow:auto}
 
 .composer .toolbar:has(#showChanges:not([hidden])){grid-template-columns:30px minmax(58px,76px) minmax(58px,145px) minmax(80px,1fr) 32px}
-.composer .toolbar #showChanges{justify-self:start;color:var(--blue);white-space:nowrap;padding:0 4px}
+.composer .toolbar #showChanges{justify-self:start;color:var(--fg);background:transparent;white-space:nowrap;padding:0 6px}
 @container composer (max-width:320px){
   .composer .toolbar:has(#showChanges:not([hidden])){grid-template-columns:24px minmax(45px,1fr) minmax(56px,1.5fr) 28px 30px}
   .composer .toolbar #showChanges{font-size:0}

@@ -22,4 +22,18 @@ function removeHistory(bridge, parents, forgetSnapshots = () => {}) {
   if (ids.size) bridge.changed();
   return ids.size;
 }
-module.exports = {historyParents, historyEntries, removeHistory};
+function deleteConversation(bridge,sessions,id,expectedUrl,remote,forget){
+  const item=sessions.get(id);
+  const jobs=[...bridge.jobs.values()].filter(j=>j.sessionId===id);
+  if(item.url!==expectedUrl || jobs.some(j=>['pending','delivered','tool-confirm'].includes(j.status)))
+    throw Error('Chat changed or has an active request. Finish or cancel it before deleting.');
+  if(remote && (!expectedUrl || item.uncertain || bridge.sessionRoutes.get(id)!==expectedUrl ||
+    bridge.remoteDeletions.length>=30 || bridge.remoteDeletions.some(r=>r.url===expectedUrl)))
+    throw Error('Cannot verify the chat or deletion queue. No deletion was requested.');
+  const parents=historyParents(new Map(jobs.map(j=>[j.id,j])));
+  removeHistory(bridge,parents,forget);
+  sessions.remove(id);
+  if(remote && !bridge.queueRemoteDelete(expectedUrl,id))throw Error('Local chat removed. Gemini deletion not queued.');
+  return parents;
+}
+module.exports = {deleteConversation,historyParents, historyEntries, removeHistory};

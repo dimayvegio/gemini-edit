@@ -204,12 +204,12 @@ class Bridge extends EventEmitter {
     }
   }
 
-  queueRemoteDelete(url) {
+  queueRemoteDelete(url,sessionId) {
     const normalized = sessionRoute(url);
     if (!normalized || normalized !== url) return false;
     if (this.remoteDeletions.some(item => item.url === normalized)) return false;
-    if (this.remoteDeletions.length >= 30) this.remoteDeletions.shift();
-    this.remoteDeletions.push({ id: randomUUID(), url: normalized, createdAt: Date.now() });
+    if (this.remoteDeletions.length >= 30) return false;
+    this.remoteDeletions.push({ id: randomUUID(), url: normalized, ...(sessionId?{sessionId}:{}), createdAt: Date.now() });
     this.revision++;
     this.emit('change');
     return true;

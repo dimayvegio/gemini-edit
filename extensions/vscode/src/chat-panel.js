@@ -682,13 +682,16 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
         case 'deleteChat': {
           const bridge=requireBridge(),item=sessions.get(message.id);
           if(item.id===sessions.active?draft:chatContexts.get(item.id)?.draft)throw Error('Discard that chat’s prompt preview first.');
-          const parents=historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===item.id)));
+          const expectedUrl=item.url;
           if ([...bridge.jobs.values()].some(job=>job.sessionId===item.id && job.status==='delivered')) throw Error('Finish or cancel the current request before deleting this chat.');
           const buttons=item.url?['Delete in VS Code only','Delete in VS Code & Gemini']:['Delete in VS Code only'];
           const confirm=await vscode.window.showWarningMessage('Delete entire conversation?',{modal:true,detail:item.title+' — Unapproved proposals will be discarded. Applied changes are kept.'+(item.url?' Deleting in Gemini permanently removes every message in this conversation.':'')},...buttons);
           if(!buttons.includes(confirm)||panel!==owner||requireBridge()!==bridge)break;
-          const deleteRemote=confirm==='Delete in VS Code & Gemini'&&item.url&&bridge.queueRemoteDelete?.(item.url);
-          removeHistory(bridge,parents,security.forgetJobs);for(const id of parents)retryInputs.delete(id);const wasActive=sessions.active===item.id;sessions.remove(item.id);chatContexts.delete(item.id);
+          const deleteRemote=confirm==='Delete in VS Code & Gemini';
+          const wasActive=sessions.active===item.id;
+          const parents=require('./history').deleteConversation(bridge,sessions,item.id,expectedUrl,deleteRemote,security.forgetJobs);
+          for(const id of parents)retryInputs.delete(id);
+          chatContexts.delete(item.id);
           if(wasActive){const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];virtualSelected=saved?.virtualSelected||[];draft=saved?.draft||null;draftItems=saved?.draftItems||null;lastQueuedId=saved?.lastQueuedId||null;}
           notice=deleteRemote?'Chat deleted locally and queued for deletion in Gemini Web.':'Local chat deleted.';break;
         }

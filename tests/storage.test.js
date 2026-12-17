@@ -121,3 +121,26 @@ test('old chat turns survive snapshot eviction without keeping their context fil
   assert.deepEqual(oldest.targets,[]);
   assert.equal(bridge.jobs.size,25);
 });
+
+test('no remote deletion on applying edits, changed URL, pending work or uncertain chat',()=>{
+  const {deleteConversation}=require('../extensions/vscode/src/history');
+  const sessions=createSessions(),id=sessions.active,url='https://gemini.google.com/u/1/app/abc';
+  const b=new Bridge({sessions});sessions.get().url=url;b.sessionRoutes.set(id,url);
+  const j=makeConversation({kind:'chat',sessionId:id,instruction:'test'});
+  b.jobs.set(j.id,j);
+  const del=()=>deleteConversation(b,sessions,id,url,true);
+  assert.throws(del,/active request/);
+  j.status='completed';
+  const edit={id:'child',agentParentId:j.id,status:'applying'};
+  b.jobs.set(edit.id,edit);
+  assert.throws(del,/file edit/);
+  b.jobs.delete(edit.id);
+  sessions.get().uncertain=true;
+  assert.throws(del,/verify/);
+  sessions.get().uncertain=false;
+  assert.throws(()=>deleteConversation(b,sessions,id,url+'x',true),/changed/);
+  assert.equal(b.remoteDeletions.length,0);
+  del();
+  assert.equal(b.remoteDeletions[0].sessionId,id);
+  assert.throws(()=>sessions.get(id));
+});

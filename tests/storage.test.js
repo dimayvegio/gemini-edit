@@ -179,6 +179,7 @@ test('legacy encrypted histories retain an exact previous request marker per cha
 test('encrypted pending deletions resume once and claimed or expired deletions never replay',async()=>{
   const context=memory(),store=await openStorage(context,fail),sessions=createSessions();
   const b=new Bridge({sessions}),url='https://gemini.google.com/u/1/app/abc';
+  await store.remember(freshToken(),17373,17373);
   b.queueRemoteDelete(url,require('node:crypto').randomUUID());
   store.save(sessions,b.jobs,b.revision,b.remoteDeletions);
   assert.equal(await store.flush(),true);
@@ -234,4 +235,39 @@ test('missing or failed encrypted storage leaves the local conversation and jobs
     await deleteConversation(b,s,id,url,false);
     assert.throws(()=>s.get(id));
   }
+});
+
+test('revocation flushes an empty queue before forgetting pairing, even without a UI render',async()=>{
+  const context=memory(),store=await openStorage(context,fail),s=createSessions();
+  await store.remember(freshToken(),17373,17373);
+  const b=new Bridge({sessions:s});
+  b.queueRemoteDelete('https://gemini.google.com/u/1/app/abc',require('node:crypto').randomUUID());
+  store.save(s,b.jobs,b.revision,b.remoteDeletions);
+  await store.flush();
+  assert.equal((await openStorage(context,fail)).data.deletions.length,1);
+  const update=context.workspaceState.update;
+  let release;
+  context.workspaceState.update=async(k,v)=>{await new Promise(resolve=>{release=resolve});update(k,v)};
+  b.on('revoked',()=>{b.revocation=store.revoke(s,b.jobs,b.revision)});
+  b.rotatePairing();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.ok((await openStorage(context,fail)).pair);
+  release();
+  await b.revocation;
+  const reopened=await openStorage(context,fail);
+  assert.equal(reopened.pair,null);
+  assert.deepEqual(reopened.data.deletions,[]);
+  assert.equal(reopened.data.chats.active,s.active);
+});
+test('failed revocation write cannot restore the old queue after pairing is forgotten',async()=>{
+  const context=memory(),store=await openStorage(context,()=>{}),s=createSessions();
+  await store.remember(freshToken(),17373,17373);
+  store.save(s,new Map(),1,[{id:require('node:crypto').randomUUID(),sessionId:require('node:crypto').randomUUID(),createdAt:Date.now(),url:'https://gemini.google.com/app/abc'}]);
+  await store.flush();
+  context.workspaceState.update=async()=>{throw Error('write failed')};
+  await store.revoke(s,new Map(),2);
+  const reopened=await openStorage(context,fail);
+  assert.equal(reopened.pair,null);
+  assert.deepEqual(reopened.data.deletions,[]);
+  assert.equal(reopened.data.chats.active,s.active);
 });

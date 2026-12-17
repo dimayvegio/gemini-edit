@@ -99,6 +99,8 @@ async function openStorage(context,report){
   const {secrets,workspaceState}=context;
   const pairing='pair.v2.'+scope,keyName='history.v1.'+scope;
   const pair=JSON.parse(await secrets.get(pairing)||'null');
+  const owner=token=>token?createHash('sha256').update(token).digest('hex'):null;
+  let deletionOwner=owner(pair?.token);
   let data=null,key,disabled=false;
   try{
     const saved=workspaceState.get(HISTORY);
@@ -111,6 +113,9 @@ async function openStorage(context,report){
       const cipher=createDecipheriv('aes-256-gcm',key,bytes.subarray(0,12));
       cipher.setAuthTag(bytes.subarray(12,28));
       data=JSON.parse(Buffer.concat([cipher.update(bytes.subarray(28)),cipher.final()]).toString());
+      // Legacy histories have no owner tag. Never resume a deletion after unpairing.
+      if(data?.deletions?.length && (!deletionOwner ||
+        (data.deletionOwner!==undefined && data.deletionOwner!==deletionOwner)))data.deletions=[];
     }
   }catch{
     disabled=true;
@@ -119,15 +124,31 @@ async function openStorage(context,report){
   let pending=Promise.resolve(),last,revision,metadata;
   return {
     pair,data,
-    remember:(token,port,preferred)=>secrets.store(pairing,JSON.stringify({token,port,preferred})),
-    forget:()=>secrets.delete(pairing),
+    async remember(token,port,preferred){
+      await secrets.store(pairing,JSON.stringify({token,port,preferred}));
+      deletionOwner=owner(token);
+    },
+    async forget(){
+      deletionOwner=null;
+      await secrets.delete(pairing);
+    },
+    async revoke(sessions,jobs,version){
+      try{
+        this.save(sessions,jobs,version,[],true);
+        await this.flush();
+      }finally{
+        await this.forget();
+      }
+    },
     save(sessions,jobs,version,deletions=[],force=false){
       if(disabled)return;
       const current=JSON.stringify(sessions.snapshot());
       if(!force&&version!==undefined&&revision===version&&metadata===current)return;
       revision=version;
       metadata=current;
-      const json=JSON.stringify(snapshot(sessions,jobs,deletions));
+      const state=snapshot(sessions,jobs,deletions);
+      if(deletions.length)state.deletionOwner=deletionOwner;
+      const json=JSON.stringify(state);
       if(!force&&json===last)return;
       last=json;
       pending=pending.then(async()=>{

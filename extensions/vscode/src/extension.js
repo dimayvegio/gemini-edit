@@ -27,7 +27,7 @@ async function activate(context) {
   let storage;
   try { storage=await openStorage(context,report); }
   catch { report(Error('Workspace storage unavailable. Pairing and chat history are temporary.')); }
-  flush=()=>storage?.flush();
+  flush=()=>Promise.all([storage?.flush(),bridge?.revocation]);
   const preferred=vscode.workspace.getConfiguration('geminiEdit').get('port',17373);
   const saved=storage?.pair;
   const token=saved?.token||freshToken();
@@ -539,7 +539,7 @@ async function activate(context) {
       return await storage.flush()===true;
     };
     bridge.on('revoked',()=>{
-      bridge.revocation=storage?.forget();
+      bridge.revocation=storage?.revoke(chat.sessions,bridge.jobs,bridge.revision);
       bridge.revocation?.catch(report);
     });
     bridge.on('remoteDeleteResult', ({url,done,reason}) => {

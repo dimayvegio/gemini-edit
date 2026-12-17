@@ -107,13 +107,13 @@ class Bridge extends EventEmitter {
     for (const {res} of this.sseClients) res.end();
     this.sseClients.clear();
     this.remoteDeletions.length=0;
-    this.emit('revoked');
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
     for (const job of this.jobs.values()) {
       if (['pending', 'delivered', 'tool-confirm'].includes(job.status)) { job.status = 'cancelled'; job.pendingTool = null; job.fileUpload = null; job.streamText = ''; job.error = 'Pairing changed; capture and approve a new prompt.'; }
     }
     this.revision++;
+    this.emit('revoked');
     this.emit('change');
   }
 

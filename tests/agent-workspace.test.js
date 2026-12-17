@@ -382,3 +382,17 @@ test('review fixes: findReferences scoping and word match, gitInfo resilience, s
     {severity:1,range:{start:{line:1}},message:'ignored warning'}
   ]),[{line:11,message:'undeclared x'}]);
 });
+
+test('Agent follows local dependencies only inside its checked catalog',async()=>{
+  const {ws,index,security}=fixture();
+  const catalog=await projectContext(ws,security,'',null,index,true,{browse:true});
+  const job={kind:'agent',instruction:'review',prompt:'review',targets:[]};
+  configure(job,ws,[{catalog,coverage:[]}],false);
+  const call=(source,ignored)=>nextRead(job,{format:'json',text:JSON.stringify({readDependencies:source})},ws,index,ignored);
+  await assert.rejects(call('../top.sv'),/Blocked/);
+  assert.match((await call('src/top.sv')).prompt,/class apb_driver/);
+  assert.doesNotMatch((await call('src/top.sv',new Set(['src/defs.svh']))).prompt,/class apb_driver/);
+  const read=await nextRead(job,{format:'json',text:JSON.stringify({readFiles:['src/top.sv']})},ws,index);
+  Object.assign(job,read);
+  assert.match((await call('src/top.sv')).prompt,/class apb_driver/);
+});

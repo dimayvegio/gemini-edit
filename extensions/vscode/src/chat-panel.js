@@ -16,7 +16,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
   const {setting,createIndex}=require('./project-index');
   const {captureTerminal,projectMemory,trackTerminal}=require('./agent-workspace');
   const {configure,nextRead,buildToolContinuation,buildPatchRecovery}=require('./agent-steps');
-  const {createProjectZip}=require('./project-zip');
+  const {createProjectZip,chooseZipScope}=require('./project-zip');
   const ignoreKey='geminiEdit.ignoreContext.v1';
   const exclusions=()=>new Set(workspaceState?.get(ignoreKey,[])||[]);
   const memory=projectMemory(vscode.workspace,workspaceState);
@@ -514,7 +514,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       zipPriority.add(vscode.workspace.asRelativePath(activeUri, false).replaceAll('\\', '/'));
     }
     const zipData = hasZip ? await createProjectZip(ws, security, ignored, {
-      priorityPaths:zipPriority,
+      priorityPaths:zipPriority,scope:virtualSelected.find(x=>x.id==='project-zip')?.scope,
       onEmpty:({omissions})=>vscode.window.showQuickPick?.(omissions.map(x=>({label:x.path,description:x.reason})),
         {title:'No eligible ZIP files · skipped files and reasons'})
     }) : null;
@@ -585,7 +585,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       return;
     }
     if(item.kind==='agent')item.autoAccept=autoAccept;
-    retryInputs.set(item.id,{folders:virtualSelected.filter(v=>v.folder),providers:virtualSelected.filter(v=>!v.folder).map(v=>v.id),kind:item.kind,instruction:item.instruction,requestedTool:item.requestedTool||'chat',requestedModel:item.requestedModel??null,items:(draftItems||selected).map(entry=>({uri:entry.uri,label:entry.label,...(entry.target?{target:entry.target}:{})}))});
+    retryInputs.set(item.id,{customZip:virtualSelected.find(v=>v.scope && v.id==='project-zip'),folders:virtualSelected.filter(v=>v.folder),providers:virtualSelected.filter(v=>!v.folder).map(v=>v.id),kind:item.kind,instruction:item.instruction,requestedTool:item.requestedTool||'chat',requestedModel:item.requestedModel??null,items:(draftItems||selected).map(entry=>({uri:entry.uri,label:entry.label,...(entry.target?{target:entry.target}:{})}))});
     for(const stale of [...retryInputs.keys()].slice(0,-50))retryInputs.delete(stale);
     if (!item.sessionUrl && sessions.get().title !== 'New chat') item.sessionTitle = sessions.get().title;
     if(!item.sessionUrl)sessions.get(item.sessionId).tasks=!!item.preferTasks;
@@ -788,6 +788,17 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
         }
         case 'restoreCheckpoint': await security.checkpoints.restore();break;
         case 'clear': if(draft)throw new Error('Discard the preview first.');selected=[];virtualSelected=[];break;
+        case 'chooseZipScope': {
+          if(draft)throw Error('Discard the preview before changing ZIP contents.');
+          const item=virtualSelected.find(v=>v.id==='project-zip');
+          if(!item)throw Error('Attach @zip first.');
+          const scope=await chooseZipScope(vscode.workspace,vscode.window,item.scope);
+          if(scope){
+            item.scope=scope;
+            item.label='ZIP · '+scope.labels.length+' selections · '+scope.files.length+' candidates';
+          }
+          break;
+        }
         case 'attachVirtual': {
           if(draft)throw Error('Discard the prompt preview before changing its context.');
           const item=await virtualProvider(message.virtualId);
@@ -834,7 +845,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           if(saved?.items?.length&&!selected.length)selected=saved.items.map(entry=>({...entry}));
           try{
             for(const provider of saved?.providers||[]){
-              const item=await virtualProvider(provider);
+              const item=provider==='project-zip' && saved.customZip ? {...saved.customZip} : await virtualProvider(provider);
               if(!item)throw Error('Reattach the original context before retrying.');
               virtualSelected=[...virtualSelected,item];
             }

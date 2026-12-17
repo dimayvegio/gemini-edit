@@ -924,6 +924,11 @@ function client(renderMarkdown){
     vfiles.forEach(vf=>{
       const chip=el('button','⚡ '+vf.label+' ×',$('fileList'));
       chip.className='chip virtual-chip';chip.title='Remove '+vf.label;chip.disabled=state.busy||!!state.draft;
+      if(vf.id==='project-zip'){
+        const choose=el('button','Choose files / folders',$('fileList'));
+        choose.className='chip';choose.disabled=chip.disabled;
+        choose.onclick=()=>post('chooseZipScope');
+      }
       chip.onclick=()=>post('removeVirtual',{id:vf.id});
     });
     state.files.forEach((label,index)=>{

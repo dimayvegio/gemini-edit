@@ -37,6 +37,30 @@ async function excludedByGit(ws,found){
   return excluded;
 }
 
+const rootKey=ws=>JSON.stringify(ws.workspaceFolders.map(f=>f.uri.toString()));
+const relative=(ws,uri)=>ws.asRelativePath(uri,ws.workspaceFolders.length>1).replaceAll('\\','/');
+async function chooseZipScope(ws,window,current){
+  if(!ws.isTrusted || !ws.workspaceFolders?.length || ws.workspaceFolders.some(f=>f.uri.scheme!=='file'))
+    throw Error('Choose a trusted local workspace first.');
+  const roots=rootKey(ws);
+  const found=await ws.findFiles('**/*',EXCLUDE,2000);
+  const paths=found.map(uri=>relative(ws,uri)).sort();
+  const folders=new Set();
+  for(const name of paths){
+    for(let i=name.indexOf('/');i>=0;i=name.indexOf('/',i+1))folders.add(name.slice(0,i+1));
+  }
+  const choices=[...[...folders].sort(),...paths].map(label=>({label,
+    description:label.endsWith('/')?'Folder':'File',picked:current?.roots===roots && current.labels.includes(label)}));
+  const picked=await window.showQuickPick(choices,{canPickMany:true,
+    title:'ZIP · choose files and folders'+(found.length>=2000?' (first 2,000 files only)':''),
+    placeHolder:'Select at least one item. ZIP safety filters still apply.'});
+  if(!picked)return;
+  if(!picked.length)throw Error('Select files or folders for the ZIP.');
+  const labels=picked.map(x=>x.label);
+  const files=paths.filter(name=>labels.some(s=>s.endsWith('/')?name.startsWith(s):s===name));
+  return {roots,labels,files};
+}
+
 async function createProjectZip(ws, security, ignored = new Set(), options = {}) {
   if (!ws?.isTrusted || !ws.workspaceFolders?.length || ws.workspaceFolders[0].uri.scheme !== 'file') {
     throw Error('Open a trusted local workspace before creating a project ZIP.');
@@ -44,7 +68,11 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
   const maxFiles = options.maxFiles ?? MAX_FILES;
   const maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES;
   const maxTotalBytes = options.maxTotalBytes ?? MAX_ZIP_BYTES;
-  const found = await ws.findFiles('**/*', EXCLUDE, 2000);
+  const candidates=await ws.findFiles('**/*',EXCLUDE,2000);
+  const scope=options.scope;
+  if(scope && (scope.roots!==rootKey(ws) || !scope.files.length))throw Error('Re-select ZIP files for this workspace.');
+  const selected=scope && new Set(scope.files);
+  const found=selected?candidates.filter(uri=>selected.has(relative(ws,uri))):candidates;
   const open = new Map((ws.textDocuments || []).map(doc => [doc.uri.toString(), doc]));
   const excluded=await excludedByGit(ws,found);
   const files=[];
@@ -52,6 +80,10 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
   const entries = [];
   let totalRawBytes = 0;
   const omissions=[];
+  if(selected){
+    for(const uri of found)selected.delete(relative(ws,uri));
+    for(const name of selected)omissions.push({path:secretFindings(name).length?'[redacted]':name,reason:'Missing or outside scan limit'});
+  }
 
   const rankOf = (uri, rel) => {
     if (prioritySet.has(rel)) return 0;
@@ -98,7 +130,7 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
     }
   }
 
-  const report={omissions,excluded:EXCLUDE,truncated:found.length>=2000};
+  const report={omissions,excluded:EXCLUDE,truncated:candidates.length>=2000};
   if(!entries.length)await options.onEmpty?.(report);
   if (!entries.length) {
     throw Error('No eligible workspace source files found for project ZIP.');
@@ -119,4 +151,4 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
   };
 }
 
-module.exports = { createProjectZip, MAX_ZIP_BYTES };
+module.exports = { chooseZipScope, createProjectZip, MAX_ZIP_BYTES };

@@ -76,6 +76,13 @@ test('createProjectZip builds a filtered ZIP excluding secrets, ignored files, a
     textDocuments:Object.entries(docs).map(([uri,text])=>({uri,getText:()=>text}))
   };
   const result=await createProjectZip(ws,{assertFile:uri=>uri},new Set(['ignored.sv']));
+  const {chooseZipScope}=require('../extensions/vscode/src/project-zip');
+  const scope=await chooseZipScope(ws,{showQuickPick:async items=>items.filter(x=>x.label==='rtl/'||x.label==='bin.dat')});
+  assert.deepEqual(scope.files,['bin.dat','rtl/axi.sv']);
+  const custom=await createProjectZip(ws,{assertFile:uri=>uri},new Set(),{scope});
+  assert.equal(custom.skipped,1);
+  assert.equal(custom.fileCount,1);
+  await assert.rejects(createProjectZip(ws,{},new Set(),{scope:{...scope,roots:'other'}}),/Re-select/);
   assert.equal(result.name,'my_rtl-project.zip');
   assert.equal(result.mimeType,'application/zip');
   assert.equal(result.fileCount,1);

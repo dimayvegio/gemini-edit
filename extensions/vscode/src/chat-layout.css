@@ -113,3 +113,11 @@ body{font-size:13px;line-height:1.55;--soft:color-mix(in srgb,var(--fg) 6%,var(-
 .tool-confirm-card .command-code{display:block;white-space:pre-wrap;overflow-wrap:anywhere;padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--line)}
 .post-edit-errors{border:1px solid var(--vscode-errorForeground,#f28b82);border-radius:12px;padding:10px 12px;margin:10px 0;background:var(--panel);display:flex;flex-direction:column;gap:6px}
 .post-edit-list{display:flex;flex-direction:column;gap:3px;font-size:12px;max-height:140px;overflow:auto}
+
+.composer .toolbar:has(#showChanges:not([hidden])){grid-template-columns:30px minmax(58px,76px) minmax(58px,145px) minmax(80px,1fr) 32px}
+.composer .toolbar #showChanges{justify-self:start;color:var(--blue);white-space:nowrap;padding:0 4px}
+@container composer (max-width:320px){
+  .composer .toolbar:has(#showChanges:not([hidden])){grid-template-columns:24px minmax(45px,1fr) minmax(56px,1.5fr) 28px 30px}
+  .composer .toolbar #showChanges{font-size:0}
+  .composer .toolbar #showChanges::before{content:'+/-';font-size:12px}
+}

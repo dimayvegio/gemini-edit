@@ -30,6 +30,7 @@ async function setup(t){
   if(type==='exactReply')return flags.posted?{found:true,exact:true,busy:false,anchorId:flags.wrongMarker?'wrong':data.requestId,responseKey:'turn:1',text:flags.text??'Hello from Gemini',imageReady:flags.imageReady,researchReady:flags.researchReady,researchState:flags.researchState,markdownState:flags.markdownState,hasWidget:flags.hasWidget,completion:flags.completion??'finished',blocks:flags.blocks,url:tabs.find(t=>t.id===id).url}:{found:false,busy:false,message:'Waiting for original request'};
   if(type==='renameChat'){if(flags.renameError)throw Error('Could not open the conversation menu in Gemini.');return {ok:true,renamed:true,title:data.prefixExisting?'[Gemini-Edit] : Gemini APB':data.title};}
   if(type==='uploadFile'){
+    await flags.onUpload?.();
     if(flags.uploadError)throw Object.assign(Error('Upload failed'),{code:'UPLOAD_FAILED'});
     flags.upload={name:data.name,id:data.requestId};
     return {uploaded:true,name:data.name};
@@ -39,7 +40,7 @@ async function setup(t){
   throw Error('Unexpected '+type);
  }};
  const make=()=>createBackgroundBridge(browser,{auth,protocol,pages,now:()=>clock});let worker=make();
- return {bridge,stored,tabs,calls,flags,step:async()=>{clock+=1800;return worker.tick();},restart:()=>{worker=make();},execute:(...a)=>worker.execute(...a),settingsChanged:()=>worker.settingsChanged()};
+ return {browser,bridge,stored,tabs,calls,flags,step:async()=>{clock+=1800;return worker.tick();},restart:()=>{worker=make();},execute:(...a)=>worker.execute(...a),settingsChanged:()=>worker.settingsChanged()};
 }
 const chat=()=>makeConversation({kind:'chat',instruction:'Explain a FIFO'});
 test('background sends and completes a chat without a side panel, with exact marker and stable answer',async t=>{const s=await setup(t),job=s.bridge.add(chat());await s.step();assert.equal(job.status,'delivered');assert.equal(job.send.state,'sent');assert.deepEqual(s.calls.map(c=>c[0]),['ping','ensureModel','prepare','waitForSend','submit']);await s.step();assert.equal(job.status,'delivered');await s.step();assert.equal(job.status,'completed');assert.equal(job.reply,'Hello from Gemini');});
@@ -1272,4 +1273,23 @@ test('failed ZIP stays unsent on polling and worker restart until a verified ret
   assert.equal(submits(s).length,1);
   assert.equal(submits(s)[0][2].attachmentName,'demo.zip');
   assert.ok(s.calls.filter(c=>c[0]==='uploadFile').length>=2);
+});
+
+test('ZIP upload pulses only the managed hidden popup without focusing or resending',async t=>{
+  const s=await setup(t);
+  s.stored.managedGeminiTabId=7;
+  s.tabs[0].windowId=99;
+  s.browser.windows={get:async()=>({type:'popup',focused:false,state:'minimized'})};
+  const pulses=[];
+  s.browser.scripting={executeScript:async options=>{pulses.push(options);return [{result:true}];}};
+  s.flags.onUpload=()=>new Promise(resolve=>setImmediate(resolve));
+  const c=chat();
+  c.fileUpload={name:'repo.zip',mimeType:'application/zip',base64:'WklQ',bytes:3,fileCount:1};
+  const job=s.bridge.add(c);
+  await s.step();
+  assert.equal(job.send?.state,'sent');
+  assert.equal(pulses.length,1);
+  assert.equal(pulses[0].target.tabId,7);
+  assert.equal(s.calls.filter(x=>x[0]==='uploadFile').length,1);
+  assert.equal(s.calls.filter(x=>x[0]==='submit').length,1);
 });

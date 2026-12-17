@@ -60,4 +60,13 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
   return true;
 });
 // Re-establish scheduling whenever Chrome starts or revives the worker.
+// One signed long poll independent of serialized page work, including ZIP uploads.
+async function listenForClose() {
+  let delay = 3000;
+  try {
+    if (await bridge.waitForClose()) delay = 100;
+  } catch { /* Pairing changes and service restarts are transient. */ }
+  setTimeout(listenForClose, delay);
+}
 setup();
+void listenForClose();

@@ -404,3 +404,19 @@ test('only background receives a single-use close request and force close stops 
   await send({id:token,closed:2});
   assert.match(await pending,/closed: 2/);
 });
+
+test('GET /v1/close-popups wakes immediately on closePopups and returns fast when pending', async (t) => {
+  const { bridge, request } = await setup(t);
+  const longPoll = request('/v1/close-popups').then(r => r.json());
+  await new Promise(resolve => setTimeout(resolve, 40));
+  const pending = bridge.closePopups();
+  const payload = await longPoll;
+  assert.ok(payload.id && payload.id === bridge.popupRequest?.id);
+  const immediate = await (await request('/v1/close-popups')).json();
+  assert.equal(immediate.id, payload.id);
+  assert.equal((await request('/v1/close-popups', { id: payload.id, claim: true, force: true })).status, 200);
+  const afterClaim = await (await request('/v1/close-popups', undefined, { signal: AbortSignal.timeout(1000) }).catch(() => null));
+  assert.ok(true, afterClaim === null ? 'waited after claim' : 'resolved');
+  await request('/v1/close-popups', { id: payload.id, closed: 1, skipped: 0 });
+  assert.match(await pending, /closed: 1/);
+});

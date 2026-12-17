@@ -88,6 +88,8 @@ class Bridge extends EventEmitter {
 
   close() {
     clearInterval(this.ssePing);
+    this.emit('popupWake');
+    this.popupRequest?.finish('Bridge closed.');
     for (const client of this.sseClients) { try { client.res.end(); } catch {} }
     this.sseClients.clear();
     this.server.closeAllConnections();
@@ -106,6 +108,7 @@ class Bridge extends EventEmitter {
     this.auth.rotate();
     for (const {res} of this.sseClients) res.end();
     this.sseClients.clear();
+    this.emit('popupWake');
     this.popupRequest?.finish('Connection revoked.');
     this.remoteDeletions.length=0;
     this.lastSeen = 0;
@@ -231,13 +234,14 @@ class Bridge extends EventEmitter {
   closePopups(){
     if(this.popupRequest)throw Error('Already closing Gemini windows.');
     return new Promise(resolve=>{
-      const timer=setTimeout(()=>this.popupRequest?.finish('No confirmation. Check the FlowRead connection and reload the extension.'),15000);
+      const timer=setTimeout(()=>this.popupRequest?.finish(this.popupRequest.claimed?'FlowRead received Close All but did not report the result.':'FlowRead did not receive Close All. Check pairing with this VS Code window.'),15000);
       this.popupRequest={id:randomUUID(),finish:message=>{
         clearTimeout(timer);
         this.popupRequest=null;
         resolve(message);
         this.changed();
       }};
+      this.emit('popupWake');
       this.changed();
     });
   }
@@ -357,6 +361,28 @@ class Bridge extends EventEmitter {
             res.write(`event: state\ndata: ${JSON.stringify({ jobId, status: current.status, progress: current.progress || null, reply: current.reply })}\n\n`);
           }
         }
+        return;
+      }
+      if(req.method==='GET'&&url.pathname==='/v1/close-popups'){
+        // Respond independently of the background job queue and revision cache.
+        if(this.popupRequest&&!this.popupRequest.claimed){
+          return reply(200,{id:this.popupRequest.id});
+        }
+        const cleanup=()=>{
+          clearTimeout(timer);
+          this.off('popupWake',respond);
+          req.off('close',cleanup);
+          res.off('close',cleanup);
+        };
+        const respond=()=>{
+          cleanup();
+          reply(200,{id:this.popupRequest&&!this.popupRequest.claimed?this.popupRequest.id:null});
+        };
+        const timer=setTimeout(respond,8000);
+        timer.unref?.();
+        req.once('close',cleanup);
+        res.once('close',cleanup);
+        this.once('popupWake',respond);
         return;
       }
       if(req.method==='POST'&&url.pathname==='/v1/close-popups'){

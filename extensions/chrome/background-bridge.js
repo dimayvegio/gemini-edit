@@ -4,6 +4,96 @@
 // All state-changing operations are serialized; the VS Code bridge remains
 // the durable authority for delivery IDs and at-most-once Send claims.
 (function(root) {
+  const AGENT_TOOL_KEYS = new Set([
+    'readFiles',
+    'readDependencies',
+    'readLines',
+    'searchCode',
+    'getSymbols',
+    'findReferences',
+    'gitInfo',
+    'runCommand',
+    'runTests',
+  ]);
+  const AGENT_FINAL_KEYS = new Set(['summary', 'edits', 'commands']);
+  const AGENT_JSON_HINT =
+    /"(?:summary|edits|patches|commands|readFiles|readDependencies|readLines|searchCode|getSymbols|findReferences|gitInfo|runCommand|runTests)"\s*:/;
+  function isAgentJsonObject(value) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
+    const keys = Object.keys(value);
+    if (
+      typeof value.summary === 'string' &&
+      Array.isArray(value.edits) &&
+      keys.every(k => AGENT_FINAL_KEYS.has(k))
+    ) {
+      return true;
+    }
+    return keys.length === 1 && AGENT_TOOL_KEYS.has(keys[0]);
+  }
+  function looksLikeAgentJson(str) {
+    if (typeof str !== 'string') return false;
+    const t = str.trim();
+    return t.startsWith('{') && AGENT_JSON_HINT.test(t);
+  }
+  function looksLikeJsonTreeViewer(str) {
+    if (typeof str !== 'string') return false;
+    if (
+      !/\b(?:summary|edits|patches|commands|readFiles|readDependencies|readLines|searchCode|getSymbols|findReferences|gitInfo|runCommand|runTests)\s*:/i.test(
+        str,
+      )
+    ) {
+      return false;
+    }
+    return (
+      /\|\s*\{\s*\|/.test(str) ||
+      /\b\d+\s*:\s*\{/.test(str) ||
+      /\[\s*\.\.\.\s*\]/.test(str) ||
+      (/(?:^|\n)\s*JSON\s*(?:\n|$)/.test(str) && /\bedits\s*:/.test(str))
+    );
+  }
+  function classifyAgentResponse(r) {
+    const blocks = Array.isArray(r?.blocks) ? r.blocks : [];
+    if (blocks.some(b => b?.oversized)) return { format: 'invalid', text: '' };
+    const validAgentBlocks = [];
+    const brokenAgentJsonBlocks = [];
+    for (const b of blocks) {
+      if (typeof b?.text !== 'string') continue;
+      try {
+        const parsed = JSON.parse(b.text);
+        if (isAgentJsonObject(parsed)) {
+          validAgentBlocks.push(b);
+          continue;
+        }
+      } catch {}
+      if (looksLikeAgentJson(b.text)) brokenAgentJsonBlocks.push(b);
+    }
+    if (validAgentBlocks.length === 1 && brokenAgentJsonBlocks.length === 0) {
+      return { format: 'json', text: validAgentBlocks[0].text };
+    }
+    if (validAgentBlocks.length > 1) return { format: 'invalid', text: '' };
+    if (brokenAgentJsonBlocks.length === 1) {
+      return { format: 'json', text: brokenAgentJsonBlocks[0].text };
+    }
+    if (brokenAgentJsonBlocks.length > 1) return { format: 'invalid', text: '' };
+    if (blocks.length === 1 && typeof blocks[0]?.text === 'string' && blocks[0].text.trim().startsWith('{')) {
+      return { format: 'json', text: blocks[0].text };
+    }
+    const hasText = !r?.textOversized && typeof r?.text === 'string' && Boolean(r.text.trim());
+    if (hasText) {
+      const trimmed = r.text.trim();
+      if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+        try {
+          if (isAgentJsonObject(JSON.parse(trimmed))) return { format: 'json', text: trimmed };
+        } catch {}
+      }
+      if (looksLikeAgentJson(trimmed)) return { format: 'json', text: trimmed };
+      if (r?.hasCollapsedJsonViewer === true || looksLikeJsonTreeViewer(r.text)) {
+        return { format: 'invalid', text: '' };
+      }
+      return { format: 'text', text: r.text };
+    }
+    return { format: 'invalid', text: '' };
+  }
   function createBackgroundBridge(browser, deps = {}) {
     const auth = deps.auth || root.GeminiEditAuth;
     const protocol = deps.protocol || root.GeminiEditProtocol;
@@ -49,7 +139,7 @@
     const pageRoute=value=>{try{const u=new URL(value);return u.origin+u.pathname.replace(/\/$/,'');}catch{return '';}};
     const failure = (message, code = 'BLOCKED') => Object.assign(new Error(message), {code});
     let cache = null, connectionKey = '', observation = null, hiddenWait = null, verifiedRead = null, tail = Promise.resolve();
-    let lastConfig = '', lastError = '', lastModel = '', lastLogKey = '', retryBlocked = false, routeProbe = null;
+    let lastConfig = '', lastError = '', lastModel = '', lastLogKey = '', retryBlocked = false, routeProbe = null, closingPopupId = null;
     function logEvent(event, detail) {
       const key = event + ':' + JSON.stringify(detail || {});
       if (key === lastLogKey) return;
@@ -67,33 +157,60 @@
       await session.set({ ownedPopups: [...retained, { tabId, windowId }] })
     }
     async function closeManagedPopups(c, id) {
-      const route = "/v1/close-popups"
-      await guard(c)
-      const session = browser.storage.session
-      const saved = await session?.get(["ownedPopups", "managedGeminiTabId"])
-      const owned = new Set((saved?.ownedPopups || []).map((p) => p.tabId))
-      if (Number.isInteger(saved?.managedGeminiTabId)) owned.add(saved.managedGeminiTabId)
-      const permit = await api(c, route, { id, claim: true, force: true })
-      if (!permit.allowed) return
-      let closed = 0
-      let skipped = 0
-      // Session tab IDs follow moved tabs. Never remove an entire user window.
-      await guard(c)
-      await Promise.all([...owned].map(async (tabId) => {
-        try {
-          const tab = await optionalTab(tabId)
-          if (!tab) return
-          if (tab.id !== tabId || !chatRoute(tab.pendingUrl || tab.url)) {
-            skipped++
-            return
+      if (!id || closingPopupId === id) return;
+      closingPopupId = id;
+      try {
+        const route = "/v1/close-popups";
+        await guard(c);
+        const session = browser.storage.session;
+        const saved = await session?.get(["ownedPopups", "managedGeminiTabId"]);
+        const owned = new Set((saved?.ownedPopups || []).map((p) => p.tabId));
+        if (Number.isInteger(saved?.managedGeminiTabId)) owned.add(saved.managedGeminiTabId);
+        const openWindows = await browser.windows?.getAll?.({ populate: true }).catch(() => []);
+        for (const win of openWindows || []) {
+          const single = win?.type === "popup" && win.tabs?.length === 1 ? win.tabs[0] : null;
+          if (single && Number.isInteger(single.id) && chatRoute(single.pendingUrl || single.url)) {
+            owned.add(single.id);
           }
-          await browser.tabs.remove(tabId)
-          closed++
-        } catch {
-          skipped++
         }
-      }))
-      await api(c, route, { id, closed, skipped })
+        let permit;
+        try {
+          permit = await api(c, route, { id, claim: true, force: true });
+        } catch (e) {
+          if (e.code === "BRIDGE_REJECTED") return;
+          throw e;
+        }
+        if (!permit?.allowed) return;
+        let closed = 0;
+        let skipped = 0;
+        const closedIds = new Set();
+        // Session tab IDs follow moved tabs. Never remove an entire user window.
+        await guard(c);
+        await Promise.all([...owned].map(async (tabId) => {
+          try {
+            const tab = await optionalTab(tabId);
+            if (!tab) return;
+            if (tab.id !== tabId || !chatRoute(tab.pendingUrl || tab.url)) {
+              skipped++;
+              return;
+            }
+            await browser.tabs.remove(tabId);
+            closedIds.add(tabId);
+            closed++;
+          } catch {
+            skipped++;
+          }
+        }));
+        if (closedIds.size && session) {
+          const latest = await session.get(["ownedPopups", "managedGeminiTabId"]).catch(() => ({}));
+          const patch = { ownedPopups: (latest.ownedPopups || []).filter((p) => !closedIds.has(p.tabId)) };
+          if (closedIds.has(latest.managedGeminiTabId)) patch.managedGeminiTabId = null;
+          await session.set(patch).catch(() => {});
+        }
+        await api(c, route, { id, closed, skipped });
+      } finally {
+        if (closingPopupId === id) closingPopupId = null;
+      }
     }
     async function openManagedTab(url, mode) {
       if (mode === "tab") return openManagedBackgroundTab(url)
@@ -780,6 +897,7 @@
       if(!r.textOversized&&!r.text?.trim()&&!r.blocks?.length){observation=null;await progress(c,job,'waiting','Waiting for readable answer content.');return;}
       let format='invalid',text='';
       if(job.kind==='chat'&&!r.textOversized&&typeof r.text==='string'&&r.text.trim()){format='text';text=r.text;}
+      else if(job.kind==='agent'){({format,text}=classifyAgentResponse(r));}
       else if(job.kind!=='chat'&&r.blocks?.length===1&&!r.blocks[0].oversized&&typeof r.blocks[0].text==='string'){format='json';text=r.blocks[0].text;}
       const payload={requestId:job.id,deliveryId:delivery.id,tabId,url:r.url,responseKey:r.responseKey,format,text};
       const serialized=JSON.stringify(payload);
@@ -930,8 +1048,8 @@
         lastError='';return {paired:true,connected:true,active:s.jobs.some(j=>['pending','delivered'].includes(j.status))||Boolean(s.remoteDeletions?.length)};
       }catch(e){lastError=String(e.message||e);return {paired:true,connected:false,error:lastError};}
     }
-    return {tabHealthChanged:miniGuard.changed,tick:()=>serialize(tick),execute:(op,id,intent)=>serialize(async()=>{const c=await config();if(!c)throw failure('Pair Chrome with VS Code first.');return execute(c,op,id,intent);}),invalidate,settingsChanged,get lastError(){return lastError;}};
+    return {tabHealthChanged:miniGuard.changed,async waitForClose(){const c=await config();if(!c)return false;const command=await api(c,'/v1/close-popups');if(command.id)await closeManagedPopups(c,command.id);return true;},tick:()=>serialize(tick),execute:(op,id,intent)=>serialize(async()=>{const c=await config();if(!c)throw failure('Pair Chrome with VS Code first.');return execute(c,op,id,intent);}),invalidate,settingsChanged,get lastError(){return lastError;}};
   }
-  root.GeminiEditBackground={createBackgroundBridge};
-  if(typeof module!=='undefined')module.exports={createBackgroundBridge};
+  root.GeminiEditBackground={createBackgroundBridge,classifyAgentResponse};
+  if(typeof module!=='undefined')module.exports={createBackgroundBridge,classifyAgentResponse};
 })(globalThis);

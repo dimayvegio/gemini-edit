@@ -400,7 +400,7 @@
     receipt.chip=chip;
     receipt.fileId ||= chip.getAttribute('data-file-id');
   }
-  async function uploadFile({ requestId, verify=()=>{}, name, mimeType = 'application/zip', base64, deadline = Date.now() + 15000 } = {}) {
+  async function uploadFile({ requestId, verify=()=>{}, name, mimeType = 'application/zip', base64, deadline = Date.now() + 60000 } = {}) {
     if (typeof name !== 'string' || !name.trim() || name.length > 160 || /[\\/\x00-\x1f\x7f]/.test(name)) {
       throw Object.assign(new Error('Invalid upload file name.'), { code: 'UPLOAD_FAILED' });
     }
@@ -430,7 +430,7 @@
     const dt = new DataTransfer();
     dt.items.add(file);
 
-    const until = Math.min(deadline, Date.now() + 15000);
+    const until = Math.min(deadline, Date.now() + 60000);
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     const checkUntil = async (limit) => {
       while (Date.now() < limit || (Date.now()<until && attachments().length)) {
@@ -547,7 +547,7 @@
             name: message.name,
             mimeType: message.mimeType,
             base64: message.base64,
-            deadline: Math.min(Date.now() + 15000, Number.isFinite(message.deadline) ? message.deadline : Infinity)
+            deadline: Math.min(Date.now() + 60000, Number.isFinite(message.deadline) ? message.deadline : Infinity)
           }).then(value => sendResponse({ ok: true, ...value }), error => sendResponse({ ok: false, error: error.message, code: error.code }));
           return true;
         case 'selectTasks':

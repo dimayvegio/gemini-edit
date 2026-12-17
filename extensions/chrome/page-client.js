@@ -31,10 +31,10 @@
         // before clicking. Never send it that command, even after a reload.
         const payload = { ...data, source: 'gemini-edit', type: type==='submit'?'submitAuthorized':type };
         const sendPhase = type==='submit'||type==='waitForSend';
-        if (type === 'uploadFile') payload.deadline = Date.now() + 15000;
+        if (type === 'uploadFile') payload.deadline = Date.now() + 60000;
         else if (['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type)) payload.deadline = Date.now() + 10000;
         if (sendPhase) payload.deadline = Date.now() + Math.max(1, submitTimeoutMs - Math.min(1500, submitTimeoutMs / 4));
-        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), type === 'uploadFile' ? 17000 : ['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
+        const send = () => timed(() => browser.tabs.sendMessage(tabId, payload), type === 'uploadFile' ? 65000 : ['ensureModel','ensureTool','renameChat','deleteChat','listChats'].includes(type) ? 12000 : sendPhase ? submitTimeoutMs : timeoutMs);
         let response;
         try { response = await send(); if (response === undefined) throw Error('Receiving end does not exist'); }
         catch (error) {

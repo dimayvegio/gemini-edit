@@ -497,10 +497,22 @@
     async function upload(c,job){
       const file=await api(c,'/v1/jobs/'+job.id+'/attachment');
       await guard(c);
-      const result=await pages.request(job.delivery.tabId,'uploadFile',{
-        requestId:job.id,prompt:job.prompt,name:file.name,mimeType:file.mimeType,base64:file.base64,
-        ...sessionExpectation(c,job,job.delivery.url)
-      });
+      const {tabId,url}=job.delivery;
+      let stopped=false,timer,result;
+      async function pulseUpload(){
+        await miniGuard.keepAlive(c,tabId,url).catch(()=>false);
+        if(!stopped)timer=setTimeout(pulseUpload,5000);
+      }
+      void pulseUpload();
+      try {
+        result=await pages.request(job.delivery.tabId,'uploadFile',{
+          requestId:job.id,prompt:job.prompt,name:file.name,mimeType:file.mimeType,base64:file.base64,
+          ...sessionExpectation(c,job,job.delivery.url)
+        });
+      } finally {
+        stopped=true;
+        clearTimeout(timer);
+      }
       if(!result?.uploaded || result.name!==job.fileUpload.name)throw failure('ZIP upload was not confirmed.','UPLOAD_FAILED');
     }
     async function send(c,job,prepared=false,intent) {

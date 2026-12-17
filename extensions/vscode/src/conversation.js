@@ -4,6 +4,7 @@ const { MAX_CONTEXT, MAX_PROMPT, boundedText, makeJob, assertFresh, replacementD
 const { assertSafeText } = require('./security');
 const {isId,route}=require('./sessions');
 const MAX_FILES = 5;
+const MAX_SELECTIONS = 10;
 const MAX_AGENT_EDITS = 10;
 const MAX_FILE = MAX_CONTEXT;
 const MAX_EDIT = 64 * 1024;
@@ -21,11 +22,10 @@ function makeConversation({ project = false, kind, instruction, targets = [], cr
   boundedText(instruction, 'Instruction', 16 * 1024);
   if (!instruction.trim()) throw new Error('Enter a message.');
   assertSafeText(instruction);
-  if (!Array.isArray(targets) || targets.length > MAX_FILES || (kind === 'agent' && !targets.length && !createRoot && !(project && virtualContext.length))) throw new Error('Select one to five files or open a single workspace folder to create files.');
-  const seen = new Set();
+  if (!Array.isArray(targets) || targets.length > MAX_SELECTIONS || (kind === 'agent' && !targets.length && !createRoot && !(project && virtualContext.length))) throw new Error('Select one to five files or open a single workspace folder to create files.');
+  const seen = new Map();
   const files = targets.map((target, index) => {
-    if (!target || typeof target.uri !== 'string' || seen.has(target.uri)) throw new Error('Context files must be distinct.');
-    seen.add(target.uri);
+    if (!target || typeof target.uri !== 'string') throw new Error('Context files must be distinct.');
     boundedText(target.fullText, 'Source file', 2*1024*1024);
     boundedText(target.selectedText, 'Context file', MAX_FILE);
     assertSafeText(target.selectedText);
@@ -35,8 +35,22 @@ function makeConversation({ project = false, kind, instruction, targets = [], cr
        target.end<target.start||target.selectedText!==target.fullText.slice(target.start,target.end)||
        (!target.selectionOnly&&(target.start!==0||target.end!==target.fullText.length))||
        (target.selectionOnly&&!target.selectedText))throw Error('Invalid file selection.');
+    const entry = seen.get(target.uri);
+    if (!target.selectionOnly) {
+      if (entry) throw new Error(entry.whole ? 'Context files must be distinct.' : 'Cannot attach both the full file and a selection from the same file.');
+      seen.set(target.uri, { whole: true, ranges: [] });
+    } else {
+      if (entry?.whole) throw new Error('Cannot attach both the full file and a selection from the same file.');
+      const ranges = entry ? entry.ranges : [];
+      if (ranges.some(r => !(target.end <= r.start || target.start >= r.end))) {
+        throw new Error('Selected ranges in the same file overlap.');
+      }
+      ranges.push({ start: target.start, end: target.end });
+      if (!entry) seen.set(target.uri, { whole: false, ranges });
+    }
     return { ...target, fileId: 'F' + (index + 1) };
   });
+  if (seen.size > MAX_FILES) throw new Error('Select one to five files or open a single workspace folder to create files.');
   const id = randomUUID();
   const header = `[Gemini Edit request: ${id}]`;
   // Native tools must be free to display a research plan or an image instead
@@ -48,7 +62,7 @@ function makeConversation({ project = false, kind, instruction, targets = [], cr
     ...(files.length ? ['Selected context files are read-only.'] : [])
   ].join(' ');
   let directive = kind === 'agent'
-    ? 'Propose coordinated edits to the selected files only. Return exactly one fenced JSON block with this schema: {"summary":"short plan and explanation","edits":[{"id":"F1","patches":[{"search":"exact existing text","replace":"new text"}]}]}. Prefer "patches" for existing files (use {"id":"F1","content":"complete replacement file text"} only for small full rewrites). Use only supplied file IDs; omit unchanged files. An empty edits array means no changes. Include exact unique search blocks, not a diff, placeholders, paths, commands, or instructions for the editor. Do not create, delete, or rename files. Escape JSON strings correctly.'
+    ? 'Propose coordinated edits to the selected files only. Return exactly one fenced JSON block using a ```text code fence (never ```json, so the viewer does not collapse nested JSON) with this schema: {"summary":"short plan and explanation","edits":[{"id":"F1","patches":[{"search":"exact existing text","replace":"new text"}]}]}. Prefer "patches" for existing files (use {"id":"F1","content":"complete replacement file text"} only for small full rewrites). Use only supplied file IDs; omit unchanged files. An empty edits array means no changes. Include exact unique search blocks, not a diff, placeholders, paths, commands, or instructions for the editor. Do not create, delete, or rename files. Escape JSON strings correctly.'
     : requestedTool === 'image'
     ? context + '\nCreate the requested image using the image generation tool. Do not return a description or prompt instead of the image.'
     : requestedTool === 'deep-research'
@@ -60,14 +74,14 @@ function makeConversation({ project = false, kind, instruction, targets = [], cr
       'Use headings, paragraphs, standard Markdown tables, lists, links and language-tagged code blocks as appropriate. Put every heading, list item, and table row on its own line, and wrap identifiers containing $ (such as $rose) in backticks. Keep each Markdown table row on one line, never use LaTeX \\vert{} anywhere in prose, tables, or code blocks; always write literal | inside backticks or code fences. Convert widgets and charts into Markdown tables or plain text; do not omit relevant content or invent missing facts. When relying on up-to-date or high-stakes information, link to the authoritative sources actually checked and distinguish facts from estimates or proposals.'
     ].join('\n');
   if(kind==='agent' && createRoot && !files.some(f=>f.selectionOnly)){
-    directive = `Return exactly one fenced JSON block with a summary string and an edits array of up to ${editLimit===10?'ten':editLimit} entries. ` +
+    directive = `Return exactly one fenced JSON block using a \`\`\`text code fence (never \`\`\`json) with a summary string and an edits array of up to ${editLimit===10?'ten':editLimit} entries. ` +
       (files.length ? 'Prefer {"id":"F1","patches":[{"search":"exact existing text","replace":"new text"}]} for attached files (use {"id":"F1","content":"complete replacement file text"} only for small full rewrites). ' : '') +
       'To modify existing workspace files by relative path, prefer {"path":"src/example.js","patches":[{"search":"exact existing text","replace":"new text"}]} (only use {"path":"src/example.js","content":"complete file text"} for small files or brand-new files). ' +
       'For brand-new files you may also use {"create":"src/example.js","content":"complete new file text"}. ' +
       'Use relative paths with /. Missing parent directories will be created on approval. Include exact unique search blocks or complete text with correct JSON escaping. No commands, deletions or renames. Use an empty array for no changes.' +
       ' You may optionally include "commands":[{"command":"single-line shell command","reason":"short reason"}] (up to 3 verification/build commands for the user to run manually).';
   }
-  if (project) directive = context + ' Analyze the read-only project sample. Cite paths, distinguish partial excerpts and unseen files, and state coverage limits. Return exactly one fenced JSON block with a summary string and an empty edits array. No commands.';
+  if (project) directive = context + ' Analyze the read-only project sample. Cite paths, distinguish partial excerpts and unseen files, and state coverage limits. Return exactly one fenced JSON block using a ```text code fence (never ```json) with a summary string and an empty edits array. No commands.';
   if (kind === 'agent') directive += ' Write the summary as readable Markdown in the user language, with a direct answer first. For longer explanations use short ## section headings and concise bullets. Always wrap identifiers, signals, operators and short code expressions in backticks. Escape newlines as \\n in the JSON string. For questions without edits omit file-change boilerplate.';
   const rulesBlock = [];
   if (kind === 'agent' && typeof agentRules === 'string' && agentRules.trim()) {
@@ -204,6 +218,7 @@ function parseAgentReply(text, targets, resolveNew, resolvePath) {
     seenPaths.add(key);
   };
   const edits = [];
+  const selectionGroups = new Map();
   for (const edit of value.edits) {
     if (resolveNew && exactKeys(edit,['create','content'])) {
       boundedText(edit.content, 'New file', MAX_EDIT);
@@ -233,11 +248,55 @@ function parseAgentReply(text, targets, resolveNew, resolvePath) {
       throw new Error('Agent used an unknown or duplicate file ID, or supplied unsupported fields.');
     }
     const target = allowed.get(edit.id);
-    if (target.canonicalPath) reservePath(target.canonicalPath);
     seenIds.add(edit.id);
     const nextText = isPatch ? applyPatches(target.selectedText, edit.patches) : edit.content;
     boundedText(nextText, 'File replacement', isPatch ? MAX_PATCH_RESULT : MAX_EDIT);
+    if (target.selectionOnly) {
+      const groupKey = normKey(target.canonicalPath || target.uri);
+      const list = selectionGroups.get(groupKey) || [];
+      list.push({ target, nextText });
+      selectionGroups.set(groupKey, list);
+      continue;
+    }
+    if (target.canonicalPath) reservePath(target.canonicalPath);
     if (replacementDocument(target, nextText) !== target.fullText) edits.push({ target, text: nextText });
+  }
+  for (const group of selectionGroups.values()) {
+    const base = group[0].target;
+    if (base.canonicalPath) reservePath(base.canonicalPath);
+    if (group.length === 1) {
+      const { target, nextText } = group[0];
+      if (replacementDocument(target, nextText) !== target.fullText) edits.push({ target, text: nextText });
+      continue;
+    }
+    const sortedAsc = [...group].sort((a, b) => a.target.start - b.target.start);
+    for (let i = 0; i < sortedAsc.length; i++) {
+      if (sortedAsc[i].target.fullText !== base.fullText) {
+        throw new Error('Selection targets in the same file are out of sync.');
+      }
+      if (i > 0 && sortedAsc[i].target.start < sortedAsc[i - 1].target.end) {
+        throw new Error('Selected ranges in the same file overlap.');
+      }
+    }
+    let merged = base.fullText;
+    for (const { target, nextText } of [...sortedAsc].reverse()) {
+      const eol = target.eol === '\r\n' ? '\r\n' : '\n';
+      const normalized = nextText.replace(/\r\n|\r|\n/g, eol);
+      merged = merged.slice(0, target.start) + normalized + merged.slice(target.end);
+    }
+    if (merged !== base.fullText) {
+      edits.push({
+        target: {
+          ...base,
+          start: 0,
+          end: base.fullText.length,
+          selectedText: base.fullText,
+          selectionOnly: false,
+          lines: sortedAsc.map(entry => entry.target.lines).filter(Boolean).join(', '),
+        },
+        text: merged,
+      });
+    }
   }
   return { summary: value.summary, edits, commands };
 }
@@ -327,10 +386,18 @@ function unwrapMarkdown(text) {
 // performs canonical workspace checks and opens the document on the extension host.
 async function prepareResult(job, body, checkTarget, resolveNew, resolvePath) {
   if (!isConversation(job)) throw new Error('Not a conversation request.');
-  if (body.format === 'invalid') throw new Error('Gemini did not return a complete supported response. Try again with a smaller request.');
+  if (body.format === 'invalid') {
+    throw new Error(job.kind === 'agent'
+      ? 'Gemini did not return a complete readable JSON code block (Gemini may have collapsed a ```json viewer). Click Retry to request a ```text code block, or try a smaller request.'
+      : 'Gemini did not return a complete supported response. Try again with a smaller request.');
+  }
   if (job.kind === 'chat') {
     if (body.format !== 'text' || !body.text.trim()) throw new Error('Gemini returned no readable text.');
     return { reply: boundedText(unwrapMarkdown(body.text), 'Chat reply'), children: [], commands: [] };
+  }
+  if (body.format === 'text') {
+    if (!body.text.trim()) throw new Error('Gemini returned no readable text.');
+    return { reply: boundedText(unwrapMarkdown(body.text), 'Agent reply'), children: [], commands: [] };
   }
   if (body.format !== 'json') throw new Error('Agent requires a single complete JSON code block.');
   let syncResolvePath = null;
@@ -357,4 +424,4 @@ async function prepareResult(job, body, checkTarget, resolveNew, resolvePath) {
   });
   return { reply: result.summary, children, commands: result.commands || [] };
 }
-module.exports = { MAX_FILES, MAX_FILE, isConversation, makeConversation, parseAgentReply, prepareResult, unwrapMarkdown };
+module.exports = { MAX_FILES, MAX_SELECTIONS, MAX_FILE, isConversation, makeConversation, parseAgentReply, prepareResult, unwrapMarkdown };

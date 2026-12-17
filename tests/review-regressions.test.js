@@ -205,3 +205,179 @@ test('scoped log finds deleted paths and skips excluded history even past the fi
   }
   assert.equal(await workspaceGit(cwd,'log','../outside.js'),'');
 });
+
+test('multiple non-overlapping selections in the same file work in chat/agent and merge edits cleanly',async()=>{
+  const fullText='line1 AAA\r\nkeep1\r\nline3 BBB\r\nkeep2';
+  const s1={uri:'file:///a.js',filename:'a.js',canonicalPath:'/a.js',version:1,fullText,eol:'\r\n',start:6,end:9,selectedText:'AAA',selectionOnly:true,lines:'1–1'};
+  const s2={uri:'file:///a.js',filename:'a.js',canonicalPath:'/a.js',version:1,fullText,eol:'\r\n',start:24,end:27,selectedText:'BBB',selectionOnly:true,lines:'3–3'};
+  const chatJob=makeConversation({kind:'chat',instruction:'explain both',targets:[s1,s2]});
+  assert.deepEqual(chatJob.contextLabels,['a.js · L1–1','a.js · L3–3']);
+  const agentJob=makeConversation({kind:'agent',instruction:'update both',targets:[s1,s2],createRoot:'file:///'});
+  const {children:[child]}=await prepareResult(agentJob,{format:'json',text:JSON.stringify({summary:'ok',edits:[{id:'F2',content:'B2\nB3'},{id:'F1',content:'A2'}]})},
+    ()=>({...s1,text:fullText}),()=>{},()=>{});
+  assert.equal(child.proposal.text,'line1 A2\r\nkeep1\r\nline3 B2\r\nB3\r\nkeep2');
+  assert.throws(()=>makeConversation({kind:'chat',instruction:'overlap',targets:[s1,{...s1,start:7,end:9,selectedText:'AA'}]}),/overlap/);
+  assert.throws(()=>makeConversation({kind:'chat',instruction:'mix',targets:[s1,{...s1,start:0,end:fullText.length,selectedText:fullText,selectionOnly:false}]}),/same file/);
+});
+
+test('attach keeps non-overlapping selections in the same file, supports multi-cursor, and prepares all ranges',async()=>{
+  const {createChatPanel}=require('../extensions/vscode/src/chat-panel');
+  const fullText='first\nmiddle\nlast\nend';
+  const uriA={scheme:'file',fsPath:'/repo/a.js',toString:()=>'file:///repo/a.js'};
+  const uriB={scheme:'file',fsPath:'/repo/b.js',toString:()=>'file:///repo/b.js'};
+  const docA={uri:uriA,version:1,languageId:'javascript',getText:r=>r?fullText.slice(r.startOffset,r.endOffset):fullText,
+    offsetAt:p=>p.offset};
+  const docB={uri:uriB,version:1,languageId:'javascript',getText:()=> 'const b = 1;'};
+  let latest,receive;
+  const webview={postMessage(m){if(m?.type==='state')latest=m;},onDidReceiveMessage(fn){receive=fn;}};
+  const panel={webview,reveal(){},onDidDispose(){},onDidChangeViewState(){}};
+  const vscode={ViewColumn:{Beside:2},Uri:{parse:u=>u===uriA.toString()?uriA:uriB},
+    workspace:{asRelativePath:u=>u===uriA?'a.js':'b.js',openTextDocument:async u=>u===uriA?docA:docB},
+    window:{createWebviewPanel:()=>panel}};
+  const capture=(doc,sel)=>doc===docA
+    ?{uri:uriA.toString(),filename:'a.js',language:'javascript',version:1,fullText,start:sel.start.offset,end:sel.end.offset,selectedText:fullText.slice(sel.start.offset,sel.end.offset),eol:'\n'}
+    :{uri:uriB.toString(),filename:'b.js',language:'javascript',version:1,fullText:'const b = 1;',start:0,end:12,selectedText:'const b = 1;',eol:'\n'};
+  const chat=createChatPanel({vscode,security:{assertFile:u=>u.fsPath,isAllowed:()=>true},requireBridge:()=>({jobs:new Map(),lastSeen:Date.now()}),
+    captureTarget:capture,documentSnapshot:d=>({uri:d.uri.toString(),version:1,text:d===docA?fullText:'const b = 1;'}),preview(){},report:e=>{throw e;}});
+  chat.open();
+  const sel=(sl,so,el,eo)=>({isEmpty:false,start:{line:sl,character:so,offset:so},end:{line:el,character:eo,offset:eo}});
+  // 1) Attach selection 1 (lines 1-1: "first") then selection 2 (lines 3-3: "last") in same file a.js
+  chat.attach(uriA,{document:docA,selection:sel(0,0,0,5),selections:[sel(0,0,0,5)]});
+  chat.attach(uriA,{document:docA,selection:sel(2,13,2,17),selections:[sel(2,13,2,17)]});
+  assert.deepEqual(latest.files,['a.js · L1–1','a.js · L3–3']);
+  // 2) Overlapping selection on line 1 replaces only the overlapping chip, preserving L3-3
+  chat.attach(uriA,{document:docA,selection:sel(0,1,0,4),selections:[sel(0,1,0,4)]});
+  assert.deepEqual(latest.files,['a.js · L3–3','a.js · L1–1']);
+  // 3) Multi-cursor in a.js (passed out of order) sorts into document order + attach b.js
+  const mc=[sel(2,13,2,17),sel(0,0,0,5)];
+  chat.attach(uriA,{document:docA,selection:mc[0],selections:mc});
+  chat.attach(uriB,{document:docB,selection:sel(0,0,0,12),selections:[sel(0,0,0,12)]});
+  assert.deepEqual(latest.files,['a.js · L1–1','a.js · L3–3','b.js · L1–1']);
+  await new Promise((resolve,reject)=>{
+    const orig=webview.postMessage;
+    webview.postMessage=m=>{orig(m);if(m?.type==='state'&&m.draft)resolve();};
+    Promise.resolve(receive({type:'prepare',kind:'chat',instruction:'review all',activeChat:latest.activeChat})).catch(reject);
+  });
+  assert.equal(latest.draft.contextReport.rows.length,3);
+  assert.match(latest.draft.prompt,/"id":"F1"[\s\S]*"id":"F2"[\s\S]*"id":"F3"/);
+  assert.match(latest.draft.prompt,/"content":"first"[\s\S]*"content":"last"[\s\S]*"content":"const b = 1;"/);
+});
+
+test('Agent mode accepts read-only Markdown replies and multi-block SVA reviews without invalid error', async () => {
+  const vm = require('node:vm');
+  const bridgeSrc = fs.readFileSync(path.join(__dirname, '..', 'extensions', 'chrome', 'background-bridge.js'), 'utf8');
+  const ctx = { globalThis: null };
+  ctx.globalThis = ctx;
+  vm.runInNewContext(bridgeSrc, ctx);
+  const { classifyAgentResponse: classifyRaw } = ctx.GeminiEditBackground;
+  const classifyAgentResponse = input => ({ ...classifyRaw(input) });
+
+  const svaReview = [
+    '## Review 2 assertions',
+    '```systemverilog',
+    'property p_apb; psel |-> pready; endproperty',
+    '```',
+    '```systemverilog',
+    'property p_ahb; hsel |-> hready; endproperty',
+    '```',
+  ].join('\n');
+  const classifiedText = classifyAgentResponse({
+    blocks: [
+      { language: 'systemverilog', text: 'property p_apb; psel |-> pready; endproperty', oversized: false },
+      { language: 'systemverilog', text: 'property p_ahb; hsel |-> hready; endproperty', oversized: false },
+    ],
+    text: svaReview,
+    textOversized: false,
+  });
+  assert.deepEqual(classifiedText, { format: 'text', text: svaReview });
+
+  const agentJson = JSON.stringify({ summary: 'Reviewed with edits', edits: [] });
+  assert.deepEqual(
+    classifyAgentResponse({
+      blocks: [
+        { language: 'systemverilog', text: 'property p_apb; psel |-> pready; endproperty', oversized: false },
+        { language: 'json', text: agentJson, oversized: false },
+      ],
+      text: svaReview + '\n```json\n' + agentJson + '\n```',
+      textOversized: false,
+    }),
+    { format: 'json', text: agentJson },
+  );
+
+  const truncatedJson = '{"summary":"Fix","edits":[{"id":"F1"';
+  assert.deepEqual(
+    classifyAgentResponse({
+      blocks: [{ language: 'json', text: truncatedJson, oversized: false }],
+      text: truncatedJson,
+      textOversized: false,
+    }),
+    { format: 'json', text: truncatedJson },
+  );
+
+  const dupA = JSON.stringify({ summary: 'A', edits: [] });
+  const dupB = JSON.stringify({ summary: 'B', edits: [] });
+  assert.deepEqual(
+    classifyAgentResponse({
+      blocks: [
+        { language: 'json', text: dupA, oversized: false },
+        { language: 'json', text: dupB, oversized: false },
+      ],
+      text: dupA + '\n' + dupB,
+    }),
+    { format: 'invalid', text: '' },
+  );
+
+  const target = {
+    uri: 'file:///apb.sva',
+    filename: 'apb.sva',
+    canonicalPath: '/apb.sva',
+    version: 1,
+    fullText: 'property p_apb;\nendproperty',
+    start: 0,
+    end: 27,
+    selectedText: 'property p_apb;\nendproperty',
+    selectionOnly: true,
+    lines: '1–2',
+  };
+  const job = makeConversation({ kind: 'agent', instruction: 'Review 2 cái này', targets: [target], createRoot: 'file:///' });
+  let checkCalled = false;
+  const res = await prepareResult(
+    job,
+    { format: 'text', text: svaReview },
+    () => { checkCalled = true; return target; },
+  );
+  assert.equal(checkCalled, false);
+  assert.deepEqual(res, { reply: svaReview, children: [], commands: [] });
+  await assert.rejects(
+    prepareResult(job, { format: 'text', text: '   ' }, () => target),
+    /no readable text/i,
+  );
+
+  assert.match(job.prompt, /```text code fence \(never ```json/);
+
+  const collapsedTable = [
+    'JSON',
+    '',
+    '| Column 1 | Column 2 |',
+    '| --- | --- |',
+    '| { | |',
+    '| summary : "Fixed assertions" | |',
+    '| edits : [ | |',
+    '| 0 : { | |',
+    '| id : "F1" | |',
+    '| patches : [ ... ] 2 mục | |',
+  ].join('\n');
+  assert.deepEqual(
+    classifyAgentResponse({ blocks: [], text: collapsedTable, textOversized: false }),
+    { format: 'invalid', text: '' },
+  );
+  assert.deepEqual(
+    classifyAgentResponse({ blocks: [], text: 'fallback prose', textOversized: false, hasCollapsedJsonViewer: true }),
+    { format: 'invalid', text: '' },
+  );
+
+  await assert.rejects(
+    prepareResult(job, { format: 'invalid', text: '' }, () => target),
+    /JSON code block/i,
+  );
+});

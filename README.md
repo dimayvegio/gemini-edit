@@ -1,5 +1,31 @@
 # Gemini Edit
 
+A small VS Code + Chrome/Edge extension that brings selected-code editing and workspace Agent workflows to the **Gemini website**. Use your normal signed-in Gemini account. No API key, agent harness, third-party npm packages, build step, or separate server process.
+
+Select code → **Cmd+K / Ctrl+K** → type an instruction → **Enter** → review the suggested changes in chat and in your editor.
+
+You can also ask directly in Gemini. The Chrome / Edge side panel or FlowRead integration detects its latest code reply without requiring a VS Code prompt.
+
+## What’s New in 1.4.0
+
+- **Persistent frozen Diff, Multi-Diff & Undo after VS Code restart:** Shadow-Git snapshot retention lets you inspect frozen per-message Diff/Multi-Diff and undo individual files or entire turns even after restarting VS Code (no project Git repo required), while refusing unsafe bulk undo across intervening manual edits.
+- **Upgraded Changed files toolbar (`Last turn` / `All changes`, collapse & hide/reopen):** Switch between the latest turn and all applied changes in the active chat with scoped Multi-Diff/Undo, and collapse or hide/reopen the toolbar anytime.
+- **Close idle Gemini popups from VS Code:** Request closure of owned idle Gemini popups directly from the chat header via single-use bridge authorization.
+- **Gemini 2026 JSON Tree Viewer resilience & read-only Agent Markdown:** Uses ```` ```text ```` fences for Agent JSON to prevent Gemini from collapsing nested patches in its interactive JSON tree viewer, recovers hidden/toggleable JSON in Chrome, rejects collapsed tree tables cleanly, and renders read-only Agent Markdown reviews without errors.
+
+## What’s New in 1.3.0
+
+- **Multiple selections per file & multi-cursor attachments:** Attach up to **10 non-overlapping code selections** across up to **5 files** (by calling **Attach Selection to Chat** repeatedly in the same file or using multi-cursor selections). Overlapping ranges replace only the overlapping chip, and Agent mode merges multiple selection edits in the same file into a single reviewable diff proposal.
+- **Hardened Chat / Tasks safety & remote deletion:** Preserves Chat vs. Tasks mode across reloads and agent continuations, retains verified first-turn bindings when stopping local waits, requires durable encrypted one-use claims for remote Gemini deletion, clears saved deletion queues on pairing revocation, and checks storage health before removing local chats.
+- **FlowRead 1.11 companion compatibility:** Works with **FlowRead 1.11** (including Gemini's updated header `⋮` deletion menu, hidden-header account verification, and compact/hidden popup Keep Alive during replies and ZIP uploads).
+
+## What’s New in 1.1.0
+
+- **Workspace Agent & multi-step tools:** Use **+** in chat for project indexing, Smart Context, Context Manager, editable Project Memory, local file operations, and bounded multi-step read-only tools (`readFiles`, `readLines`, `searchCode`, `getSymbols`, `findReferences`, `gitInfo`) plus user-confirmed terminal commands (`runCommand`).
+- **Explicit `@zip` archives & Tasks mode:** Attach scoped workspace ZIP archives with request-specific verification (respecting Git ignore rules as well as Git-free plain folders) and choose **Cuộc trò chuyện / Nhiệm vụ** below the new chat composer.
+- **Codex/Copilot-style change review:** Review edits via the sticky **Changed files** bar, **Multi-Diff**, Before ↔ Applied diff viewer, and read-only **Inline Review** with `Kept · pending apply` progress indicators and one-step undoable apply.
+- **Atomic batch apply & diagnostics:** Apply multi-file proposals atomically with turn checkpoints, post-edit diagnostics diff, and companion browser support (**Chrome / Edge 1.0.41** & **FlowRead 1.9**).
+
 ### Workspace Agent
 
 In a trusted local folder, ask Agent to trace a symbol or review a project. Use **+** in chat for these tools.
@@ -34,8 +60,6 @@ Ask “Analyze this project” or “Đọc code dự án này rồi phân tích
 
 Choose **Cuộc trò chuyện** or **Nhiệm vụ** below the new chat composer. The choice is saved in Settings. Enable `geminiEdit.preferTasks` (default) to select Tasks on the Gemini Web welcome screen for new standard chats. Disable to leave the default selection untouched. Tasks offer Neon and Hydrogen and skip Thinking selection on every turn. Existing chats keep their current mode.
 
-## VS Code Marketplace 1.1.6 + Chrome / Edge 1.0.32
-
 ### Workspace tools
 
 Open **Gemini Edit: Open Chat** and use the **＋** button beside the message field to find these actions.
@@ -64,47 +88,13 @@ In chat, click **Editor + issues** to preview the last focused visible source se
 - Open a trusted local workspace. After upgrading from a session-only version, pair once using **Gemini Edit: Copy Chrome Pairing Code**. VS Code remembers the pairing in SecretStorage for this workspace. The browser background worker reconnects automatically when the same port is available. Use **Gemini Edit: Rotate Pairing** or disconnect to remove the pairing.
 - Open **Gemini Edit Chat** to resume the last active chat. Workspace history is encrypted with AES-256-GCM using a separate SecretStorage key. Saved turns contain questions, replies (including any code quoted in them), names, verified chat links and status. Attachments, transport prompts, unsent drafts, edit snapshots and pending diffs expire. Interrupted sends are never automatically replayed. Check the original Gemini chat before repeating a request.
 - History is bounded. Up to 20 live snapshots and 100 older turns (4 MiB of archived message text) share the workspace. Export important conversations as Markdown. Clearing a local chat leaves the Google conversation intact. An empty window without workspace storage only keeps temporary state.
-- Select code, right-click and choose **Gemini Edit: Attach Selection to Chat**. For an entire file, right-click it in Explorer and choose **Gemini Edit: Attach File to Chat**. The latest selection replaces any attachment for that same file. Click an attachment to remove it. Preview the prompt to verify the exact text before sending.
-- Use **Ask / explain** to read code or **Edit code / files** for proposed changes. Select up to five distinct files or ranges, up to 128 KiB combined. A range edit replaces only that range. Use **Review diff** for individual changes or **Review group** before **Apply reviewed batch**. Changed source files require a fresh selection.
+- Select code, right-click and choose **Gemini Edit: Attach Selection to Chat** (supports multi-cursor selections or attaching additional non-overlapping ranges in the same file). For an entire file, right-click it in Explorer and choose **Gemini Edit: Attach File to Chat**. Overlapping ranges replace only the overlapping selection; attaching a whole file replaces earlier selections for that file. Click an attachment to remove it. Preview the prompt to verify the exact text before sending.
+- Use **Ask / explain** to read code or **Edit code / files** for proposed changes. Select up to ten non-overlapping selections across up to five distinct files, up to 128 KiB combined. Multiple range edits in the same file merge into one clean diff proposal. Use **Review diff** for individual changes or **Review group** before **Apply reviewed batch**. Changed source files require a fresh selection.
 - To test persistence, run `npm run test:restart` with VSCODE_PATH set to the Code executable. It uses a disposable profile and workspace.
-
-> **v0.1.3:** Follow-up fixes for account/tab changes and reading Gemini results. Update both extensions. [Upgrade guide](UPGRADE-0.1.3.md).
-
-> **v0.1.2:** Safer account and tab selection, plus more reliable reading of Markdown and Deep Research. Update both extensions. [Upgrade guide](UPGRADE-0.1.2.md).
-
-> **v0.1.1:** Capture a complete Markdown answer even when Gemini places it beside a rich card. Preserve readable forecast data and show the unit only when verified. [Upgrade guide](UPGRADE-0.1.1.md).
-
-> **v0.1.0:** Restore Gemini chats by saved conversation/account route, select a Google account for new chats, recover more answer sections, and use explicit Deep Research and Create image modes on supported layouts. [Upgrade guide](UPGRADE-0.1.0.md).
-
-> **v0.4.5:** Per-request model and thinking selection; fit-width tables, copyable HTTP links, auto-scroll and display options; concise current-chat/raw-Markdown contract; Clear messages resets the Gemini conversation binding. Update both extensions. [Upgrade guide](UPGRADE-0.4.5.md).
-
-> **Chrome v0.4.4:** Activate newly opened Gemini tabs, retry model verification once on the original foreground tab when background selection fails, and recognize localized Neon menu labels without relying solely on a fixed test ID. VS Code v0.4.3 remains compatible. [Upgrade guide](UPGRADE-0.4.4.md).
-
-> **v0.4.3:** Fix automatic Send recovery and capture the full presented answer, including trailing Markdown sections. Confirm response completion using visible generation state and a bounded quiet period; never replay a click with an uncertain result. Includes the v0.4.2 Markdown output contract. Update both extensions. [Upgrade guide](UPGRADE-0.4.3.md).
-
-> **v0.4.2 (VS Code only):** Every Ask / Explain prompt now requires self-contained supported Markdown, including table-form widget data, language-tagged code fences, and plain-text fallback for unsupported visuals. Chrome v0.4.1 remains compatible. See [UPGRADE-0.4.2.md](UPGRADE-0.4.2.md).
-
-> **v0.4.1 stability update:** Isolated chat previews, account-scoped conversation navigation, recovery of sleeping Gemini tabs and interrupted unsent requests, a separate background heartbeat, and richer table/code rendering. Update both extensions. See [UPGRADE-0.4.1.md](UPGRADE-0.4.1.md).
-
-> **v0.4.0:** Gemini-style chat, independent conversations, safe Markdown rendering, and background processing. Pair once and close the Chrome side panel. Keep Chrome running and allow one managed Gemini tab; the original release kept chat history in memory. Update both extensions. [Upgrade guide](UPGRADE-0.4.0.md).
-
-> **v0.3.2:** Direct Send / Ctrl+Enter (Preview optional), Delete and Clear history, more robust response discovery, and default Neon · High verified via the Gemini UI. Change Default model to Use current Gemini model in Chrome if desired. Update both extensions. See [UPGRADE-0.3.2.md](UPGRADE-0.3.2.md).
-
-> **Chrome hotfix v0.3.1:** Fix Send button discovery (localized labels, test IDs and composer icons), wait up to 8 seconds with a bounded client deadline, preserve changed drafts and acknowledge manual sends without clicking twice. Compatible with VS Code v0.3.0; reload the Chrome extension and Gemini tab. See [CHROME-0.3.1.md](CHROME-0.3.1.md).
 
 ### Edit or create files in VS Code
 
 Open **Gemini Edit: Open Chat** and choose **Edit / create files**. Attach existing files for full replacements or attach a selection for a scoped change. In a trusted single-folder workspace, you can also request new files without attachments. Specify relative paths such as `src/components/Button.js`. Missing directories are created when you approve the file. Review up to ten proposals per turn. Auto-accept must be enabled when sending and remain enabled through application. Switching it off revokes pending approvals. Accepting a new file writes it to disk. Existing files stay unsaved unless you enable **Auto Save Applied Edits** or VS Code Auto Save. If a mixed batch fails, check the workspace for partial changes before retrying.
-
-> **v0.3.0 Chat + multi-file agent:** Open `Gemini Edit: Open Chat` from the VS Code Command Palette. Ask questions or select up to five files for a single coordinated edit request. Responses and proposals appear directly in VS Code. Both extensions must be updated together; keep the paired Chrome side panel open. See [UPGRADE-0.3.0.md](UPGRADE-0.3.0.md).
-
-> **Security upgrade v0.2.0:** Read [UPGRADE-0.2.0.md](UPGRADE-0.2.0.md) first. Both extensions must be updated together. Enter now opens a local prompt preview; approve it separately. Pairing in that release was per VS Code session, and remote/unsaved/sensitive files are excluded. Older workflow descriptions below refer to v0.1.3.
-
-A small VS Code + Chrome extension that brings selected-code editing to the **Gemini website**. Use your normal signed-in Gemini account. No API key, agent harness, third-party npm packages, build step, or separate server process.
-
-Select code → **Cmd+K / Ctrl+K** → type an instruction → **Enter** → review the suggested changes in chat and in your editor.
-
-You can also ask directly in Gemini. The Chrome panel detects its latest code reply without requiring a VS Code prompt.
 
 ## Install
 

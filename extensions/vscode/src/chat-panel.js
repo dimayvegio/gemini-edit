@@ -9,7 +9,7 @@ const {boundedText} = require('./model');
 const {historyParents, historyEntries, removeHistory} = require('./history');
 const { randomBytes } = require('node:crypto');
 const { assertFresh } = require('./model');
-const { MAX_FILES, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
+const { MAX_FILES, MAX_SELECTIONS, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
 
 function createChatPanel({ workspaceState, vscode, security, requireBridge, captureTarget, documentSnapshot, preview, reviewInline, acceptProposal, acceptGroup, openMultiDiff, viewAppliedDiff, rejectProposal, report, storage }) {
   const sessions=createSessions(), chatContexts=new Map(), retryInputs=new Map();
@@ -226,19 +226,34 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     if(!uri)throw Error('Open a workspace file first.');
     const canonicalPath=security.assertFile(uri);
     const label=vscode.workspace.asRelativePath(uri);
-    let item={uri,label};
-    if(editor&&!editor.selection.isEmpty){
-      if(editor.selections.length!==1)throw Error('Select a single range first.');
-      const {start,end}=editor.selection;
-      const lines=(start.line+1)+'–'+(end.line+(end.character?1:0));
-      const target={...captureTarget(editor.document,editor.selection),canonicalPath,selectionOnly:true,lines};
-      boundedText(target.selectedText,'Selection',MAX_FILE);
-      item={uri,label:label+' · L'+lines,target};
-    }else if(fs.statSync(canonicalPath).size>MAX_FILE)throw Error('File exceeds 128 KiB. Select a smaller range in the editor.');
-    const rest=selected.filter(entry=>entry.uri.toString()!==uri.toString());
-    if(rest.length>=MAX_FILES)throw Error('Choose at most five files.');
+    const uriKey=uri.toString();
+    const validSelections=editor?(editor.selections||[]).filter(s=>s&&!s.isEmpty&&s.start&&s.end):[];
+    const ranges=validSelections.length?validSelections:(editor?.selection&&!editor.selection.isEmpty?[editor.selection]:[]);
+    let next;
+    if(ranges.length){
+      const posCmp=(a,b)=>(a.line-b.line)||(a.character-b.character);
+      const sorted=[...ranges].sort((a,b)=>posCmp(a.start,b.start)||posCmp(a.end,b.end));
+      const newItems=[];
+      for(const sel of sorted){
+        const {start,end}=sel;
+        const lines=(start.line+1)+'–'+(end.line+(end.character?1:0));
+        const target={...captureTarget(editor.document,sel),canonicalPath,selectionOnly:true,lines};
+        boundedText(target.selectedText,'Selection',MAX_FILE);
+        if(newItems.some(n=>!(n.target.end<=target.start||n.target.start>=target.end)))continue;
+        newItems.push({uri,label:label+' · L'+lines,target});
+      }
+      const kept=selected.filter(entry=>entry.uri.toString()!==uriKey||
+        (entry.target?.selectionOnly&&!newItems.some(n=>!(n.target.end<=entry.target.start||n.target.start>=entry.target.end))));
+      next=[...kept,...newItems];
+    }else{
+      if(fs.statSync(canonicalPath).size>MAX_FILE)throw Error('File exceeds 128 KiB. Select a smaller range in the editor.');
+      const rest=selected.filter(entry=>entry.uri.toString()!==uriKey);
+      next=[...rest,{uri,label}];
+    }
+    if(new Set(next.map(entry=>entry.uri.toString())).size>MAX_FILES)throw Error('Choose at most five files.');
+    if(next.length>MAX_SELECTIONS)throw Error('Attach at most ten selections across up to five files.');
     const opening=open();
-    selected=[...rest,item];
+    selected=next;
     if(quick)focusRequest={chat:sessions.active,id:randomBytes(8).toString('hex')};
     notice=quick?'':'Attached to this chat. Preview prompt to check what will be sent.';
     render();
@@ -247,14 +262,25 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
   async function pickFiles() {
     if (draft) throw new Error('Discard the prompt preview before changing its context.');
     const found = await vscode.workspace.findFiles('**/*', '**/{.git,.ssh,.aws,.gnupg,.kube,.vscode,node_modules,dist,build,.venv}/**', 500);
-    const existing=new Map(selected.map(item=>[item.uri.toString(),item]));
+    const existing=new Map();
+    for(const item of selected){
+      const key=item.uri.toString();
+      const list=existing.get(key)||[];
+      list.push(item);
+      existing.set(key,list);
+    }
     const candidates=new Map(selected.map(item=>[item.uri.toString(),item.uri]));
     for(const uri of found)candidates.set(uri.toString(),uri);
-    const choices = [...candidates.values()].filter(uri => security.isAllowed(uri)).map(uri=>({uri,label:existing.get(uri.toString())?.label||vscode.workspace.asRelativePath(uri),picked:existing.has(uri.toString())}));
+    const choices = [...candidates.values()].filter(uri => security.isAllowed(uri)).map(uri=>{
+      const list=existing.get(uri.toString());
+      return {uri,label:list?list.map(entry=>entry.label).join(', '):vscode.workspace.asRelativePath(uri),picked:Boolean(list)};
+    });
     const result = await vscode.window.showQuickPick(choices, {canPickMany:true,title:'Gemini Edit: Select up to five context / agent files',placeHolder:'Search by filename; selected files may be sent after review'});
     if (result === undefined) return;
     if (result.length > MAX_FILES) throw new Error('Choose at most five files.');
-    selected = result.map(({uri,label})=>existing.get(uri.toString())||{uri,label});
+    const next = result.flatMap(({uri,label})=>existing.get(uri.toString())||[{uri,label}]);
+    if (next.length > MAX_SELECTIONS) throw new Error('Attach at most ten selections across up to five files.');
+    selected = next;
   }
   async function refreshMentionCache() {
     if (!vscode.workspace?.findFiles) return [];
@@ -395,7 +421,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       notice='Thao tác cục bộ. VS Code sẽ yêu cầu xác nhận trước khi thực hiện.';
       return;
     }
-    const targets=[], canonicalPaths=new Set();
+    const targets=[], canonicalSeen=new Map();
     const {wantsProject,projectContext}=require('./project-context');
     const ignored=exclusions();
     const previousTurn=[...bridge.jobs.values()].findLast(job =>
@@ -486,8 +512,19 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     for (const item of items) {
       const canonicalPath=security.assertFile(item.uri);
       const key=process.platform==='win32'?canonicalPath.toLowerCase():canonicalPath;
-      if(canonicalPaths.has(key)) throw new Error('Two selected paths resolve to the same file.');
-      canonicalPaths.add(key);
+      const seenEntry=canonicalSeen.get(key);
+      if(!item.target?.selectionOnly){
+        if(seenEntry) throw new Error('Two selected paths resolve to the same file.');
+        canonicalSeen.set(key,{whole:true,ranges:[]});
+      }else{
+        if(seenEntry?.whole) throw new Error('Cannot attach both the full file and a selection from the same file.');
+        const ranges=seenEntry?seenEntry.ranges:[];
+        if(ranges.some(r=>!(item.target.end<=r.start||item.target.start>=r.end))){
+          throw new Error('Selected ranges in the same file overlap. Remove or reselect one.');
+        }
+        ranges.push({start:item.target.start,end:item.target.end});
+        if(!seenEntry)canonicalSeen.set(key,{whole:false,ranges});
+      }
       if(item.target){
         const doc=await openTarget(item.target);
         assertFresh(item.target,targetSnapshot(item.target,doc));
@@ -508,6 +545,8 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       }
       targets.push(captured);
     }
+    if(canonicalSeen.size>MAX_FILES) throw new Error('Choose at most five files.');
+    if(targets.length>MAX_SELECTIONS) throw new Error('Attach at most ten selections across up to five files.');
     if(panel!==owner) throw new Error('The chat panel was closed.');
     const folders=vscode.workspace?.workspaceFolders;
     const createRoot=!project && message.kind==='agent' && folders?.length===1 && vscode.workspace.isTrusted && folders[0].uri.scheme==='file' ? folders[0].uri.toString() : null;
@@ -868,7 +907,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           if(!saved && job.contextLabels?.some(label=>label.startsWith('ZIP · ')))throw Error('Reattach the project ZIP and preview it before sending again.');
           const baseInstruction=saved?.instruction||job.instruction;
           const instruction=job.kind==='agent'&&/JSON|schema|code block/i.test(job.error||'')&&!/valid fenced JSON/i.test(baseInstruction)
-            ? baseInstruction+'\n\nReturn ONLY one complete, valid fenced JSON block matching the requested schema.'
+            ? baseInstruction+'\n\nReturn ONLY one complete, valid fenced JSON block using a ```text code fence (never ```json) matching the requested schema.'
             : baseInstruction;
           const prevSelected=selected, prevVirtual=virtualSelected;
           if(saved?.providers?.length && virtualSelected.length)throw Error('Remove current attachments before retrying a request with saved context.');

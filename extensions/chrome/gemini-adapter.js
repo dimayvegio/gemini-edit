@@ -223,6 +223,49 @@
   }
 
   const after = (node, other) => Boolean(node.compareDocumentPosition(other) & Node.DOCUMENT_POSITION_FOLLOWING);
+  const switchedJsonBlocks = new WeakSet();
+  const JSON_TREE_KEYS = /\b(?:summary|edits|patches|commands|readFiles|readDependencies|readLines|searchCode|getSymbols|findReferences|gitInfo|runCommand|runTests)\s*:/i;
+  function isJsonTreeContainer(el) {
+    if (!el || !presented(el) || el.closest('response-footer, .response-footer, ' + dom.widgetSelector)) return false;
+    const trees = [
+      ...(el.matches('[role="treegrid"], [role="tree"]') ? [el] : []),
+      ...el.querySelectorAll('[role="treegrid"], [role="tree"]')
+    ].filter(node => presented(node) && !node.closest('response-footer, .response-footer'));
+    return trees.some(tree => {
+      const txt = tree.textContent || '';
+      return txt.includes('{') && JSON_TREE_KEYS.test(txt);
+    });
+  }
+  function extractHiddenJsonFromCodeBlock(container) {
+    if (!container) return null;
+    const candidates = [container, ...container.querySelectorAll('[data-code], pre, code')];
+    for (const el of candidates) {
+      const raw = (el.getAttribute?.('data-code') || el.textContent || '').trim();
+      if (!raw.startsWith('{') || !raw.endsWith('}')) continue;
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return raw;
+      } catch {}
+    }
+    return null;
+  }
+  function trySwitchJsonViewerToCode(container) {
+    if (!container || switchedJsonBlocks.has(container)) return false;
+    const controls = [...container.querySelectorAll('button, [role="button"], [role="tab"]')].filter(
+      el => presented(el) &&
+        !el.closest('[role="treegrid"], [role="tree"], response-footer, .response-footer, nav, [role="dialog"]') &&
+        !el.matches(':disabled, [aria-disabled="true"], [aria-pressed="true"], [aria-selected="true"]')
+    );
+    const matches = controls.filter(el => {
+      const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('mattooltip') || el.innerText || el.textContent || '').trim();
+      if (!label || /(?:copy|sao chép)/i.test(label)) return false;
+      return /\b(?:raw|raw json|code view|view code|show code|plain ?text|source|xem mã|chế độ mã|mã nguồn)\b|^(?:code|text|mã|văn bản)$/i.test(label);
+    });
+    if (matches.length !== 1) return false;
+    switchedJsonBlocks.add(container);
+    matches[0].click();
+    return true;
+  }
 
   function replyFor(requestId = null, exact = false, collectMetrics = false) {
     if (requestId !== null && !REQUEST_ID.test(requestId)) throw new Error('Invalid request ID.');
@@ -291,6 +334,32 @@
       blocks.push({index: blocks.length, language: source.language, text: oversized ? '' : source.text, oversized, size});
       if (blocks.length === 20) break;
     }
+    const blockContainers = parts
+      .flatMap(part => [...(part.matches('code-block, .code-block') ? [part] : []), ...part.querySelectorAll('code-block, .code-block')])
+      .filter((el, idx, arr) =>
+        arr.indexOf(el) === idx &&
+        presented(el) &&
+        !el.closest('response-footer, .response-footer, ' + dom.widgetSelector) &&
+        !combined.some(pre => el.contains(pre))
+      );
+    let hasCollapsedJsonViewer = false;
+    for (const container of blockContainers) {
+      if (!isJsonTreeContainer(container)) continue;
+      const rawJson = extractHiddenJsonFromCodeBlock(container);
+      if (rawJson) {
+        const size = bytes(rawJson);
+        total += size;
+        const oversized = size > MAX_TEXT || total > 1024 * 1024;
+        if (blocks.length < 20) {
+          blocks.push({ index: blocks.length, language: 'json', text: oversized ? '' : rawJson, oversized, size });
+        }
+      } else if (exact && completion === 'finished' && trySwitchJsonViewerToCode(container)) {
+        return { found: true, busy: true, completion: 'streaming', blocks: [], ...matched, message: 'Switching Gemini JSON viewer to raw code view.' };
+      } else {
+        hasCollapsedJsonViewer = true;
+      }
+    }
+    if (!blocks.length && parts.some(isJsonTreeContainer)) hasCollapsedJsonViewer = true;
     const preceding = users.filter((element) => element === latestUser || after(element, latestUser));
     const anchorId = exact ? requestId : preceding.map(dom.markerId).filter(Boolean).at(-1) || null;
     // Identifies the response across reloads, so already-reviewed code is not
@@ -302,7 +371,7 @@
     for (let index = 0; index < identity.length; index++) hash = Math.imul(hash ^ identity.charCodeAt(index), 16777619);
     const responseKey = `${users.indexOf(latestUser)}:${identity.length}:${hash >>> 0}`;
     return { found: true, busy: false, completion, blocks, url: location.href, anchorId, responseKey,
-      ...(exact ? { exact: true, ...readyArtifacts(parts, response), markdownState: dom.markdownState(responseText), text: textOversized ? '' : responseText, textOversized } : {}),
+      ...(exact ? { exact: true, ...readyArtifacts(parts, response), ...(hasCollapsedJsonViewer ? { hasCollapsedJsonViewer: true } : {}), markdownState: dom.markdownState(responseText), text: textOversized ? '' : responseText, textOversized } : {}),
       message: exact && responseText ? 'Matching answer found.' : blocks.length ? 'Choose the replacement code to review in VS Code.' : 'No fenced code block found. Ask Gemini to return the complete replacement in one code block.' };
   }
 

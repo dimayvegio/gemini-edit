@@ -691,6 +691,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       if(message.activeChat!==sessions.active) throw Error('Chat changed. Check the active conversation and try again.');
       switch(message.type){
         case 'closePopups':
+          notice='Closing all FlowRead Gemini windows and tabs…';render();
           notice=await requireBridge().closePopups();
           break;
         case 'newChat':

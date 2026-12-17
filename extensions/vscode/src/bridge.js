@@ -228,11 +228,8 @@ class Bridge extends EventEmitter {
     return true;
   }
 
-  popupBusy(){
-    return this.remoteDeletions.length || [...this.jobs.values()].some(j=>['pending','delivered','tool-confirm'].includes(j.status));
-  }
   closePopups(){
-    if(this.popupRequest||this.popupBusy())throw Error('Finish active Gemini requests before closing windows.');
+    if(this.popupRequest)throw Error('Already closing Gemini windows.');
     return new Promise(resolve=>{
       const timer=setTimeout(()=>this.popupRequest?.finish('No confirmation. Check the FlowRead connection and reload the extension.'),15000);
       this.popupRequest={id:randomUUID(),finish:message=>{
@@ -366,16 +363,21 @@ class Bridge extends EventEmitter {
         const task=this.popupRequest;
         if(!task||decoded?.id!==task.id)return reply(409,{error:'Request expired.'});
         if(decoded.claim===true&&!task.claimed){
-          if(this.popupBusy()){
-            task.finish('Gemini is busy. Windows kept open.');
-            return reply(409,{error:'Busy.'});
-          }
           task.claimed=true;
+          if(decoded.force===true){
+            for(const job of this.jobs.values()){
+              if(!job.sessionId||!isConversation(job)||!['pending','delivered'].includes(job.status))continue;
+              if(job.send?.state==='attempted'&&!job.send.clickBy)job.send.state='not-sent';
+              Object.assign(job,{status:'cancelled',retryRequested:false,pendingTool:null,fileUpload:null,
+                streamText:'',prompt:'',targets:[],error:'Closed locally. Check Gemini before resending.'});
+              this.changed(job);
+            }
+          }
           this.changed();
           return reply(200,{allowed:true});
         }
         if(!task.claimed||!Number.isSafeInteger(decoded.closed)||decoded.closed<0)return reply(409,{error:'Invalid report.'});
-        task.finish('Gemini popups closed: '+decoded.closed+(decoded.skipped?' · Some windows were busy or could not be verified.':''));
+        task.finish('FlowRead Gemini tabs closed: '+decoded.closed+(decoded.skipped?' · Some tabs could not be verified or closed.':''));
         return reply(200,{ok:true});
       }
       if(req.method==='POST' && url.pathname==='/v1/chat-titles'){

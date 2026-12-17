@@ -396,7 +396,10 @@ function client(renderMarkdown){
   const post=(type,extra={})=>vscode.postMessage({type,activeChat:state.activeChat,...extra});
   const copyText=text=>post('copyText',{text});
   const openLink=url=>post('openLink',{url});
-  $('closePopups').onclick=()=>post('closePopups');
+  $('closePopups').onclick=()=>{
+    $('closePopups').disabled=true;
+    post('closePopups');
+  };
   $('openOriginal').addEventListener('click',()=>{if(state.sourceUrl)post('openOriginal',{url:state.sourceUrl});});
   const position=()=>{const scroll=$('scroll');return {top:scroll.scrollTop,pinned:scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight<100};};
   const updateJump=()=>{$('jumpLatest').hidden=position().pinned;};
@@ -939,7 +942,7 @@ function client(renderMarkdown){
     kindEl.title=activeTasks?'Chế độ Nhiệm vụ trên Gemini Web':'Chế độ Cuộc trò chuyện trên Gemini Web';
     $('searchWorkspace').disabled=state.busy||!!state.draft;
     $('openTerminal').disabled=$('commitStaged').disabled=$('restoreCheckpoint').disabled=state.busy;showChats();
-    $('closePopups').disabled=state.busy||!state.connected;
+    $('closePopups').disabled=state.busy;
     const source=$('openOriginal');
     source.hidden=!state.sourceUrl;source.disabled=state.busy||!state.sourceUrl;
     source.title=state.sourceUrl||'';
@@ -1026,7 +1029,7 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
 /* Measure the conversation rather than the window: the chat sidebar may be
    docked or hidden. The composer keeps one tab order at every width. */
 .assistant-head{flex-wrap:wrap;gap:5px 8px}
-.open-gemini,#openOriginal{color:var(--blue)}
+#closePopups{color:var(--fg)}#closePopups:hover{color:var(--vscode-errorForeground,#f48771)}.open-gemini,#openOriginal{color:var(--blue)}
 .composer{position:relative;container:composer / inline-size;border-radius:16px}
 .mention-menu{max-height:210px;overflow-y:auto;margin-bottom:8px;border:1px solid var(--line);border-radius:10px;background:var(--bg);padding:4px;display:flex;flex-direction:column;gap:2px}
 .mention-item{display:flex;align-items:baseline;justify-content:space-between;gap:8px;width:100%;text-align:left;border-radius:7px;padding:6px 9px;font-size:12px}
@@ -1093,7 +1096,7 @@ ${require('node:fs').readFileSync(require('node:path').join(__dirname,'chat-layo
   <span class="title" id="chatTitle">Gemini Edit</span>
   <span id="chatKind" class="chat-kind"></span>
   <span id="connection" class="connection"></span>
-  <button id="closePopups" title="Close idle FlowRead Gemini popups" aria-label="Close idle FlowRead Gemini popups"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 6h12v11H2zM6 3h11v10M6 9l4 5m0-5-4 5"/></svg></button>
+  <button id="closePopups" title="Close all FlowRead Gemini windows and tabs, including active requests and unsent drafts" aria-label="Close all FlowRead Gemini windows and tabs, including active requests and unsent drafts"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M2 5h13v13H2zM5 2h13v13M6 9l5 5m0-5-5 5"/></svg></button>
   <button id="openOriginal" aria-label="Open original chat in Gemini" hidden>↗</button>
   <button id="newChat" title="New chat" aria-label="New chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5M9 11l1-3 6-6 2 2-6 6z"/></svg></button>
 </header><div id="layout" class="sidebar-hidden"><aside class="sidebar" aria-label="Chats"><div class="sidebar-top">Recent chats</div><input id="chatSearch" placeholder="Search chats" aria-label="Search chats"><nav id="chatList"></nav></aside><section class="conversation"><main id="scroll" aria-label="Conversation and proposals"><div id="history"></div></main><button id="jumpLatest" title="Latest message" aria-label="Latest message" class="jump-latest" hidden aria-label="Jump to latest message">↓</button><div id="actionStatus" class="action-status" role="status" aria-live="polite" hidden></div><footer class="composer-area"><button id="showChanges" class="icon-button" hidden>Show changes</button><section id="workingSet" class="working-set" hidden></section><section id="draft" hidden><strong>Review outgoing prompt</strong><div id="previewModel" class="muted"></div><div id="draftContext"></div><pre id="preview"></pre><div class="actions"><button id="send" class="send">Send reviewed prompt</button><button id="discard">Discard</button></div></section><p id="notice" role="status" hidden></p><section class="composer">

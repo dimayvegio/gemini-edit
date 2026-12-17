@@ -60,48 +60,43 @@
       const session = browser.storage.session
       if (!session) return
       const { ownedPopups = [] } = await session.get(["ownedPopups"])
-      await session.set({ ownedPopups: [...ownedPopups.slice(-49), { tabId, windowId }] })
+      const live = ownedPopups.length >= 50
+        ? new Set((await browser.tabs.query({})).map((tab) => tab.id))
+        : null
+      const retained = live ? ownedPopups.filter((entry) => live.has(entry.tabId)) : ownedPopups
+      await session.set({ ownedPopups: [...retained, { tabId, windowId }] })
     }
     async function closeManagedPopups(c, id) {
       const route = "/v1/close-popups"
       await guard(c)
       const session = browser.storage.session
       const saved = await session?.get(["ownedPopups", "managedGeminiTabId"])
-      const owned = new Map((saved?.ownedPopups || []).map(p => [p.tabId, p.windowId]))
-      // Older versions retained just the managed tab in browser session storage.
-      if (Number.isInteger(saved?.managedGeminiTabId) && !owned.has(saved.managedGeminiTabId))
-        owned.set(saved.managedGeminiTabId, null)
-      const permit = await api(c, route, { id, claim: true })
+      const owned = new Set((saved?.ownedPopups || []).map((p) => p.tabId))
+      if (Number.isInteger(saved?.managedGeminiTabId)) owned.add(saved.managedGeminiTabId)
+      const permit = await api(c, route, { id, claim: true, force: true })
       if (!permit.allowed) return
-      let closed = 0, skipped = 0
-      const started = Date.now()
-      for (const [tabId, windowId] of [...owned].reverse()) {
+      let closed = 0
+      let skipped = 0
+      // Session tab IDs follow moved tabs. Never remove an entire user window.
+      await guard(c)
+      await Promise.all([...owned].map(async (tabId) => {
         try {
           const tab = await optionalTab(tabId)
-          if (!tab) continue
-          if (windowId !== null && tab.windowId !== windowId) continue
-          const win = await browser.windows.get(tab.windowId)
-          if (win.type !== "popup" || !chatRoute(tab.url)) continue
-          skipped++
-          if (tab.pendingUrl || tab.audible || tab.pinned || Date.now() - started > 9000) continue
-          const page = await pages.request(tabId, "ping")
-          if (page.busy !== false || page.hasDraft !== false || !page.composerFound) continue
-          await guard(c)
-          const current = await browser.windows.get(tab.windowId, { populate: true })
-          const only = current.tabs?.[0]
-          if (current.type !== "popup" || current.tabs?.length !== 1 || only?.id !== tabId ||
-              only.url !== tab.url || only.pendingUrl || only.audible || only.pinned ||
-              Date.now() - started > 10000) continue
-          // Remove the verified tab only, never other tabs in its window.
+          if (!tab) return
+          if (tab.id !== tabId || !chatRoute(tab.pendingUrl || tab.url)) {
+            skipped++
+            return
+          }
           await browser.tabs.remove(tabId)
           closed++
-          skipped--
-        } catch { /* A closed or unresponsive tab is never force-closed. */ }
-      }
+        } catch {
+          skipped++
+        }
+      }))
       await api(c, route, { id, closed, skipped })
     }
     async function openManagedTab(url, mode) {
-      if(mode==='tab')return browser.tabs.create({url,active:false});
+      if (mode === "tab") return openManagedBackgroundTab(url)
       if (browser.windows?.create) {
         try {
           const opt = mode === 'mini'
@@ -121,7 +116,12 @@
           }
         } catch {}
       }
-      return browser.tabs.create({ url, active: false });
+      return openManagedBackgroundTab(url)
+    }
+    async function openManagedBackgroundTab(url) {
+      const tab = await browser.tabs.create({ url, active: false })
+      await rememberPopup(tab.id, tab.windowId).catch(() => {})
+      return tab
     }
     async function wakeHiddenTab(tabId) {
       if (!browser.windows?.get) return null;

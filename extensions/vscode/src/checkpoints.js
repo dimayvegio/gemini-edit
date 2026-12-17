@@ -53,7 +53,7 @@ function createCheckpoints(vscode,assertFile,requireBridge){
     if(!views.has(e))views.set(e,{
       id:e.id,sessionId:item.sessionId,agentParentId:item.group,uri:e.uri,filename:e.filename,
       fullText:e.before,appliedText:e.applied,canonicalPath:e.canonicalPath,newFile:!!e.newFile,
-      start:0,end:e.before.length,proposal:{text:e.applied},status:'applied',checkpoint:true
+      start:0,end:e.before.length,proposal:{text:e.applied},status:'applied',checkpoint:true,unsafe:!!e.unsafe
     });
     const view=views.get(e);
     view.restored=!!e.restored;
@@ -70,7 +70,42 @@ function createCheckpoints(vscode,assertFile,requireBridge){
       if(entry)return asFile(h,entry);
     }
   }
+  let summary;
+  function aggregate(session){
+    if(summary && summary.sessionId===session)return summary;
+    const paths=new Map();
+    const edits=history.filter(h=>h.agent&&h.sessionId===session)
+      .flatMap(item=>item.entries.filter(e=>!e.restored).map(entry=>({item,entry})))
+      .sort((a,b)=>a.entry.order-b.entry.order);
+    for(const source of edits){
+      const e=source.entry;
+      const key=process.platform==='win32'?e.canonicalPath.toLowerCase():e.canonicalPath;
+      let net=paths.get(key);
+      if(!net){
+        net={...e,sources:[],filename:vscode.workspace.asRelativePath?.(vscode.Uri.parse(e.uri),true)||e.filename};
+        paths.set(key,net);
+      }else{
+        if(e.newFile||net.after!==digest(e.before))net.unsafe=true;
+        net.applied=e.applied;
+        net.after=e.after;
+      }
+      net.sources.push(source);
+    }
+    const entries=[...paths.values()];
+    for(const e of entries)e.id='file-'+digest(JSON.stringify([session,...e.sources.map(s=>s.entry.id)]));
+    summary={sessionId:session,combined:true,entries,group:'all-'+digest(JSON.stringify(entries.map(e=>e.id)))};
+    return summary;
+  }
+  function allChanges(session){
+    const item=aggregate(session);
+    return {id:item.group,files:item.entries.map(e=>asFile(item,e))};
+  }
+  async function restoreAll(session,id){
+    const item=aggregate(session);
+    return restoreItem(item,item.group===id?null:new Set([id]));
+  }
   function record(records){
+    summary=null;
     const first=records[0].job;
     const parent=first.agentParentId;
     const group=parent && records.every(r=>r.job.agentParentId===parent)?parent:first.id;
@@ -92,6 +127,7 @@ function createCheckpoints(vscode,assertFile,requireBridge){
     trim();
   }
   function forget(ids){
+    summary=null;
     for(let i=history.length-1;i>=0;i--){
       if(ids.has(history[i].group)||history[i].entries.some(e=>ids.has(e.id)))history.splice(i,1).forEach(discard);
     }
@@ -100,6 +136,7 @@ function createCheckpoints(vscode,assertFile,requireBridge){
     if(restoring)throw Error('A checkpoint is already being reviewed.');
     const targets=item.entries.filter(e=>!e.restored && (!subsetIds||subsetIds.has(e.id)));
     if(!targets.length)throw Error('No matching checkpoint entry remains.');
+    if(targets.some(e=>e.unsafe))throw Error('Intervening edits detected. Undo individual turns instead.');
     restoring=true;
     try {
       const detail=targets.map(e=>(e.newFile?'Delete created file: ':'Restore editor text: ')+e.filename).join('\n');
@@ -107,7 +144,7 @@ function createCheckpoints(vscode,assertFile,requireBridge){
       if(await vscode.window.showWarningMessage(promptTitle,{modal:true,detail},'Restore checkpoint')!=='Restore checkpoint')return false;
       for(const e of targets)if(assertFile(vscode.Uri.parse(e.uri))!==e.canonicalPath)throw Error("Checkpoint path changed.");
       const docs=await Promise.all(targets.map(e=>e.newFile?null:vscode.workspace.openTextDocument(vscode.Uri.parse(e.uri))));
-      if(!history.includes(item) || targets.some(e=>!item.entries.includes(e)))throw Error('Checkpoint changed. Choose it again.');
+      if((item.combined?aggregate(item.sessionId)!==item:!history.includes(item)) || targets.some(e=>!item.entries.includes(e)))throw Error('Checkpoint changed. Choose it again.');
       const edit=new vscode.WorkspaceEdit();
       for(const [i,e] of targets.entries()){
         const uri=vscode.Uri.parse(e.uri);
@@ -126,10 +163,12 @@ function createCheckpoints(vscode,assertFile,requireBridge){
         }
       }
       if(!await vscode.workspace.applyEdit(edit))throw Error('VS Code could not restore the checkpoint. Check the affected files.');
-      for(const e of targets)e.restored=true;
-      persist(item);
+      const sources=targets.flatMap(entry=>entry.sources||[{item,entry}]);
+      summary=null;
+      for(const {entry} of sources)entry.restored=true;
+      for(const group of new Set(sources.map(s=>s.item)))persist(group);
       const bridge=requireBridge();
-      for(const e of targets){
+      for(const {entry:e} of sources){
         const job=bridge.jobs.get(e.id);
         if(job){
           job.continuation=null;job.restored=true;bridge.changed(job);
@@ -140,7 +179,7 @@ function createCheckpoints(vscode,assertFile,requireBridge){
           }
         }
       }
-      if(targets.some(e=>!bridge.jobs.has(e.id)))bridge.changed?.();
+      if(sources.some(s=>!bridge.jobs.has(s.entry.id)))bridge.changed?.();
       void vscode.window.showInformationMessage('Checkpoint restored. Review restored text before saving. Empty directories are retained.');
       return true;
     } finally { restoring=false; }
@@ -173,6 +212,6 @@ function createCheckpoints(vscode,assertFile,requireBridge){
     if(!item)throw Error('No undo checkpoint available for this file.');
     return restoreItem(item,new Set([jobId]));
   }
-  return {connect,flush:()=>pending,file,files,record,restore,restoreGroup,hasGroup,restoreEntry,hasEntry,forget};
+  return {allChanges,restoreAll,connect,flush:()=>pending,file,files,record,restore,restoreGroup,hasGroup,restoreEntry,hasEntry,forget};
 }
 module.exports={createCheckpoints};

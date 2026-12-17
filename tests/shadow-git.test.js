@@ -113,3 +113,39 @@ test('no project Git required: restart, inspect frozen snapshots, undo file, the
   assert.deepEqual(await (await f.open()).load(),[]);
   assert.ok(!fs.existsSync(path.join(f.project,'.git')));
 });
+
+test('All changes joins applied snapshots per chat and persists partial and whole undo',async t=>{
+  const f=editor(t),a=path.join(f.project,'a'),b=path.join(f.project,'b');
+  fs.writeFileSync(a,'original');
+  const cp=await f.manager(),one=f.turn(),two=f.turn();
+  cp.record([f.change(one,'a','middle'),f.change(one,'b','created')]);
+  const stale=cp.allChanges(f.sessionId).id;
+  cp.record([f.change(two,'a','last')]);await cp.flush();
+  const next=await f.manager();
+  assert.equal(next.allChanges('other').files.length,0);
+  const {files}=next.allChanges(f.sessionId);
+  assert.equal(files.length,2);
+  assert.equal(files[0].fullText,'original');
+  assert.equal(files[0].appliedText,'last');
+  await assert.rejects(next.restoreAll(f.sessionId,stale),/No matching/);
+  await next.restoreAll(f.sessionId,files[0].id);await next.flush();
+  assert.equal(fs.readFileSync(a,'utf8'),'original');
+  assert.equal(next.hasGroup(two),false);
+  const again=await f.manager(),all=again.allChanges(f.sessionId);
+  assert.equal(all.files.length,1);
+  await again.restoreAll(f.sessionId,all.id);await again.flush();
+  assert.ok(!fs.existsSync(b));
+  assert.equal((await f.manager()).allChanges(f.sessionId).files.length,0);
+});
+test('aggregate refuses to undo across intervening manual edits',async t=>{
+  const f=editor(t),cp=await f.manager(),a=path.join(f.project,'a');
+  cp.record([f.change(f.turn(),'a','one')]);
+  fs.writeFileSync(a,'manual');
+  const two=f.turn();
+  cp.record([f.change(two,'a','two')]);
+  const all=cp.allChanges(f.sessionId);
+  assert.ok(all.files[0].unsafe);
+  await assert.rejects(cp.restoreAll(f.sessionId,all.id),/Intervening/);
+  await cp.restoreGroup(two);await cp.flush();
+  assert.equal(fs.readFileSync(a,'utf8'),'manual');
+});

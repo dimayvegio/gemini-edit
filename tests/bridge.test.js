@@ -383,3 +383,18 @@ test('a first turn linked by reconnect remains addressable after local cancellat
   assert.equal(sessions.get().anchor,j.id);
   assert.equal(sessions.get().uncertain,false);
 });
+
+test('only background receives a single-use close request and active work blocks it',async t=>{
+  const {bridge,request}=await setup(t);
+  const result=bridge.closePopups();
+  assert.equal((await (await request('/v1/state')).json()).closePopups,undefined);
+  const {closePopups:id}=await (await request('/v1/state?client=background')).json();
+  const send=data=>request('/v1/close-popups',{id,...data});
+  assert.equal((await send({claim:true})).status,200);
+  assert.equal((await send({claim:true})).status,409);
+  await send({closed:1});
+  assert.match(await result,/closed: 1/);
+  assert.equal((await send({claim:true})).status,409);
+  bridge.jobs.set('busy',{status:'delivered'});
+  assert.throws(()=>bridge.closePopups(),/Finish/);
+});

@@ -56,6 +56,50 @@
       lastLogKey = key;
       if (typeof console !== 'undefined' && console.info) console.info('[Gemini Edit]', event, detail || '');
     }
+    async function rememberPopup(tabId, windowId) {
+      const session = browser.storage.session
+      if (!session) return
+      const { ownedPopups = [] } = await session.get(["ownedPopups"])
+      await session.set({ ownedPopups: [...ownedPopups.slice(-49), { tabId, windowId }] })
+    }
+    async function closeManagedPopups(c, id) {
+      const route = "/v1/close-popups"
+      await guard(c)
+      const session = browser.storage.session
+      const saved = await session?.get(["ownedPopups", "managedGeminiTabId"])
+      const owned = new Map((saved?.ownedPopups || []).map(p => [p.tabId, p.windowId]))
+      // Older versions retained just the managed tab in browser session storage.
+      if (Number.isInteger(saved?.managedGeminiTabId) && !owned.has(saved.managedGeminiTabId))
+        owned.set(saved.managedGeminiTabId, null)
+      const permit = await api(c, route, { id, claim: true })
+      if (!permit.allowed) return
+      let closed = 0, skipped = 0
+      const started = Date.now()
+      for (const [tabId, windowId] of [...owned].reverse()) {
+        try {
+          const tab = await optionalTab(tabId)
+          if (!tab) continue
+          if (windowId !== null && tab.windowId !== windowId) continue
+          const win = await browser.windows.get(tab.windowId)
+          if (win.type !== "popup" || !chatRoute(tab.url)) continue
+          skipped++
+          if (tab.pendingUrl || tab.audible || tab.pinned || Date.now() - started > 9000) continue
+          const page = await pages.request(tabId, "ping")
+          if (page.busy !== false || page.hasDraft !== false || !page.composerFound) continue
+          await guard(c)
+          const current = await browser.windows.get(tab.windowId, { populate: true })
+          const only = current.tabs?.[0]
+          if (current.type !== "popup" || current.tabs?.length !== 1 || only?.id !== tabId ||
+              only.url !== tab.url || only.pendingUrl || only.audible || only.pinned ||
+              Date.now() - started > 10000) continue
+          // Remove the verified tab only, never other tabs in its window.
+          await browser.tabs.remove(tabId)
+          closed++
+          skipped--
+        } catch { /* A closed or unresponsive tab is never force-closed. */ }
+      }
+      await api(c, route, { id, closed, skipped })
+    }
     async function openManagedTab(url, mode) {
       if(mode==='tab')return browser.tabs.create({url,active:false});
       if (browser.windows?.create) {
@@ -71,6 +115,7 @@
           }
           const created = win?.tabs?.[0];
           if (created && Number.isInteger(created.id)) {
+            await rememberPopup(created.id, win.id).catch(() => {})
             logEvent('opened-dedicated-window', { windowId: win.id, tabId: created.id });
             return created;
           }
@@ -866,6 +911,10 @@
       }
       try {
         const s=await state(c);
+        if (s.closePopups) {
+          await closeManagedPopups(c, s.closePopups)
+          return { paired: true, connected: true, active: false }
+        }
         const busy=s.jobs.some(j=>['pending','delivered'].includes(j.status))||Boolean(s.remoteDeletions?.length);
         await miniGuard.check(c,busy).catch(e=>logEvent('mini-guard',{error:e.message}));
         const delivered=s.jobs.find(j=>j.status==='delivered'&&isChat(j))||s.jobs.find(j=>j.status==='delivered'&&j.progress?.phase!=='manual-review');

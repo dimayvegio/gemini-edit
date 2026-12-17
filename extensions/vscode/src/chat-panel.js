@@ -690,6 +690,9 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       // render must never send a prompt or modify files in the new chat.
       if(message.activeChat!==sessions.active) throw Error('Chat changed. Check the active conversation and try again.');
       switch(message.type){
+        case 'closePopups':
+          notice=await requireBridge().closePopups();
+          break;
         case 'newChat':
         case 'switchChat': {
           chatContexts.set(sessions.active,{selected,virtualSelected,draft,draftItems,lastQueuedId});

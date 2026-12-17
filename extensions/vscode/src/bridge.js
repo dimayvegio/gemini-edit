@@ -106,6 +106,7 @@ class Bridge extends EventEmitter {
     this.auth.rotate();
     for (const {res} of this.sseClients) res.end();
     this.sseClients.clear();
+    this.popupRequest?.finish('Connection revoked.');
     this.remoteDeletions.length=0;
     this.lastSeen = 0;
     this.lastBackgroundSeen = 0;
@@ -227,6 +228,22 @@ class Bridge extends EventEmitter {
     return true;
   }
 
+  popupBusy(){
+    return this.remoteDeletions.length || [...this.jobs.values()].some(j=>['pending','delivered','tool-confirm'].includes(j.status));
+  }
+  closePopups(){
+    if(this.popupRequest||this.popupBusy())throw Error('Finish active Gemini requests before closing windows.');
+    return new Promise(resolve=>{
+      const timer=setTimeout(()=>this.popupRequest?.finish('No confirmation. Check the FlowRead connection and reload the extension.'),15000);
+      this.popupRequest={id:randomUUID(),finish:message=>{
+        clearTimeout(timer);
+        this.popupRequest=null;
+        resolve(message);
+        this.changed();
+      }};
+      this.changed();
+    });
+  }
   expireUncommittedClaims(now) {
     for (const job of this.jobs.values()) {
       const send=job.send;
@@ -306,7 +323,7 @@ class Bridge extends EventEmitter {
         this.expireUncommittedClaims(this.lastSeen);
         const metadata = { protocol: 2, instanceId: this.instanceId, workspaceName: this.workspaceName, revision: this.revision, supportsImport: Boolean(this.onImport), supportsConversation: Boolean(this.onConversation), supportsBackground: true, supportsReconnect: true, supportsStream: true, supportsFileUpload: true };
         if (url.searchParams.get('instance') === this.instanceId && url.searchParams.get('since') === String(this.revision)) return reply(200, { ...metadata, unchanged: true });
-        return reply(200, { ...metadata, jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob), remoteDeletions: this.remoteDeletions.filter(item=>!item.sessionId || url.searchParams.get('chatSafety')==='1'),
+        return reply(200, { ...metadata, ...(url.searchParams.get('client')==='background'&&this.popupRequest&&!this.popupRequest.claimed?{closePopups:this.popupRequest.id}:{}), jobs: [...this.jobs.values()].filter(job=>!job.archived).map(publicJob), remoteDeletions: this.remoteDeletions.filter(item=>!item.sessionId || url.searchParams.get('chatSafety')==='1'),
           titleRequests:this.sessions?.titleRequests().filter(item=>this.sessionRoutes.get(item.id)===item.url) });
       }
       const attachMatch = /^\/v1\/jobs\/([0-9a-f-]{36})\/attachment$/.exec(url.pathname);
@@ -344,6 +361,22 @@ class Bridge extends EventEmitter {
           }
         }
         return;
+      }
+      if(req.method==='POST'&&url.pathname==='/v1/close-popups'){
+        const task=this.popupRequest;
+        if(!task||decoded?.id!==task.id)return reply(409,{error:'Request expired.'});
+        if(decoded.claim===true&&!task.claimed){
+          if(this.popupBusy()){
+            task.finish('Gemini is busy. Windows kept open.');
+            return reply(409,{error:'Busy.'});
+          }
+          task.claimed=true;
+          this.changed();
+          return reply(200,{allowed:true});
+        }
+        if(!task.claimed||!Number.isSafeInteger(decoded.closed)||decoded.closed<0)return reply(409,{error:'Invalid report.'});
+        task.finish('Gemini popups closed: '+decoded.closed+(decoded.skipped?' · Some windows were busy or could not be verified.':''));
+        return reply(200,{ok:true});
       }
       if(req.method==='POST' && url.pathname==='/v1/chat-titles'){
         if(!this.sessions || !Array.isArray(decoded?.titles) || decoded.titles.length>30)return reply(400,{error:'Invalid chat titles.'});

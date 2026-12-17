@@ -367,3 +367,19 @@ test('remote delete claim is scoped, durable and single use',async t=>{
   assert.equal((await request(path,body)).status,200);
   assert.equal((await request(path,body)).status,409);
 });
+
+test('a first turn linked by reconnect remains addressable after local cancellation',async t=>{
+  const sessions=require('../extensions/vscode/src/sessions').createSessions();
+  const {bridge,request}=await setup(t,{sessions});
+  const j=bridge.add(require('../extensions/vscode/src/conversation').makeConversation({kind:'chat',sessionId:sessions.active,instruction:'test'}));
+  j.status='delivered';j.send={state:'sent'};j.delivery={id:'original',tabId:12,url:'https://gemini.google.com/u/2/app'};
+  const reconnect=url=>request('/v1/jobs/'+j.id+'/reconnect',{url,deliveryId:'original',tabId:12,originalTabId:12,anchorId:j.id});
+  assert.equal((await reconnect('https://gemini.google.com/u/0/app/abc')).status,409);
+  assert.equal(sessions.get().url,null);
+  const url=j.delivery.url+'/abc';
+  assert.equal((await reconnect(url)).status,200);
+  j.status='cancelled';sessions.sync(bridge.jobs);
+  assert.equal(sessions.get().url,url);
+  assert.equal(sessions.get().anchor,j.id);
+  assert.equal(sessions.get().uncertain,false);
+});

@@ -467,6 +467,13 @@ class Bridge extends EventEmitter {
           return reply(409, {error:'Gemini conversation or account does not match this delivery.'});
         }
         if (d.observedUrl !== url || d.readTabId !== body.tabId) {
+          if(this.sessions && !job.sessionUrl){
+            const chat=this.sessions.get(job.sessionId);
+            if(chat.url && chat.url!==url)return reply(409,{error:'Original chat changed.'});
+            // Preserve the confirmed first turn even if the user stops waiting
+            // before the final reply, or the original delivery is evicted.
+            Object.assign(chat,{url,anchor:job.id,uncertain:false});
+          }
           this.sessionRoutes.set(job.sessionId,url);
           d.observedUrl = url;
           d.readTabId = body.tabId;

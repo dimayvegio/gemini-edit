@@ -170,6 +170,15 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
         canUndo: Boolean(security.checkpoints?.hasEntry?.(child.id))
       }))
     }));
+    const combined=security.checkpoints?.allChanges?.(sessions.active);
+    const allChanges=combined?.files.length ? {
+      parentId:combined.id,mode:'all',
+      files:combined.files.map(f=>({...proposalView(f),canUndo:!f.unsafe}))
+    } : null;
+    if(allChanges){
+      allChanges.totalPlus=allChanges.files.reduce((n,f)=>n+(f.plus||0),0);
+      allChanges.totalMinus=allChanges.files.reduce((n,f)=>n+(f.minus||0),0);
+    }
     let workingSet = null;
     for (let i = jobs.length - 1; i >= 0; i--) {
       const j = jobs[i];
@@ -201,7 +210,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     const openFile = activeEditorFile();
     const activeDiagnosticsCount = openFile ? diagnosticsFor(openFile.uri).length : 0;
     const rulesInfo = loadAgentRules();
-    void panel.webview.postMessage({type:'state', preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, workingSet, jobs});
+    void panel.webview.postMessage({type:'state', preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, allChanges, workingSet, jobs});
   }
   async function openTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -913,6 +922,17 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           else if(message.type==='rejectProposal')await rejectProposal(job);
           else if(message.type==='reviewInline')await reviewInline(job);
           else await preview(job,false);
+          break;
+        }
+        case 'restoreAllChanges':
+          await security.checkpoints.restoreAll(sessions.active,message.id);
+          break;
+        case 'viewAllChanges': {
+          const combined=security.checkpoints.allChanges(sessions.active);
+          const file=combined.files.find(f=>f.id===message.id);
+          if(file)await viewAppliedDiff(file);
+          else if(combined.id===message.id&&combined.files.length)await openMultiDiff(combined.files);
+          else throw Error('Changes are no longer available in this chat.');
           break;
         }
         case 'viewAppliedDiff': {

@@ -831,36 +831,48 @@ function client(renderMarkdown){
     }
     restoreScroll(pos,force);
   }
-  let dismissedWsKey='';
+  let dismissedWsKey='',wsMode='last';
   function renderWorkingSet(){
-    const ws=state.workingSet;
+    const ws=(wsMode==='all'&&state.allChanges)||state.workingSet||state.allChanges;
+    const combined=ws?.mode==='all';
     const box=$('workingSet');
     if(!ws?.files?.length){box.hidden=true;box.replaceChildren();return;}
     const wsKey=ws.parentId+':'+ws.mode+':'+ws.files.map(f=>f.id+':'+f.status).join(',');
     if(dismissedWsKey===wsKey){box.hidden=true;box.replaceChildren();return;}
     box.hidden=false;
     box.replaceChildren();
+    if(state.allChanges&&state.workingSet){
+      const tabs=el('div','',box);tabs.className='ws-tabs';
+      for(const [mode,label] of [['last',state.workingSet.mode==='review'?'Last turn (review)':'Last turn'],['all','All changes']]){
+        const tab=el('button',label,tabs);
+        tab.setAttribute('aria-pressed',String(mode===wsMode));
+        tab.title=mode==='all'?'Applied changes in this chat across retained checkpoints':'Latest pending review or applied turn with Undo';
+        tab.onclick=()=>{wsMode=mode;renderWorkingSet();};
+      }
+    }
+    const unsafe=combined&&ws.files.some(f=>!f.canUndo);
+    if(unsafe)el('small','Diff includes intervening edits. Undo affected files by turn.',box);
     const head=el('div','',box);head.className='ws-head';
     el('strong','Changed files ('+ws.files.length+')',head);
     const stats=el('span','',head);stats.className='ws-stats';
     el('span','+'+(ws.totalPlus||0),stats).className='plus';
     el('span','−'+(ws.totalMinus||0),stats).className='minus';
     const actions=el('div','',head);actions.className='ws-actions';
-    const md=button('Multi-Diff','openMultiDiff',ws.parentId,actions);md.title='Inspect all changes in multi-file diff';
+    const md=button('Multi-Diff',combined?'viewAllChanges':'openMultiDiff',ws.parentId,actions);md.title='Inspect all changes in multi-file diff';
     if(ws.mode==='review'){
       if(ws.files.some(f=>!f.partial)){
         const ka=button('Keep All','acceptAllProposals',ws.parentId,actions);ka.classList.add('accept');
       }
       const ua=button('Undo All','rejectAllProposals',ws.parentId,actions);ua.classList.add('reject');
     }else{
-      const ua=button('Undo All','restoreTurnCheckpoint',ws.parentId,actions);ua.classList.add('reject');
+      const ua=button('Undo All',combined?'restoreAllChanges':'restoreTurnCheckpoint',ws.parentId,actions);if(unsafe)ua.disabled=true;ua.classList.add('reject');
     }
     const closeWs=el('button','×',actions);closeWs.type='button';closeWs.className='icon-button ws-close';closeWs.title='Ẩn thanh Changed files';closeWs.setAttribute('aria-label','Hide changed files');
     closeWs.onclick=()=>{dismissedWsKey=wsKey;renderWorkingSet();};
     const list=el('div','',box);list.className='ws-list';
     for(const f of ws.files){
       const row=el('div','',list);row.className='ws-item';
-      const action=f.status==='review'?(f.newFile?'review':'reviewInline'):f.status==='applied'?'viewAppliedDiff':'openProposalFile';
+      const action=combined?'viewAllChanges':f.status==='review'?(f.newFile?'review':'reviewInline'):f.status==='applied'?'viewAppliedDiff':'openProposalFile';
       const link=button((f.newFile?'+ ':'')+f.filename,action,f.id,row);
       link.className='ws-file';link.title=(f.status==='applied'?'View diff: ':'')+f.filename;
       const st=el('span','',row);st.className='ws-stats';
@@ -871,7 +883,7 @@ function client(renderMarkdown){
         if(!f.partial){const ok=button('✓','acceptProposal',f.id,btns);ok.className='ws-icon accept';ok.title='Keep '+f.filename;}
         const no=button('✕','rejectProposal',f.id,btns);no.className='ws-icon reject';no.title='Undo '+f.filename;
       }else if(f.canUndo){
-        const u=button('Undo','restoreFileCheckpoint',f.id,btns);u.className='ws-icon';
+        const u=button('Undo',combined?'restoreAllChanges':'restoreFileCheckpoint',f.id,btns);u.className='ws-icon';
       }
     }
   }
@@ -971,7 +983,7 @@ function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><m
 .ws-actions .icon-button,.ws-icon{padding:3px 8px;border:1px solid var(--line);border-radius:7px;font-size:11px;background:var(--bg);color:var(--fg)}
 .ws-actions .accept,.ws-icon.accept{color:var(--vscode-gitDecoration-addedResourceForeground,#81c995)}
 .ws-actions .reject,.ws-icon.reject{color:var(--vscode-gitDecoration-deletedResourceForeground,#f28b82)}
-.ws-list{max-height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
+.ws-tabs{display:flex;gap:4px;margin-bottom:6px}.ws-tabs button{background:transparent;color:var(--vscode-descriptionForeground);padding:3px 8px;border-radius:5px}.ws-tabs button[aria-pressed=true]{background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}.ws-list{max-height:130px;overflow-y:auto;display:flex;flex-direction:column;gap:2px}
 .ws-item{display:flex;align-items:center;gap:6px;padding:2px 4px;border-radius:6px;min-width:0}
 .ws-item:hover{background:var(--vscode-list-hoverBackground,rgba(128,128,128,.1))}
 .ws-file{flex:1;min-width:0;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:2px 4px;font-size:12px;color:var(--fg)}

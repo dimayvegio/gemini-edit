@@ -606,3 +606,23 @@ test('archived turns expose snapshot diff and both undo actions only in their ow
   await s.call({type:'restoreFileCheckpoint',id:file.id});
   assert.equal(calls.length,4);
 });
+
+test('All changes sends only summary data and resolves snapshots against the active chat',async()=>{
+  const calls=[];
+  let sid;
+  const file={id:'file-1',filename:'a',fullText:'privateBefore',appliedText:'privateAfter',proposal:{text:'privateAfter'},status:'applied'};
+  const checkpoints={
+    allChanges:session=>({id:'combined',files:sid===session?[file]:[]}),
+    restoreAll:async(session,id)=>calls.push([session,id])
+  };
+  const s=panelSetup(null,{}, {checkpoints},{viewAppliedDiff:async f=>calls.push(f.fullText),openMultiDiff:async list=>calls.push(list.length)});
+  await s.call({type:'ready'});sid=s.state().activeChat;s.chat.render();
+  assert.equal(s.state().allChanges.totalPlus,1);
+  assert.doesNotMatch(JSON.stringify(s.state()),/privateBefore|privateAfter/);
+  await s.call({type:'viewAllChanges',id:'file-1'});
+  await s.call({type:'viewAllChanges',id:'combined'});
+  await s.call({type:'restoreAllChanges',id:'combined'});
+  await s.call({type:'newChat'});
+  await s.call({type:'viewAllChanges',id:'file-1'});
+  assert.deepEqual(calls,['privateBefore',1,[sid,'combined']]);
+});

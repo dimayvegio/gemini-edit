@@ -498,7 +498,8 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
         if(extra)requestVirtual.push(extra);
       }
     }
-    const workspaceCatalog = createRoot && !hasFolders && !related
+    // A failed smart match must still leave Agent a catalog for search and dependency tools.
+    const workspaceCatalog = createRoot && !hasFolders && (!related || !requestVirtual.some(c=>c.catalog?.length))
       ? (await searchMentionFiles('', 120, { includeFolders: false, includeVirtual: false }))
           .filter(item => !ignored.has(item.label))
           .map(item => ({ path: item.label, uri: vscode.Uri?.parse ? vscode.Uri.parse(item.uri) : item.uri, symbols: [] }))

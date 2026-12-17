@@ -80,6 +80,9 @@ test('createProjectZip builds a filtered ZIP excluding secrets, ignored files, a
   assert.equal(result.mimeType,'application/zip');
   assert.equal(result.fileCount,1);
   assert.equal(result.skipped,4);
+  assert.equal(result.report.omissions.find(x=>x.path==='leak.js').reason,'Possible secret');
+  assert.equal(result.report.omissions.find(x=>x.path==='bin.dat').reason,'Binary or invalid UTF-8');
+  assert.ok(!JSON.stringify(result.report).includes('ghp_'));
   const raw=Buffer.from(result.base64,'base64');
   assert.equal(raw.readUInt32LE(0),0x04034b50);
   assert.ok(raw.includes('rtl/axi.sv'));

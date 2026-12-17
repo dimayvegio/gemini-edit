@@ -51,7 +51,7 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
   const prioritySet = new Set(Array.isArray(options.priorityPaths) ? options.priorityPaths : (options.priorityPaths || []));
   const entries = [];
   let totalRawBytes = 0;
-  let skipped = 0;
+  const omissions=[];
 
   const rankOf = (uri, rel) => {
     if (prioritySet.has(rel)) return 0;
@@ -67,35 +67,39 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
   });
 
   for (const uri of sorted) {
-    if (entries.length >= maxFiles) { skipped++; continue; }
-    if (uri.scheme && uri.scheme !== 'file') { skipped++; continue; }
     const rel = ws.asRelativePath(uri, ws.workspaceFolders.length > 1).replaceAll('\\', '/');
-    if (!rel || rel.length > 200 || /(^|\/)\.|[\x00-\x1f]|\.min\.|(?:secret|credential|private[-_]?key)/i.test(rel) ||
-        SKIP_EXT.test(rel) || LOCK_FILES.test(rel) || excluded.has(uri) ||
-        ignored.has(rel) || isSensitivePath(rel) || secretFindings(rel).length) {
-      skipped++;
-      continue;
-    }
+    const skip=reason=>omissions.push({path:secretFindings(rel).length?'[redacted]':rel.slice(0,240),reason});
+    const reason=uri.scheme && uri.scheme!=='file' ? 'Not local'
+      : !rel || rel.length>200 || /[\x00-\x1f]/.test(rel) ? 'Invalid or long path'
+      : /(^|\/)\./.test(rel) ? 'Hidden file or folder'
+      : /\.min\./i.test(rel) || SKIP_EXT.test(rel) || LOCK_FILES.test(rel) ? 'Artifact, lock file or unsupported type'
+      : ignored.has(rel) ? 'Excluded in Context Manager'
+      : excluded.has(uri) ? 'Git ignored or outside workspace'
+      : /secret|credential|private[-_]?key/i.test(rel) || isSensitivePath(rel) || secretFindings(rel).length ? 'Sensitive path'
+      : entries.length>=maxFiles ? 'File count limit ('+maxFiles+')' : '';
+    if(reason){skip(reason);continue;}
     try {
       const file = security.assertFile(uri);
       const doc = open.get(uri.toString());
-      if (!doc && (await fs.stat(file)).size > maxFileBytes) { skipped++; continue; }
+      if (!doc && (await fs.stat(file)).size > maxFileBytes) { skip('File exceeds '+maxFileBytes+' bytes'); continue; }
       const text = doc ? doc.getText() : await fs.readFile(file, 'utf8');
-      if (!text || security.assertFile(uri) !== file || Buffer.byteLength(text) > maxFileBytes ||
-          /[\0\uFFFD]/.test(text) || secretFindings(text).length) {
-        skipped++;
-        continue;
-      }
+      if(security.assertFile(uri)!==file){skip('File changed');continue;}
+      if(!text){skip('Empty');continue;}
+      if(Buffer.byteLength(text)>maxFileBytes){skip('File exceeds '+maxFileBytes+' bytes');continue;}
+      if(/[\0\uFFFD]/.test(text)){skip('Binary or invalid UTF-8');continue;}
+      if(secretFindings(text).length){skip('Possible secret');continue;}
       const bytes = Buffer.byteLength(text);
-      if (totalRawBytes + bytes > maxTotalBytes) { skipped++; continue; }
+      if (totalRawBytes + bytes > maxTotalBytes) { skip('ZIP size limit'); continue; }
       totalRawBytes += bytes;
       entries.push([rel, Buffer.from(text, 'utf8')]);
       files.push({path:rel,bytes,state:doc?.isDirty?'zip (unsaved)':'zip'});
     } catch {
-      skipped++;
+      skip('Unreadable or unsafe file');
     }
   }
 
+  const report={omissions,excluded:EXCLUDE,truncated:found.length>=2000};
+  if(!entries.length)await options.onEmpty?.(report);
   if (!entries.length) {
     throw Error('No eligible workspace source files found for project ZIP.');
   }
@@ -111,7 +115,7 @@ async function createProjectZip(ws, security, ignored = new Set(), options = {})
     base64: archive.toString('base64'),
     files, fileCount: entries.length,
     bytes: archive.length,
-    skipped
+    skipped:omissions.length, report
   };
 }
 

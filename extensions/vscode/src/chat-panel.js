@@ -513,7 +513,11 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     if (activeUri?.scheme === 'file' && (!security.isAllowed || security.isAllowed(activeUri))) {
       zipPriority.add(vscode.workspace.asRelativePath(activeUri, false).replaceAll('\\', '/'));
     }
-    const zipData = hasZip ? await createProjectZip(ws, security, ignored, { priorityPaths: zipPriority }) : null;
+    const zipData = hasZip ? await createProjectZip(ws, security, ignored, {
+      priorityPaths:zipPriority,
+      onEmpty:({omissions})=>vscode.window.showQuickPick?.(omissions.map(x=>({label:x.path,description:x.reason})),
+        {title:'No eligible ZIP files · skipped files and reasons'})
+    }) : null;
     const cap = message.kind === 'agent' && !project ? (requireBridge().editCapacity?.() ?? 10) : 10;
     if (message.kind === 'agent' && !project && cap < 1) {
       throw new Error('Too many pending edits. Accept or reject existing proposals before sending a new Agent request.');
@@ -525,6 +529,8 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     if(zipData){
       // A request-specific name lets the browser recognize a re-rendered chip.
       zipData.name=zipData.name.slice(0,-4)+'-'+prepared.id+'.zip';
+      prepared.contextReport.zip=zipData.report;
+      delete zipData.report;
       prepared.fileUpload=zipData;
       prepared.zipRoots=ws.workspaceFolders.map(f=>f.uri.toString()).join('|');
       const kb=Math.max(1,Math.round(zipData.bytes/1024));

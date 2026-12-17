@@ -614,6 +614,19 @@ function client(renderMarkdown){
     const count=report.rows.filter(r=>r.bytes>0).length;
     const bytes=n=>n<1024?n+' B':(n/1024).toFixed(1)+' KiB';
     el('summary','Context · '+count+' / '+report.discovered+' · '+bytes(report.bytes)+(steps?.length?' · '+steps.length+' steps':''),detail);
+    if(report.zip){
+      const {omissions,excluded,truncated}=report.zip;
+      const skipped=el('details','',detail);
+      el('summary','ZIP · '+omissions.length+' skipped · show reasons',skipped);
+      if(truncated)el('div','Scan limit reached (2,000 files). Additional files may be missing.',detail);
+      el('small','Folders excluded before scan: '+excluded,skipped).style.overflowWrap='anywhere';
+      const rows=el('div','',skipped);rows.className='context-rows';
+      for(const item of omissions){
+        const line=el('div','',rows);
+        el('span',item.path,line).title=item.path;
+        el('small',item.reason,line);
+      }
+    }
     for(const step of steps||[])el('div',step,detail).className='context-step';
     const list=el('div','',detail);list.className='context-rows';
     for(const row of report.rows){

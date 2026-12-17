@@ -22,7 +22,16 @@ function removeHistory(bridge, parents, forgetSnapshots = () => {}) {
   if (ids.size) bridge.changed();
   return ids.size;
 }
-function deleteConversation(bridge,sessions,id,expectedUrl,remote,forget){
+async function deleteConversation(bridge,sessions,id,expectedUrl,remote,forget,current=()=>true){
+  if(remote){
+    // Force an actual encrypted write while local history is still intact.
+    const pairing=bridge.auth?.token;
+    const original=sessions.get(id);
+    if(await bridge.persistDeletion?.(true)!==true)
+      throw Error('Encrypted storage unavailable. Chat kept. Check storage or choose Delete in VS Code only.');
+    if(pairing!==bridge.auth?.token || !current() || sessions.get(id)!==original)
+      throw Error('Chat or pairing changed. No deletion requested.');
+  }
   const item=sessions.get(id);
   const jobs=[...bridge.jobs.values()].filter(j=>j.sessionId===id);
   if(item.url!==expectedUrl || jobs.some(j=>j.status==='delivered' || (remote && ['pending','tool-confirm'].includes(j.status))))

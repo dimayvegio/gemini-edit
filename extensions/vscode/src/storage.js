@@ -121,14 +121,14 @@ async function openStorage(context,report){
     pair,data,
     remember:(token,port,preferred)=>secrets.store(pairing,JSON.stringify({token,port,preferred})),
     forget:()=>secrets.delete(pairing),
-    save(sessions,jobs,version,deletions=[]){
+    save(sessions,jobs,version,deletions=[],force=false){
       if(disabled)return;
       const current=JSON.stringify(sessions.snapshot());
-      if(version!==undefined&&revision===version&&metadata===current)return;
+      if(!force&&version!==undefined&&revision===version&&metadata===current)return;
       revision=version;
       metadata=current;
       const json=JSON.stringify(snapshot(sessions,jobs,deletions));
-      if(json===last)return;
+      if(!force&&json===last)return;
       last=json;
       pending=pending.then(async()=>{
         const iv=randomBytes(12),cipher=createCipheriv('aes-256-gcm',key,iv);

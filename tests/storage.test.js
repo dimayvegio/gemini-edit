@@ -122,25 +122,26 @@ test('old chat turns survive snapshot eviction without keeping their context fil
   assert.equal(bridge.jobs.size,25);
 });
 
-test('no remote deletion on applying edits, changed URL, pending work or uncertain chat',()=>{
+test('no remote deletion on applying edits, changed URL, pending work or uncertain chat',async()=>{
   const {deleteConversation}=require('../extensions/vscode/src/history');
   const sessions=createSessions(),id=sessions.active,url='https://gemini.google.com/u/1/app/abc';
   const b=new Bridge({sessions});sessions.get().url=url;b.sessionRoutes.set(id,url);
   const j=makeConversation({kind:'chat',sessionId:id,instruction:'test'});
   b.jobs.set(j.id,j);
+  b.persistDeletion=async()=>true;
   const del=()=>deleteConversation(b,sessions,id,url,true);
-  assert.throws(del,/active request/);
+  await assert.rejects(del,/active request/);
   j.status='completed';
   const edit={id:'child',agentParentId:j.id,status:'applying'};
   b.jobs.set(edit.id,edit);
-  assert.throws(del,/file edit/);
+  await assert.rejects(del,/file edit/);
   b.jobs.delete(edit.id);
   sessions.get().uncertain=true;
-  assert.throws(del,/verify/);
+  await assert.rejects(del,/verify/);
   sessions.get().uncertain=false;
-  assert.throws(()=>deleteConversation(b,sessions,id,url+'x',true),/changed/);
+  await assert.rejects(()=>deleteConversation(b,sessions,id,url+'x',true),/changed/);
   assert.equal(b.remoteDeletions.length,0);
-  del();
+  await del();
   assert.equal(b.remoteDeletions[0].sessionId,id);
   assert.throws(()=>sessions.get(id));
 });
@@ -204,5 +205,33 @@ test('restored Tasks and Chat override new chat defaults, unknown historical mod
     job.preferTasks=!tasks;b.add(job);
     if(tasks===undefined)assert.equal(job.legacyMode,true);
     else assert.equal(job.preferTasks,tasks);
+  }
+});
+
+test('missing or failed encrypted storage leaves the local conversation and jobs intact',async()=>{
+  const {deleteConversation}=require('../extensions/vscode/src/history');
+  for(const failure of ['missing','disabled','write','rotation']){
+    const s=createSessions(),id=s.active,url='https://gemini.google.com/u/0/app/a';
+    const b=new Bridge({sessions:s});
+    s.get().url=url;b.sessionRoutes.set(id,url);
+    const j=makeConversation({kind:'chat',sessionId:id,instruction:'keep me'});
+    j.status='completed';b.jobs.set(j.id,j);
+    const context=memory();
+    if(failure==='disabled')context.state.set('chatHistory.v1','unreadable');
+    const store=await openStorage(context,()=>{});
+    store.save(s,b.jobs,b.revision);
+    await store.flush();
+    if(failure==='write')context.workspaceState.update=async()=>{throw Error('disk full')};
+    if(failure!=='missing')b.persistDeletion=async force=>{
+      store.save(s,b.jobs,b.revision,b.remoteDeletions,force);
+      if(failure==='rotation')b.rotatePairing();
+      return await store.flush();
+    };
+    await assert.rejects(async()=>deleteConversation(b,s,id,url,true),/storage|pairing/i);
+    assert.equal(s.get(id).url,url);
+    assert.equal(b.jobs.get(j.id),j);
+    assert.equal(b.remoteDeletions.length,0);
+    await deleteConversation(b,s,id,url,false);
+    assert.throws(()=>s.get(id));
   }
 });

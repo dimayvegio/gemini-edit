@@ -533,9 +533,9 @@ async function activate(context) {
     if(saved)bridge.auth.notBefore=Date.now();
     const interrupted=restore(storage?.data,chat.sessions,bridge);
     if(interrupted?.length)void vscode.window.showWarningMessage('Gemini Edit: Deletion expired or may already have been attempted. Verify in Gemini: '+interrupted.join(' '));
-    bridge.persistDeletion=async()=>{
+    bridge.persistDeletion=async(force=false)=>{
       if(!storage)return false;
-      storage.save(chat.sessions,bridge.jobs,bridge.revision,bridge.remoteDeletions);
+      storage.save(chat.sessions,bridge.jobs,bridge.revision,bridge.remoteDeletions,force);
       return await storage.flush()===true;
     };
     bridge.on('revoked',()=>{

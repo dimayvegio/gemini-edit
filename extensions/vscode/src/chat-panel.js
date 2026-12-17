@@ -691,7 +691,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           if(!buttons.includes(confirm)||panel!==owner||requireBridge()!==bridge)break;
           const deleteRemote=confirm==='Delete in VS Code & Gemini';
           const wasActive=sessions.active===item.id;
-          const parents=require('./history').deleteConversation(bridge,sessions,item.id,expectedUrl,deleteRemote,security.forgetJobs);
+          const parents=await require('./history').deleteConversation(bridge,sessions,item.id,expectedUrl,deleteRemote,security.forgetJobs,()=>panel===owner && requireBridge()===bridge);
           for(const id of parents)retryInputs.delete(id);
           chatContexts.delete(item.id);
           if(wasActive){const saved=chatContexts.get(sessions.active);selected=saved?.selected||[];virtualSelected=saved?.virtualSelected||[];draft=saved?.draft||null;draftItems=saved?.draftItems||null;lastQueuedId=saved?.lastQueuedId||null;}

@@ -70,7 +70,7 @@ function publicJob(job) {
   return {
     id: job.id, status: job.status, createdAt: job.createdAt, filename: job.filename,
     language: job.language, instruction: job.instruction, prompt: TERMINAL.has(job.status) || job.status === 'tool-confirm' ? '' : job.prompt,
-    ...(job.preferTasks ? {preferTasks:true} : {}), ...(job.fileUpload ? { fileUpload: { name: job.fileUpload.name, mimeType: job.fileUpload.mimeType, size: job.fileUpload.bytes, fileCount: job.fileUpload.fileCount } } : {}), kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null, ...(job.sessionTitle ? {sessionTitle:job.sessionTitle} : {}),
+    ...(job.previousAnchor?{previousAnchor:job.previousAnchor}:{}), ...(job.preferTasks ? {preferTasks:true} : {}), ...(job.fileUpload ? { fileUpload: { name: job.fileUpload.name, mimeType: job.fileUpload.mimeType, size: job.fileUpload.bytes, fileCount: job.fileUpload.fileCount } } : {}), kind: job.kind || 'edit', requestedModel:job.requestedModel||null, requestedTool:job.requestedTool||'chat', sessionId: job.sessionId || null, sessionUrl: job.sessionUrl || null, ...(job.sessionTitle ? {sessionTitle:job.sessionTitle} : {}),
     operation: job.kind || (job.start === job.end ? 'insert' : 'replace'), delivery: job.delivery,
     chatRequestId: job.chatRequestId === undefined ? job.id : job.chatRequestId,
     origin: job.origin || 'vscode', responseKey: job.proposal?.responseKey || null,

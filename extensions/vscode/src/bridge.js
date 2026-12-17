@@ -143,6 +143,11 @@ class Bridge extends EventEmitter {
       if([...this.jobs.values()].some(other=>other.sessionId===job.sessionId && other.status==='tool-confirm')){
         throw Error('Finish or cancel the pending Agent command first.');
       }
+      if(this.sessions && job.sessionUrl){
+        const chat=this.sessions.get(job.sessionId);
+        if(chat.uncertain || chat.url!==job.sessionUrl)throw Error('Chat context changed. Reopen the chat before sending.');
+        job.previousAnchor=chat.anchor;
+      }
       const bound=this.sessionRoutes.get(job.sessionId);
       if(bound&&job.sessionUrl!==bound)throw Error('Chat context changed. Reopen the chat before sending.');
       if(job.sessionUrl&&[...this.sessionRoutes].some(([id,url])=>id!==job.sessionId&&url===job.sessionUrl))throw Error('Gemini conversation belongs to another chat.');
@@ -204,12 +209,12 @@ class Bridge extends EventEmitter {
     }
   }
 
-  queueRemoteDelete(url,sessionId) {
+  queueRemoteDelete(url,sessionId,anchor) {
     const normalized = sessionRoute(url);
     if (!normalized || normalized !== url) return false;
     if (this.remoteDeletions.some(item => item.url === normalized)) return false;
     if (this.remoteDeletions.length >= 30) return false;
-    this.remoteDeletions.push({ id: randomUUID(), url: normalized, ...(sessionId?{sessionId}:{}), createdAt: Date.now() });
+    this.remoteDeletions.push({ id: randomUUID(), url: normalized, ...(sessionId?{sessionId}:{}), ...(anchor?{anchor}:{}), createdAt: Date.now() });
     this.revision++;
     this.emit('change');
     return true;

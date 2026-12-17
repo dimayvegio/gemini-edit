@@ -33,7 +33,7 @@ function deleteConversation(bridge,sessions,id,expectedUrl,remote,forget){
   const parents=historyParents(new Map(jobs.map(j=>[j.id,j])));
   removeHistory(bridge,parents,forget);
   sessions.remove(id);
-  if(remote && !bridge.queueRemoteDelete(expectedUrl,id))throw Error('Local chat removed. Gemini deletion not queued.');
+  if(remote && !bridge.queueRemoteDelete(expectedUrl,id,item.anchor))throw Error('Local chat removed. Gemini deletion not queued.');
   return parents;
 }
 module.exports = {deleteConversation,historyParents, historyEntries, removeHistory};

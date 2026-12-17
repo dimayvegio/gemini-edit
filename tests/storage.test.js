@@ -161,3 +161,16 @@ test('restart retains only exact observed first turns in the original account an
   job.delivery.observedUrl=url.replace('/2/','/1/');
   assert.equal(snapshot(sessions,jobs).chats.items[0].uncertain,true);
 });
+
+test('legacy encrypted histories retain an exact previous request marker per chat',()=>{
+  const sessions=createSessions(),id=sessions.active,url='https://gemini.google.com/u/0/app/abc';
+  sessions.get().url=url;
+  const previous=makeConversation({kind:'chat',sessionId:id,instruction:'old'});
+  previous.status='completed';
+  const data=snapshot(sessions,new Map([[previous.id,previous]]));
+  const fresh=createSessions(),b=new Bridge({sessions:fresh});
+  restore(data,fresh,b);
+  const next=makeConversation({kind:'chat',sessionId:id,sessionUrl:url,instruction:'new'});
+  b.add(next);
+  assert.equal(require('../extensions/vscode/src/model').publicJob(next).previousAnchor,previous.id);
+});

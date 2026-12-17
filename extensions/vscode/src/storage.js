@@ -64,6 +64,10 @@ function restore(data,sessions,bridge){
   }
   // Older snapshots lack titleSource. Keep custom names distinct from the first prompt.
   sessions.restore({...chats,items:chats.items.map(item=>{
+    if(item.url && !item.anchor){
+      const previous=turns.filter(turn=>turn.sessionId===item.id && turn.status==='completed').at(-1);
+      if(previous)item={...item,anchor:previous.id};
+    }
     if(item.titleSource || !item.url || item.title==='New chat')return item;
     const first=turns.find(turn=>turn.sessionId===item.id);
     if(first && item.title!==first.instruction.replace(/\s+/g,' ').trim().slice(0,54))

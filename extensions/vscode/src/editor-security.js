@@ -229,11 +229,14 @@ function createEditorSecurity({vscode, attachments, promptViews, snapshots, chan
     }
   }
   function forgetJobs(ids) {
+    const removed=checkpoints.snapshotIds();
     checkpoints.forget(ids);
+    for(const id of checkpoints.snapshotIds())removed.delete(id);
     if(batch?.jobs.some(job=>ids.has(job.id)))batch=null;
     for(const key of snapshots.keys()) {
       const uri=vscode.Uri.parse(key);
-      if(ids.has(new URLSearchParams(uri.query).get('id'))) {snapshots.delete(key);changes.fire(uri);}
+      const id=new URLSearchParams(uri.query).get('id');
+      if(ids.has(id)||removed.has(id)) {snapshots.delete(key);changes.fire(uri);}
     }
   }
   async function createFile() {

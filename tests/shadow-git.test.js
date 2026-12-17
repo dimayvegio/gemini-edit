@@ -149,3 +149,15 @@ test('aggregate refuses to undo across intervening manual edits',async t=>{
   await cp.restoreGroup(two);await cp.flush();
   assert.equal(fs.readFileSync(a,'utf8'),'manual');
 });
+
+test('mixed reviewed batch keeps turn boundaries and forgotten snapshot IDs expire',async t=>{
+  const f=editor(t),cp=await f.manager(),one=f.turn(),two=f.turn();
+  const a=f.change(one,'a','a'),b=f.change(two,'b','b');
+  cp.record([a,b]);await cp.flush();
+  const next=await f.manager(),all=next.allChanges(f.sessionId);
+  assert.equal(next.files(one,f.sessionId).length,1);
+  assert.ok(next.snapshotIds().has(all.files[0].id));
+  assert.ok(next.snapshotIds().has(a.job.id));
+  next.forget(new Set([one]));await next.flush();
+  assert.deepEqual([...next.snapshotIds()],[b.job.id]);
+});

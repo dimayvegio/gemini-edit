@@ -104,7 +104,22 @@ function createCheckpoints(vscode,assertFile,requireBridge){
     const item=aggregate(session);
     return restoreItem(item,item.group===id?null:new Set([id]));
   }
+  function snapshotIds(){
+    const ids=new Set(summary?.entries.map(e=>e.id));
+    for(const item of history)for(const e of item.entries)ids.add(e.id);
+    return ids;
+  }
   function record(records){
+    if(new Set(records.map(r=>r.job.agentParentId)).size>1){
+      const groups=new Map();
+      for(const r of records){
+        const id=r.job.agentParentId||r.job.id;
+        if(!groups.has(id))groups.set(id,[]);
+        groups.get(id).push(r);
+      }
+      for(const group of groups.values())record(group);
+      return;
+    }
     summary=null;
     const first=records[0].job;
     const parent=first.agentParentId;
@@ -212,6 +227,6 @@ function createCheckpoints(vscode,assertFile,requireBridge){
     if(!item)throw Error('No undo checkpoint available for this file.');
     return restoreItem(item,new Set([jobId]));
   }
-  return {allChanges,restoreAll,connect,flush:()=>pending,file,files,record,restore,restoreGroup,hasGroup,restoreEntry,hasEntry,forget};
+  return {snapshotIds,allChanges,restoreAll,connect,flush:()=>pending,file,files,record,restore,restoreGroup,hasGroup,restoreEntry,hasEntry,forget};
 }
 module.exports={createCheckpoints};

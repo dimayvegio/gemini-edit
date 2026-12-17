@@ -61,9 +61,10 @@ async function activate(context) {
     status.command = 'geminiEdit.requests';
     status.show();
     // Eviction can also happen on chat completion or a browser import.
+    const retained=snapshots.size?security.checkpoints.snapshotIds():null;
     for (const key of snapshots.keys()) {
       const id = new URLSearchParams(vscode.Uri.parse(key).query).get('id');
-      if (!bridge.jobs.has(id)) snapshots.delete(key);
+      if (!bridge.jobs.has(id) && !retained.has(id)) snapshots.delete(key);
     }
     chat.render();
   }

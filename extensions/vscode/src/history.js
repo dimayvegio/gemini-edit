@@ -25,7 +25,7 @@ function removeHistory(bridge, parents, forgetSnapshots = () => {}) {
 function deleteConversation(bridge,sessions,id,expectedUrl,remote,forget){
   const item=sessions.get(id);
   const jobs=[...bridge.jobs.values()].filter(j=>j.sessionId===id);
-  if(item.url!==expectedUrl || jobs.some(j=>['pending','delivered','tool-confirm'].includes(j.status)))
+  if(item.url!==expectedUrl || jobs.some(j=>j.status==='delivered' || (remote && ['pending','tool-confirm'].includes(j.status))))
     throw Error('Chat changed or has an active request. Finish or cancel it before deleting.');
   if(remote && (!expectedUrl || item.uncertain || bridge.sessionRoutes.get(id)!==expectedUrl ||
     bridge.remoteDeletions.length>=30 || bridge.remoteDeletions.some(r=>r.url===expectedUrl)))

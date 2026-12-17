@@ -584,3 +584,25 @@ test('pending command keeps the same conversation busy and turning auto-accept o
   assert.equal(saved,0);
   assert.equal(ran,1);
 });
+
+test('archived turns expose snapshot diff and both undo actions only in their own chat',async()=>{
+  let sid;
+  const calls=[];
+  const file={id:'arch-file',agentParentId:'arch-turn',filename:'a.sv',fullText:'before',appliedText:'after',proposal:{text:'after'},status:'applied',uri:'file:///a.sv'};
+  const checkpoints={
+    files:(id,s)=>s===sid&&id==='arch-turn'?[file]:[],
+    file:(id,s)=>s===sid&&id===file.id?file:null,hasGroup:()=>true,hasEntry:()=>true,
+    restoreEntry:async id=>calls.push(id),restoreGroup:async id=>calls.push(id)
+  };
+  const s=panelSetup(null,{}, {checkpoints},{viewAppliedDiff:async f=>calls.push(f.appliedText),openMultiDiff:async list=>calls.push(list[0].fullText)});
+  await s.call({type:'ready'});file.sessionId=sid=s.state().activeChat;
+  s.bridge.jobs.set('arch-turn',{id:'arch-turn',sessionId:sid,kind:'agent',status:'completed',archived:true,childIds:[],instruction:'test'});
+  s.chat.render();
+  assert.equal(s.state().jobs[0].files[0].canUndo,true);
+  assert.equal(s.state().workingSet.files[0].filename,'a.sv');
+  for(const [type,id] of [['viewAppliedDiff',file.id],['openMultiDiff','arch-turn'],['restoreFileCheckpoint',file.id],['restoreTurnCheckpoint','arch-turn']])await s.call({type,id});
+  assert.deepEqual(calls,['after','before',file.id,'arch-turn']);
+  await s.call({type:'newChat'});
+  await s.call({type:'restoreFileCheckpoint',id:file.id});
+  assert.equal(calls.length,4);
+});

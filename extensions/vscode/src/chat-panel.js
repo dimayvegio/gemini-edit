@@ -137,6 +137,18 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     }
     return latest;
   }
+  function turnFiles(parent,bridge){
+    const saved=security.checkpoints?.files?.(parent.id,parent.sessionId)||[];
+    const merged=new Map(saved.map(f=>[f.id,f]));
+    for(const id of parent.childIds||[]){
+      const live=bridge.jobs.get(id);
+      if(live && (!merged.has(id)||live.status==='review'))merged.set(id,live);
+    }
+    return [...merged.values()];
+  }
+  function appliedFile(id){
+    return security.checkpoints?.file?.(id,sessions.active)||requireBridge().jobs.get(id);
+  }
   function render() {
     let bridge;
     try { bridge = requireBridge(); } catch { return; }
@@ -153,7 +165,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       requestedModel:job.requestedModel||null, status: job.status, instruction: job.instruction, reply: job.reply || '', streamText: job.streamText || '', pendingTool: job.pendingTool ? { type: job.pendingTool.type, command: job.pendingTool.command, reason: job.pendingTool.reason || '' } : null, postEditErrors: Array.isArray(job.postEditErrors) ? job.postEditErrors : [], error: job.error || '', renameError:job.renameError || '', progress:job.progress||null, send: job.send?.state || '',
       commands: Array.isArray(job.commands)?job.commands:[],
       canUndo: Boolean(job.kind==='agent'&&security.checkpoints?.hasGroup?.(job.id)),
-      files: (job.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean).map(child => ({
+      files: turnFiles(job,bridge).map(child => ({
         ...proposalView(child),
         canUndo: Boolean(security.checkpoints?.hasEntry?.(child.id))
       }))
@@ -904,7 +916,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           break;
         }
         case 'viewAppliedDiff': {
-          const job = requireBridge().jobs.get(message.id);
+          const job = appliedFile(message.id);
           if (!job?.agentParentId || job.sessionId !== sessions.active || !['applied', 'restored'].includes(job.status)) {
             throw new Error('Proposal is no longer available.');
           }
@@ -918,7 +930,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           if (message.id) {
             const parent = bridge.jobs.get(message.id);
             if (parent?.kind !== 'agent' || parent.sessionId !== sessions.active) throw new Error('Agent group is not in the active chat.');
-            all = (parent.childIds || []).map(id => bridge.jobs.get(id)).filter(Boolean);
+            all = turnFiles(parent,bridge);
           } else {
             all = [...bridge.jobs.values()].filter(c => c.sessionId === sessions.active);
           }
@@ -1038,7 +1050,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           break;
         }
         case 'restoreFileCheckpoint': {
-          const job = requireBridge().jobs.get(message.id);
+          const job = appliedFile(message.id);
           if (!job?.agentParentId || job.sessionId !== sessions.active) throw Error('Proposal file is not in the active chat.');
           if (!security.checkpoints?.restoreEntry) throw Error('Per-file checkpoint undo is unavailable.');
           const restored = await security.checkpoints.restoreEntry(job.id);
@@ -1128,7 +1140,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           break;
         }
         case 'openProposalFile': {
-          const job = requireBridge().jobs.get(message.id);
+          const job = appliedFile(message.id);
           if (!job?.agentParentId || job.sessionId !== sessions.active || !job.uri) throw Error('Proposal file is unavailable.');
           const uri = vscode.Uri.parse(job.uri);
           security.assertFile(uri);

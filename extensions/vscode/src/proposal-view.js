@@ -11,7 +11,7 @@ function proposalView(job){
     const start=Number.isInteger(job.start)?job.start:0;
     const end=Number.isInteger(job.end)?job.end:job.fullText.length;
     const before=job.fullText.slice(start,end);
-    const full=replacementDocument({...job,start,end},job.proposal.text);
+    const full=job.appliedText??replacementDocument({...job,start,end},job.proposal.text);
     const after=full.slice(start,full.length-(job.fullText.length-end));
     const changes=diffHunks(before,after);
     const rows=[];

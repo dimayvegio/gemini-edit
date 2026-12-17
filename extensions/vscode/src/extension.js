@@ -250,8 +250,8 @@ async function activate(context) {
     snapshots.set(uris.original.toString(), job.fullText);
     changes.fire(uris.original);
     let rightUri = vscode.Uri.parse(job.uri);
-    if (job.status !== 'applied') {
-      const text = job.proposal ? replacementDocument(job, job.proposal.text) : job.fullText;
+    if (job.checkpoint || job.status !== 'applied') {
+      const text = job.appliedText ?? (job.proposal ? replacementDocument(job, job.proposal.text) : job.fullText);
       snapshots.set(uris.proposed.toString(), text);
       changes.fire(uris.proposed);
       rightUri = uris.proposed;
@@ -283,7 +283,11 @@ async function activate(context) {
       } else {
         snapshots.set(uris.original.toString(), child.fullText);
         changes.fire(uris.original);
-        resources.push([fileUri, uris.original, fileUri]);
+        if(child.checkpoint){
+          snapshots.set(uris.proposed.toString(),child.appliedText);
+          changes.fire(uris.proposed);
+        }
+        resources.push([fileUri, uris.original, child.checkpoint?uris.proposed:fileUri]);
       }
     }
     try {

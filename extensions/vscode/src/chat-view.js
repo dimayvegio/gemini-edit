@@ -751,7 +751,7 @@ function client(renderMarkdown){
           const card=el('div','',box);card.className='change-card';
           const head=el('div','',card);head.className='change-title';
           el('strong',(file.newFile?'New · ':'')+file.filename,head);
-          if(file.status!=='review'){if(file.plus||file.minus){el('span','+'+(file.plus||0),head).className='plus';el('span','−'+(file.minus||0),head).className='minus';}el('span',file.status,head);if(file.status==='applied')button('Diff','viewAppliedDiff',file.id,head);if(file.status==='applied'&&file.canUndo)button('Undo','restoreFileCheckpoint',file.id,head);if(file.status==='applied'||file.status==='restored')button('Open file','openProposalFile',file.id,head);continue;}
+          if(file.status!=='review'){if(file.plus||file.minus){el('span','+'+(file.plus||0),head).className='plus';el('span','−'+(file.minus||0),head).className='minus';}el('span',file.status,head);if(file.status==='applied'||file.status==='restored')button('Diff','viewAppliedDiff',file.id,head);if(file.status==='applied'&&file.canUndo)button('Undo','restoreFileCheckpoint',file.id,head);if(file.status==='applied'||file.status==='restored')button('Open file','openProposalFile',file.id,head);continue;}
           el('span','+'+(file.plus||0),head).className='plus';
           el('span','−'+(file.minus||0),head).className='minus';
           if(file.rows?.length){
@@ -772,6 +772,9 @@ function client(renderMarkdown){
           button('Reject all','rejectAllProposals',job.id,row).classList.add('reject');
           button('Multi-Diff','openMultiDiff',job.id,row);
           button('Review group','reviewGroup',job.id,row);button('Apply reviewed batch','applyBatch',job.id,row);
+        }
+        if(job.files.length>1 && job.files.every(f=>['applied','restored'].includes(f.status))){
+          button('Multi-Diff','openMultiDiff',job.id,box);
         }
         if(job.canUndo){
           const undoRow=el('div','',box);undoRow.className='actions';

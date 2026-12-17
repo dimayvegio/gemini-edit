@@ -831,18 +831,26 @@ function client(renderMarkdown){
     }
     restoreScroll(pos,force);
   }
-  let dismissedWsKey='',wsMode='last';
+  let wsMode='last',wsLayout=vscode.getState?.()?.wsLayout||'expanded';
+  function layoutChanges(value){
+    wsLayout=value;
+    vscode.setState?.({...vscode.getState?.(),wsLayout});
+    renderWorkingSet();
+  }
+  $('showChanges').onclick=()=>layoutChanges('expanded');
   function renderWorkingSet(){
     const ws=(wsMode==='all'&&state.allChanges)||state.workingSet||state.allChanges;
     const combined=ws?.mode==='all';
     const box=$('workingSet');
-    if(!ws?.files?.length){box.hidden=true;box.replaceChildren();return;}
-    const wsKey=ws.parentId+':'+ws.mode+':'+ws.files.map(f=>f.id+':'+f.status).join(',');
-    if(dismissedWsKey===wsKey){box.hidden=true;box.replaceChildren();return;}
-    box.hidden=false;
+    const compact=wsLayout==='compact';
+    $('showChanges').hidden=!ws?.files?.length||wsLayout!=='hidden';
     box.replaceChildren();
-    if(state.allChanges&&state.workingSet){
-      const tabs=el('div','',box);tabs.className='ws-tabs';
+    box.hidden=!ws?.files?.length||wsLayout==='hidden';
+    if(box.hidden)return;
+    box.classList.toggle('compact',compact);
+    const head=el('div','',box);head.className='ws-head';
+    if(!compact&&state.allChanges&&state.workingSet){
+      const tabs=el('div','',head);tabs.className='ws-tabs';
       for(const [mode,label] of [['last',state.workingSet.mode==='review'?'Last turn (review)':'Last turn'],['all','All changes']]){
         const tab=el('button',label,tabs);
         tab.setAttribute('aria-pressed',String(mode===wsMode));
@@ -851,13 +859,19 @@ function client(renderMarkdown){
       }
     }
     const unsafe=combined&&ws.files.some(f=>!f.canUndo);
-    if(unsafe)el('small','Diff includes intervening edits. Undo affected files by turn.',box);
-    const head=el('div','',box);head.className='ws-head';
-    el('strong','Changed files ('+ws.files.length+')',head);
+    if(unsafe&&!compact)el('small','Diff includes intervening edits. Undo affected files by turn.',box);
+    el('strong',(compact?(combined?'All changes (':'Last turn ('):'Changed files (')+ws.files.length+')',head);
     const stats=el('span','',head);stats.className='ws-stats';
     el('span','+'+(ws.totalPlus||0),stats).className='plus';
     el('span','−'+(ws.totalMinus||0),stats).className='minus';
     const actions=el('div','',head);actions.className='ws-actions';
+    const controls=el('div','',head);controls.className='ws-controls';
+    for(const [symbol,label,value] of [[compact?'＋':'−',compact?'Expand changes':'Collapse changes',compact?'expanded':'compact'],['×','Hide changed files','hidden']]){
+      const b=el('button',symbol,controls);
+      b.className='icon-button '+(value==='hidden'?'ws-close':'ws-collapse');
+      b.title=label;b.setAttribute('aria-label',label);b.onclick=()=>layoutChanges(value);
+    }
+    if(compact)return;
     const md=button('Multi-Diff',combined?'viewAllChanges':'openMultiDiff',ws.parentId,actions);md.title='Inspect all changes in multi-file diff';
     if(ws.mode==='review'){
       if(ws.files.some(f=>!f.partial)){
@@ -867,8 +881,6 @@ function client(renderMarkdown){
     }else{
       const ua=button('Undo All',combined?'restoreAllChanges':'restoreTurnCheckpoint',ws.parentId,actions);if(unsafe)ua.disabled=true;ua.classList.add('reject');
     }
-    const closeWs=el('button','×',actions);closeWs.type='button';closeWs.className='icon-button ws-close';closeWs.title='Ẩn thanh Changed files';closeWs.setAttribute('aria-label','Hide changed files');
-    closeWs.onclick=()=>{dismissedWsKey=wsKey;renderWorkingSet();};
     const list=el('div','',box);list.className='ws-list';
     for(const f of ws.files){
       const row=el('div','',list);row.className='ws-item';
@@ -975,6 +987,7 @@ function client(renderMarkdown){
 function html(nonce){return `<!doctype html><html><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-${nonce}'; script-src 'nonce-${nonce}';"><style nonce="${nonce}">
 :root{color-scheme:light dark;--bg:var(--vscode-editor-background,#1e1f20);--fg:var(--vscode-foreground,#e3e3e3);--muted:var(--vscode-descriptionForeground,#a5a9ad);--line:var(--vscode-panel-border,#414347);--panel:var(--vscode-input-background,#2b2d30);--blue:var(--vscode-textLink-foreground,#8ab4f8)}*{box-sizing:border-box}html,body{height:100%;margin:0;overflow:hidden}body{display:flex;flex-direction:column;font-family:var(--vscode-font-family,system-ui,sans-serif);font-size:14px;line-height:1.65;color:var(--fg);background:var(--bg)}button,textarea,select{font:inherit;color:inherit}button{cursor:pointer;border:0;border-radius:20px;background:transparent;padding:7px 12px;line-height:1.3}button:hover{background:var(--vscode-toolbar-hoverBackground,#414347)}button:disabled{opacity:.45;cursor:default}button:focus-visible,textarea:focus-visible,select:focus-visible{outline:1px solid var(--vscode-focusBorder,#8ab4f8)}#layout{flex:1;min-height:0;display:flex;overflow:hidden}.sidebar{width:215px;flex:0 0 215px;background:var(--vscode-sideBar-background,var(--panel));border-right:1px solid var(--line);display:flex;flex-direction:column;padding:12px 8px;gap:8px;min-height:0}.sidebar-hidden .sidebar{display:none}.sidebar-top{display:flex;align-items:center;justify-content:space-between;padding:2px 5px;font-size:12px;color:var(--muted);font-weight:600}#chatSearch{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:7px 9px;width:100%;font-size:12px}#chatList{overflow-y:auto;overflow-x:hidden;min-height:0}.chat-row{display:flex;align-items:center;border-radius:9px;gap:1px;margin:3px 0;min-width:0}.chat-row.selected{background:var(--vscode-list-activeSelectionBackground,var(--line));color:var(--vscode-list-activeSelectionForeground,var(--fg))}.chat-name{flex:1;min-width:0;display:flex;align-items:center;gap:6px;text-align:left;font-size:12px;padding:8px}.chat-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.chat-kind{flex-shrink:0;font-size:10px;line-height:1.2;font-weight:600;padding:1px 5px;border-radius:6px;border:1px solid var(--line);letter-spacing:.01em}.chat-kind-tasks{color:var(--blue);border-color:color-mix(in srgb,var(--blue) 45%,var(--line));background:color-mix(in srgb,var(--blue) 14%,transparent)}.chat-kind-chat{color:var(--muted);background:transparent}.chat-row.selected .chat-kind{color:inherit;border-color:currentColor;opacity:.92}.chat-icon{padding:5px;font-size:14px;color:var(--muted);flex-shrink:0}.chat-active{font-size:8px;color:var(--blue)}.conversation{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}.raw-markdown{white-space:pre-wrap;overflow-wrap:anywhere;border:1px solid var(--line);border-radius:10px;background:var(--panel);padding:12px}.header{display:flex;align-items:center;gap:8px;padding:12px 16px;border-bottom:1px solid var(--line);flex-wrap:wrap}.title{font-weight:650;font-size:16px;flex:1;min-width:100px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.connection{font-size:11px;color:var(--muted)}.connection.online{color:var(--vscode-testing-iconPassed,#81c995)}.header button{font-size:12px;color:var(--muted);border:1px solid var(--line)}#scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-gutter:stable}#history{max-width:820px;margin:auto;padding:20px 18px 30px}.welcome{padding:clamp(24px,12vh,130px) 4px;text-align:left;color:var(--muted)}.welcome h2{font-size:clamp(23px,4vw,34px);color:var(--fg);font-weight:500;margin:8px 0}.spark{font-size:24px;color:var(--blue);line-height:1;display:inline-block}.turn{margin:10px 0 35px}.user-bubble{width:fit-content;max-width:88%;margin:0 0 24px auto;padding:11px 17px;background:var(--panel);border-radius:22px 22px 4px 22px;white-space:pre-wrap;overflow-wrap:anywhere}.assistant{padding:0 1px}.assistant-head{display:flex;align-items:center;gap:9px;margin-bottom:12px}.assistant-head strong{font-size:13px;font-weight:600}.status{font-size:11px;color:var(--muted);margin-left:auto;text-transform:capitalize}.answer{overflow-wrap:anywhere;font-size:14px;line-height:1.75}.answer p{margin:0 0 14px}.answer h2,.answer h3,.answer h4,.answer h5{margin:20px 0 8px;line-height:1.4}.answer h2{font-size:19px}.answer h3{font-size:17px}.answer ul,.answer ol{padding-left:24px;margin:8px 0 15px}.answer li{margin:4px 0}.answer blockquote{margin:12px 0;padding:3px 13px;border-left:3px solid var(--line);color:var(--muted)}.answer hr{border:0;border-top:1px solid var(--line)}.answer code,pre{font-family:var(--vscode-editor-font-family,monospace);font-size:var(--vscode-editor-font-size,12px)}.answer p code,.answer li code,.answer td code{padding:2px 5px;border-radius:4px;background:var(--panel)}.code-frame{border:1px solid var(--line);border-radius:12px;overflow:hidden;margin:13px 0;background:var(--panel)}.code-head{display:flex;align-items:center;justify-content:space-between;padding:6px 12px;border-bottom:1px solid var(--line);font-size:12px;color:var(--muted)}.code-frame pre{padding:13px;margin:0;overflow:auto;white-space:pre;line-height:1.55;background:var(--bg)}.table-wrap{max-width:100%;overflow-x:auto;margin:14px 0;border:1px solid var(--line);border-radius:10px}table{width:100%;border-collapse:collapse;text-align:left;font-size:13px;line-height:1.55}th,td{padding:11px 12px;min-width:74px;border-bottom:1px solid var(--line);vertical-align:top}th{background:var(--panel);font-weight:650}tr:last-child td{border-bottom:0}.actions,.file-row{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin:8px 0}.icon-button{color:var(--muted);font-size:12px;padding:6px 9px}.proposal-box{border:1px solid var(--line);border-radius:12px;padding:12px;margin:12px 0}.file-row span{flex:1;min-width:0;overflow-wrap:anywhere}.working,.muted{color:var(--muted);font-size:12px}.error{color:var(--vscode-errorForeground,#f28b82);font-size:13px;overflow-wrap:anywhere}.composer-area{flex-shrink:0;max-height:60vh;overflow-y:auto;background:var(--bg);padding:10px 16px 8px}.composer{max-width:820px;margin:auto;border:1px solid var(--line);border-radius:22px;padding:12px;background:var(--panel)}textarea{display:block;width:100%;border:none;outline:none!important;background:transparent;resize:none;min-height:45px;max-height:180px;padding:3px 4px;line-height:1.5}textarea::placeholder{color:var(--muted)}.send{background:var(--vscode-button-background,#8ab4f8);color:var(--vscode-button-foreground,#132641);font-weight:600;padding:8px 15px}.send:hover{background:var(--vscode-button-hoverBackground,#a8c7fa)}#context{display:flex;gap:5px;flex-wrap:wrap;margin-bottom:8px}.chip{max-width:100%;overflow-wrap:anywhere;border:1px solid var(--line);font-size:11px;border-radius:12px;padding:3px 8px}.hint{font-size:10px;color:var(--muted);text-align:center;margin:6px 0 0;line-height:1.4}.working-set{max-width:820px;margin:0 auto 8px;border:1px solid var(--line);border-radius:12px;padding:8px 10px;background:var(--panel);font-size:12px}
 .ws-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:5px}
+.ws-controls{display:flex;gap:2px;margin-left:auto}.ws-controls button{padding:2px 6px}.working-set.compact{padding:4px 10px}.working-set.compact .ws-head,.ws-head .ws-tabs{margin-bottom:0}.ws-head .ws-actions{margin-left:auto}.ws-actions:not(:empty)+.ws-controls{margin-left:0}
 .ws-head strong{font-size:12px}
 .ws-stats{display:inline-flex;gap:5px;font-size:11px;font-weight:600}
 .ws-stats .plus{color:var(--vscode-gitDecoration-addedResourceForeground,#81c995)}
@@ -1080,7 +1093,7 @@ ${require('node:fs').readFileSync(require('node:path').join(__dirname,'chat-layo
   <span id="connection" class="connection"></span>
   <button id="openOriginal" aria-label="Open original chat in Gemini" hidden>↗</button>
   <button id="newChat" title="New chat" aria-label="New chat"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 3H5a2 2 0 0 0-2 2v10a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5M9 11l1-3 6-6 2 2-6 6z"/></svg></button>
-</header><div id="layout" class="sidebar-hidden"><aside class="sidebar" aria-label="Chats"><div class="sidebar-top">Recent chats</div><input id="chatSearch" placeholder="Search chats" aria-label="Search chats"><nav id="chatList"></nav></aside><section class="conversation"><main id="scroll" aria-label="Conversation and proposals"><div id="history"></div></main><button id="jumpLatest" title="Latest message" aria-label="Latest message" class="jump-latest" hidden aria-label="Jump to latest message">↓</button><div id="actionStatus" class="action-status" role="status" aria-live="polite" hidden></div><footer class="composer-area"><section id="workingSet" class="working-set" hidden></section><section id="draft" hidden><strong>Review outgoing prompt</strong><div id="previewModel" class="muted"></div><div id="draftContext"></div><pre id="preview"></pre><div class="actions"><button id="send" class="send">Send reviewed prompt</button><button id="discard">Discard</button></div></section><p id="notice" role="status" hidden></p><section class="composer">
+</header><div id="layout" class="sidebar-hidden"><aside class="sidebar" aria-label="Chats"><div class="sidebar-top">Recent chats</div><input id="chatSearch" placeholder="Search chats" aria-label="Search chats"><nav id="chatList"></nav></aside><section class="conversation"><main id="scroll" aria-label="Conversation and proposals"><div id="history"></div></main><button id="jumpLatest" title="Latest message" aria-label="Latest message" class="jump-latest" hidden aria-label="Jump to latest message">↓</button><div id="actionStatus" class="action-status" role="status" aria-live="polite" hidden></div><footer class="composer-area"><button id="showChanges" class="icon-button" hidden>Show changes</button><section id="workingSet" class="working-set" hidden></section><section id="draft" hidden><strong>Review outgoing prompt</strong><div id="previewModel" class="muted"></div><div id="draftContext"></div><pre id="preview"></pre><div class="actions"><button id="send" class="send">Send reviewed prompt</button><button id="discard">Discard</button></div></section><p id="notice" role="status" hidden></p><section class="composer">
   <div id="context" hidden><div id="fileList"></div><button id="clear" hidden>Clear files</button></div>
   <div id="mentionMenu" class="mention-menu" role="listbox" aria-label="Workspace files" hidden></div>
   <textarea id="message" rows="1" placeholder="Ask Gemini… (@ context, / commands)" aria-label="Message" aria-describedby="modeHint"></textarea>

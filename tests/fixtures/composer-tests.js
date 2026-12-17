@@ -324,10 +324,15 @@
     check('clicking applied workingSet file opens Before/Applied diff',last().type==='viewAppliedDiff'&&last().id==='a1');
     [...document.querySelectorAll('#workingSet .ws-actions button')].find(b=>b.textContent==='Multi-Diff')?.click();
     check('applied workingSet exposes Multi-Diff',last().type==='openMultiDiff'&&last().id==='ws-2');
+    document.querySelector('#workingSet .ws-collapse').click();
+    check('compact changes keeps counts without file rows',!$('workingSet').hidden&&!document.querySelector('#workingSet .ws-file')&&$('workingSet').textContent.includes('+4'));
+    document.querySelector('#workingSet .ws-collapse').click();
     document.querySelector('#workingSet .ws-close')?.click();
     check('clicking close button hides workingSet bar',$('workingSet').hidden);
     state('a',{workingSet:{parentId:'ws-3',mode:'applied',totalPlus:1,totalMinus:0,files:[{id:'a2',filename:'axi.sva',status:'applied',plus:1,minus:0,canUndo:true}]}});
-    check('new turn reopens hidden workingSet bar',!$('workingSet').hidden&&$('workingSet').textContent.includes('axi.sva'));
+    check('hidden until explicitly reopened',$('workingSet').hidden&&!$('showChanges').hidden);
+    $('showChanges').click();
+    check('reopen shows current changes',!$('workingSet').hidden&&$('workingSet').textContent.includes('axi.sva'));
     state('a');
   }catch(error){results.push({name:'composer fixture',ok:false,error:error.message});}
   const renamedJob={id:'rename-test',kind:'chat',status:'completed',instruction:'Explain',reply:'Saved answer',files:[]};

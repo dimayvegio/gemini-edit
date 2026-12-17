@@ -123,7 +123,7 @@ async function openStorage(context,report){
   }
   let pending=Promise.resolve(),last,revision,metadata;
   return {
-    pair,data,
+    pair,data,available:!disabled,
     async remember(token,port,preferred){
       await secrets.store(pairing,JSON.stringify({token,port,preferred}));
       deletionOwner=owner(token);

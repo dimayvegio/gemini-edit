@@ -27,7 +27,7 @@ async function activate(context) {
   let storage;
   try { storage=await openStorage(context,report); }
   catch { report(Error('Workspace storage unavailable. Pairing and chat history are temporary.')); }
-  flush=()=>Promise.all([storage?.flush(),bridge?.revocation]);
+  flush=()=>Promise.all([storage?.flush(),bridge?.revocation,security.checkpoints.flush()]);
   const preferred=vscode.workspace.getConfiguration('geminiEdit').get('port',17373);
   const saved=storage?.pair;
   const token=saved?.token||freshToken();
@@ -532,6 +532,7 @@ async function activate(context) {
     bridge = new Bridge({ token, sessions:chat.sessions, retainHistory:!!storage, workspaceName: vscode.workspace.name || 'VS Code', onResponse: (job) => preview(job), onImport: importTarget, onConversation: chat.onConversation });
     if(saved)bridge.auth.notBefore=Date.now();
     const interrupted=restore(storage?.data,chat.sessions,bridge);
+    if(storage?.available)await security.checkpoints.connect(context,bridge);
     if(interrupted?.length)void vscode.window.showWarningMessage('Gemini Edit: Deletion expired or may already have been attempted. Verify in Gemini: '+interrupted.join(' '));
     bridge.persistDeletion=async(force=false)=>{
       if(!storage)return false;

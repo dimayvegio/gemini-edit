@@ -128,12 +128,12 @@ test('FlowRead hosts returning undefined inject gemini-edit/ prefixed scripts wh
   assert.equal(submitInjected, 0);
 });
 
-test('uploadFile receives 15s deadline and 17s send window', async () => {
+test('uploadFile receives 60s deadline and 65s send window', async () => {
   const seen = [];
   const chrome = browser({
     sendMessage: async (_id, payload) => { seen.push(payload); return { ok: true, uploaded: true }; }
   });
   const now = Date.now();
   await createPageClient(chrome).request(7, 'uploadFile', { name: 'proj.zip', mimeType: 'application/zip', base64: 'QQ==' });
-  assert.ok(seen[0].deadline >= now + 14000 && seen[0].deadline <= Date.now() + 16000);
+  assert.ok(seen[0].deadline >= now + 59000 && seen[0].deadline <= Date.now() + 61000);
 });

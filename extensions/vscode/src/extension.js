@@ -536,9 +536,9 @@ async function activate(context) {
       bridge.revocation=storage?.forget();
       bridge.revocation?.catch(report);
     });
-    bridge.on('remoteDeleteResult', ({url,done}) => {
+    bridge.on('remoteDeleteResult', ({url,done,reason}) => {
       if (done) void vscode.window.showInformationMessage('Gemini Edit: Entire conversation deleted in Gemini.');
-      else void vscode.window.showWarningMessage('Gemini Edit: Local chat deleted. Could not verify deletion in Gemini. Check '+url);
+      else void vscode.window.showWarningMessage('Gemini Edit: Local chat deleted. '+(reason||'Could not verify deletion in Gemini.')+' Check '+url);
     });
     bridge.on('change', updateStatus);
     bridge.on('change', async job => {

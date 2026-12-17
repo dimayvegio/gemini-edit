@@ -24,6 +24,16 @@ function routeAccount(value) {
   } catch { return null; }
 }
 
+// Never forward raw page messages or DOM content to the editor.
+function deletionReason(error) {
+  if(typeof error!=='string')return;
+  if(/confirmation|delete action|dialog/i.test(error))return 'Gemini could not verify the Delete dialog.';
+  if(/menu button|conversation menu|sidebar|đổi tên/i.test(error))return 'Gemini could not open the chat menu.';
+  if(/exact Gemini conversation|verify conversation deletion/i.test(error))return 'Could not confirm removal of the exact chat from the sidebar.';
+  if(/changed|account mismatch/i.test(error))return 'The chat, account or window changed during deletion.';
+  if(/finish loading|timed out|reloaded|background Gemini popup/i.test(error))return 'Gemini did not become ready in time.';
+}
+
 class Bridge extends EventEmitter {
   constructor({ token, sessions = null, workspaceName = 'VS Code', onResponse = async () => {}, onImport = null, onConversation = null, retainHistory = false }) {
     super();
@@ -376,7 +386,9 @@ class Bridge extends EventEmitter {
         const index = this.remoteDeletions.findIndex(item => item.id === deleteMatch[1]);
         if (index >= 0) {
           const [removed] = this.remoteDeletions.splice(index, 1);
-          this.emit('remoteDeleteResult', {url:removed.url, done:decoded?.done===true});
+          const done=decoded?.done===true;
+          const reason=!done && deletionReason(decoded?.error);
+          this.emit('remoteDeleteResult', {url:removed.url,done,...(reason?{reason}:{})});
           this.revision++;
           this.emit('change');
         }

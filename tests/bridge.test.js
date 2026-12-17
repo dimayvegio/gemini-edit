@@ -338,3 +338,18 @@ test('a new agent step cannot inherit a partial answer or a previous ZIP',async 
   assert.equal(bridge.jobs.get(id).streamText,'');
   assert.equal(bridge.jobs.get(id).fileUpload,null);
 });
+
+test('remote delete feedback identifies the stage without displaying raw page errors',async t=>{
+  const {bridge,request}=await setup(t);
+  const url='https://gemini.google.com/u/0/app/abc';
+  for(const error of ['Could not verify the Delete confirmation button. private-data','private-data']){
+    assert.ok(bridge.queueRemoteDelete(url));
+    const id=bridge.remoteDeletions[0].id;
+    let result;
+    bridge.once('remoteDeleteResult',value=>{result=value;});
+    await request('/v1/remote-deletions/'+id,{done:false,error});
+    assert.equal(result.done,false);
+    assert.equal(result.reason,error.startsWith('Could')?'Gemini could not verify the Delete dialog.':undefined);
+    assert.doesNotMatch(JSON.stringify(result),/private-data/);
+  }
+});

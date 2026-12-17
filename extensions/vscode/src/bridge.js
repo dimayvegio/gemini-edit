@@ -150,6 +150,8 @@ class Bridge extends EventEmitter {
         const chat=this.sessions.get(job.sessionId);
         if(chat.uncertain || chat.url!==job.sessionUrl)throw Error('Chat context changed. Reopen the chat before sending.');
         job.previousAnchor=chat.anchor;
+        if(typeof chat.tasks==='boolean')job.preferTasks=chat.tasks;
+        else job.legacyMode=true;
       }
       if(job.sessionUrl && this.remoteDeletions.some(item=>item.url===job.sessionUrl))throw Error('Deletion is pending for this conversation.');
       const bound=this.sessionRoutes.get(job.sessionId);
@@ -186,6 +188,7 @@ class Bridge extends EventEmitter {
       ...job,
       ...next,
       initialId: job.initialId || job.id,
+      previousAnchor:job.id,
       sessionUrl: job.conversationUrl,
       conversationUrl: job.conversationUrl,
       pendingTool: null,
@@ -514,7 +517,7 @@ class Bridge extends EventEmitter {
             if(job.kind!=='agent' || !job.agentPlan || !conversationUrl || this.jobs.has(next.id) ||
                !next.prompt.startsWith('[Gemini Edit request: '+next.id+']'))throw Error('Invalid Agent continuation.');
             // Consume each delivery once. Only the new request is visible to the browser and local history.
-            const turn={...job,...next,initialId:job.initialId||job.id,sessionUrl:conversationUrl,conversationUrl,
+            const turn={...job,...next,previousAnchor:job.id,initialId:job.initialId||job.id,sessionUrl:conversationUrl,conversationUrl,
               fileUpload:null,streamText:'',status:'pending',delivery:null,completing:false,send:null,progress:null,retryRequested:false,sessionTitle:undefined};
             this.sessionRoutes.set(job.sessionId,conversationUrl);
             this.finishedSteps.set(job.id,{delivery:delivery.id,tab:body.tabId,url:conversationUrl});

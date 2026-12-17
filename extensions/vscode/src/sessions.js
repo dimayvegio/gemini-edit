@@ -32,7 +32,7 @@ function createSessions(){
   function restore(saved){
     items.clear();
     for(const {id,title,url,uncertain,titleSource,tasks,anchor} of saved.items)
-      items.set(id,{id,title,url,...(isId(anchor)?{anchor}:{}),...(tasks===true?{tasks:true}:{}),uncertain:!!uncertain,...(['local','gemini'].includes(titleSource)?{titleSource}:{})});
+      items.set(id,{id,title,url,...(isId(anchor)?{anchor}:{}),...(typeof tasks==='boolean'?{tasks}:{}),uncertain:!!uncertain,...(['local','gemini'].includes(titleSource)?{titleSource}:{})});
     select(saved.active);
   }
   create();return {titleRequests,applyGeminiTitle,snapshot,restore,create,get,select,rename,sync,titleFrom,remove,reset,list,get active(){return active;}};

@@ -193,3 +193,16 @@ test('encrypted pending deletions resume once and claimed or expired deletions n
     assert.deepEqual(interrupted,[url]);
   }
 });
+
+test('restored Tasks and Chat override new chat defaults, unknown historical mode stays distinct',()=>{
+  for(const tasks of [true,false,undefined]){
+    const s=createSessions(),url='https://gemini.google.com/u/0/app/abc';
+    Object.assign(s.get(),{tasks,url});
+    const fresh=createSessions(),b=new Bridge({sessions:fresh});
+    restore(snapshot(s,new Map()),fresh,b);
+    const job=makeConversation({kind:'chat',sessionId:s.active,sessionUrl:url,instruction:'continue'});
+    job.preferTasks=!tasks;b.add(job);
+    if(tasks===undefined)assert.equal(job.legacyMode,true);
+    else assert.equal(job.preferTasks,tasks);
+  }
+});

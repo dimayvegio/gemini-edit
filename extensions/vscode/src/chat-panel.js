@@ -524,6 +524,8 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       throw new Error('Too many pending edits. Accept or reject existing proposals before sending a new Agent request.');
     }
     const prepared=makeConversation({project,kind:message.kind,createRoot,workspaceFiles,agentRules,virtualContext:requestVirtual.slice(0,2),instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null,maxEdits:cap});
+    if(session.url && session.tasks && message.requestedTool && message.requestedTool!=='chat')
+      throw Error('Start a new chat to switch away from Gemini Tasks.');
     prepared.preferTasks=tasksFor(session)&&(!message.requestedTool||message.requestedTool==='chat');
     if(prepared.preferTasks)prepared.requestedModel=message.requestedModel==='hydrogen'?'hydrogen':'neon';
     configure(prepared,ws,requestVirtual,project,workspaceCatalog);

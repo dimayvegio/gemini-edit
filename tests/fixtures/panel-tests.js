@@ -23,6 +23,18 @@
     assert(!element('insertPrompt').disabled);
     assert(panelFixture.prepared.length === 0, 'Auto-insert preference was ignored.');
   });
+  await test('manual collapse survives render and completed chats are inactive',async()=>{
+    const tools=element('legacyTools');
+    tools.open=false;
+    renderState();
+    assert(!tools.open);
+    const job=state.jobs[0], before={...job};
+    Object.assign(job,{kind:'chat',status:'completed'});
+    renderState();
+    assert(!tools.open && element('legacyBadge').textContent==='Optional');
+    state.jobs[0]=before;
+    renderState();
+  });
   await test('a second panel changing the chosen tab invalidates a stale Send click', async () => {
     panelFixture.storedTabId=8;
     element('sendPrompt').click();

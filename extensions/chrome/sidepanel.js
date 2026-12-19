@@ -18,14 +18,20 @@ function renderQuietModeHint() {
   const hint = $('quietModeHint');
   if (hint) hint.textContent = quietModeHints[$('quietMode').value] || quietModeHints.mini;
 }
-function renderLegacyBadge(hasActivity) {
+let lastLegacyActivity = "";
+function renderLegacyBadge() {
+  const pending = (state?.jobs || []).filter(job => !isConversation(job) && !terminal.has(job.status));
+  const manual = !isDedicatedReply() && reply?.blocks?.length ? replySignature : "";
+  const activity = JSON.stringify([pending.map(job => job.id), manual]);
+  const hasActivity = pending.length > 0 || Boolean(manual);
   const badge = $('legacyBadge');
   if (badge) {
     badge.textContent = hasActivity ? 'Active' : 'Optional';
     badge.classList.toggle('active', Boolean(hasActivity));
   }
   const tools = $('legacyTools');
-  if (tools && hasActivity) tools.open = true;
+  if (tools && hasActivity && activity !== lastLegacyActivity) tools.open = true;
+  lastLegacyActivity = activity;
 }
 let managedChats = [], managedChatsTabId = null, managedChatsAccount = null, confirmDeleteAll = false;
 let geminiAccountRoute = '', geminiAccountEmail = null;
@@ -291,7 +297,7 @@ function renderState() {
   $('insertPrompt').textContent = reply?.canRestore ? 'Restore prompt ↗' : 'Insert prompt ↗';
   $('refreshReply').disabled = busy || (!activeJob() && selectedTabId === null);
   $('changeTarget').disabled = busy;
-  $('useResponse').disabled = !canUseResponse(); renderLegacyBadge(Boolean(jobs.length || reply?.blocks?.length));
+  $('useResponse').disabled = !canUseResponse(); renderLegacyBadge();
   renderManagedChats();
 }
 async function findManagedChatTab() {
@@ -372,7 +378,7 @@ function renderReply() {
     replySignature = signature;
   }
   $('blockPicker').hidden = !blocks.length;
-  if (blocks.length) $('emptyState').hidden = true; renderLegacyBadge(Boolean((state?.jobs || []).length || blocks.length));
+  if (blocks.length) $('emptyState').hidden = true; renderLegacyBadge();
   $('codePreview').textContent = isDedicatedReply() ? '' : currentBlock()?.oversized ? 'This block exceeds the edit size limit. Ask Gemini for a smaller replacement.' : currentBlock()?.text || '';
   $('useResponse').disabled = !canUseResponse();
   const statuses = {

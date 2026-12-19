@@ -58,7 +58,17 @@ Select the project ZIP suggestion to attach an archive. Plain `@zip` text does n
 Ask “Analyze this project” or “Đọc code dự án này rồi phân tích” in a trusted, single-folder local workspace. Agent sends a read-only sample of up to 16 files plus paths (128 KiB total) to Gemini in the current conversation. It considers up to 2,000 paths, favors project metadata, entry points and matching filenames, and can include unsaved editor text. Large excerpts are marked partial. Explicit attachments take precedence. Sensitive-path and secret filters are best effort. Use **Preview prompt** before sending confidential code. Turn off **Gemini Edit › Auto Project Context** in VS Code Settings to disable automatic project sampling. Ask mode is unchanged.
 
 
-Choose **Cuộc trò chuyện** or **Nhiệm vụ** below the new chat composer. The choice is saved in Settings. Enable `geminiEdit.preferTasks` (default) to select Tasks on the Gemini Web welcome screen for new standard chats. Disable to leave the default selection untouched. Tasks offer Neon and Hydrogen and skip Thinking selection on every turn. Existing chats keep their current mode.
+Choose **Cuộc trò chuyện** or **Nhiệm vụ** below the new chat composer. The choice is saved in Settings. Enable `geminiEdit.preferTasks` (default) to select Tasks on the Gemini Web welcome screen for new standard chats. Disable to leave the default selection untouched. Tasks default to Neon and Helium and skip Thinking selection on every turn. Existing chats keep their current mode.
+
+Set `geminiEdit.models` in VS Code user settings to replace the default list. Give each model a unique lowercase ID and distinct aliases matching Gemini Web. For example:
+
+```json
+"geminiEdit.models": [
+  { "id": "helium", "label": "Helium", "aliases": ["Helium", "Heli"], "thinking": true, "tasks": true }
+]
+```
+
+Previews retain the original model. If a failed request's model changes or disappears, select a model and send a new request. Legacy tools stay collapsed until new activity. Checkpoints try the next Git path when an executable is missing.
 
 ### Workspace tools
 

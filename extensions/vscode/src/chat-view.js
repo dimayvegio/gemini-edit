@@ -1008,9 +1008,14 @@ function client(renderMarkdown){
       const mode=modeFor(state.draft),model=state.draft.requestedModel;
       if(Object.hasOwn(modes,mode))$('mode').value=mode;
       if(state.preferTasks&&taskSet.has(model))taskModel=model;else if(!state.preferTasks&&!nativeMode(mode)&&chatSet.has(model))chatModel=model;
-      $('previewModel').textContent=[modes[mode],models[model]].filter(Boolean).join(' · ');
+      $('previewModel').textContent=[modes[mode],state.draft.modelLabel||models[model]].filter(Boolean).join(' · ');
     }
     updateMode();
+    if(state.draft?.modelLabel){
+      const select=$('modelPreference');
+      select.replaceChildren(new Option(state.draft.modelLabel,state.draft.requestedModel));
+      lastModelCatalog='';
+    }
     const queued=!switching&&((state.lastQueuedId&&state.lastQueuedId!==previousQueued&&state.jobs.some(job=>job.id===state.lastQueuedId))||(previous&&!state.draft&&state.jobs.some(job=>job.id===previous.id)));
     const qJob=queued&&state.jobs.find(job=>job.id===state.lastQueuedId);
     if(qJob&&(qJob.instruction===$('message').value||$('message').value===lastSentRaw)){$('message').value='';$('message').style.height='auto';lastSentRaw=null;}

@@ -51,7 +51,7 @@
     const aliases = cleanList(spec.aliases, 8, 40);
     if (!aliases.length) return null;
     if (spec.descriptions !== undefined && !Array.isArray(spec.descriptions)) return null;
-    const descriptions = cleanList(spec.descriptions || [], 8, 80);
+    const descriptions = cleanList(spec.descriptions || [], 9, 80);
     if (spec.otherAliases !== undefined && !Array.isArray(spec.otherAliases)) return null;
     const otherAliases = cleanList(spec.otherAliases || [], 32, 40);
     const thinking = spec.thinking == null ? null : (typeof spec.thinking === 'string' && LEVELS.has(spec.thinking) ? spec.thinking : undefined);
@@ -79,8 +79,9 @@
     const text = norm(value);
     const token = tokenPattern(spec.aliases);
     if (!token) return false;
-    if (isAutoSpec(spec)) return new RegExp('^' + token + '(?:\\s|$)', 'i').test(text);
-    return new RegExp('^(?:gemini\\s+)?(?:4\\s+)?' + token + '(?:\\s|$|[(),])', 'i').test(text);
+    // A longer model name is not a thinking level (Flash vs Flash Lite).
+    const prefix = isAutoSpec(spec) ? '' : '^(?:gemini\\s+)?(?:4\\s+)?';
+    return new RegExp((prefix || '^') + token + '(?:[ ,(]+(?:high|medium|low|cao|trung bình|thấp)\\)?)?$', 'i').test(text);
   }
   const levelName=(value,level)=>({High:/^(?:cao|high)(?:\s|$|[():,.-])|^cực kỳ kỹ lưỡng(?:\s|$)/i,Medium:/^(?:medium|trung bình)(?:\s|$|[():,.-])|^độ sâu cân bằng(?:\s|$)/i,Low:/^(?:low|thấp)(?:\s|$|[():,.-])|^nhanh và hiệu quả(?:\s|$)/i}[level]||/$a/).test(norm(value));
   const exactLevel=(value,level)=>({High:/(?:^|\s)(?:high|cao)(?:\s|$|[(),])/i,Medium:/(?:^|\s)(?:medium|trung bình)(?:\s|$|[(),])/i,Low:/(?:^|\s)(?:low|thấp)(?:\s|$|[(),])/i}[level]||/$a/).test(norm(value));

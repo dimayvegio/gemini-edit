@@ -142,5 +142,14 @@
     await reject(()=>picker.ensure({composer:()=>trigger,generating:()=>false,preference:'g5',modelSpec:special,deadline:Date.now()+400}));
     await reject(()=>picker.ensure({composer:()=>trigger,generating:()=>false,preference:'bad',modelSpec:{model:'',aliases:[]}}));
   });
+  await test('Flash Lite is not Flash, including accessible labels',async()=>{
+    trigger.textContent='Flash Lite';
+    trigger.onclick=()=>{};
+    const check=(name,other)=>picker.ensure({composer:()=>trigger,generating:()=>false,deadline:Date.now()+300,
+      modelSpec:{model:name,aliases:[name],otherAliases:[other],thinking:null}});
+    await reject(()=>check('Flash','Flash Lite'));
+    trigger.setAttribute('aria-label','Open model picker, currently Flash Lite');
+    assert((await check('Flash Lite','Flash')).verified);
+  });
   document.getElementById('test-results').textContent=JSON.stringify({results});
 })();

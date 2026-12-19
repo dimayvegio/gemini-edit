@@ -32,6 +32,9 @@
       defaultChatModel:'argon-high',defaultTaskModel:'argon'
     };
     state('a',{preferTasks:false,modelCatalog:customCatalog});
+    state('a',{preferTasks:false,modelCatalog:customCatalog,draft:{kind:'chat',requestedModel:'argon-high',modelLabel:'Original · High',prompt:'demo'}});
+    check('preview keeps original model after registry change',$('previewModel').textContent.includes('Original')&&$('modelPreference').selectedOptions[0].textContent.includes('Original'));
+    state('a',{preferTasks:false,modelCatalog:customCatalog});
     check('custom modelCatalog rebuilds Chat options',[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='argon-high,argon-medium,argon-low,auto,current'&&$('modelPreference').value==='argon-high');
     state('a',{preferTasks:true,modelCatalog:customCatalog});
     check('custom modelCatalog rebuilds Tasks options',[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='argon'&&$('modelPreference').value==='argon');

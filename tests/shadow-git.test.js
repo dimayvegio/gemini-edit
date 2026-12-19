@@ -161,3 +161,8 @@ test('mixed reviewed batch keeps turn boundaries and forgotten snapshot IDs expi
   next.forget(new Set([one]));await next.flush();
   assert.deepEqual([...next.snapshotIds()],[b.job.id]);
 });
+test('checkpoint tries later Git paths after ENOENT',async t=>{
+  const f=fixture(t);
+  f.workspace.getConfiguration=()=>({get:()=>[path.join(f.project,'missing-git'),'git']});
+  assert.deepEqual(await (await f.open()).load(),[]);
+});

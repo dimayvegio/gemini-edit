@@ -224,7 +224,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       defaultChatModel: modelCatalog.defaultChatModel,
       defaultTaskModel: modelCatalog.defaultTaskModel
     };
-    void panel.webview.postMessage({type:'state', modelCatalog: publicCatalog, preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, allChanges, workingSet, jobs});
+    void panel.webview.postMessage({type:'state', modelCatalog: publicCatalog, preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel,modelLabel:draft.modelLabel}:null, allChanges, workingSet, jobs});
   }
   async function openTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -421,7 +421,12 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       .slice(0, limit)
       .map(entry => entry.item);
   }
-  async function prepare(message,owner) {
+  function checkRetryModel(model, original, actual, spec) {
+    if(model!==actual || (original && (original.model!==spec?.model ||
+      original.thinking!==spec.thinking || JSON.stringify(original.aliases)!==JSON.stringify(spec.aliases))))
+      throw Error('The original model changed or is unavailable. Select a model and send a new request.');
+  }
+  async function prepare(message,owner,retry) {
     if (draft) throw new Error('Send or discard the current draft first.');
     const bridge = requireBridge();
     sessions.sync(bridge.jobs);
@@ -608,6 +613,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       if(spec)prepared.requestedModelSpec=spec;
       else delete prepared.requestedModelSpec;
     }
+    if(retry)checkRetryModel(message.requestedModel,retry.originalSpec,prepared.requestedModel,prepared.requestedModelSpec);
     configure(prepared,ws,requestVirtual,project,workspaceCatalog);
     if(zipData){
       // A request-specific name lets the browser recognize a re-rendered chip.
@@ -630,6 +636,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     }
     if(note)prepared.contextLabels.push('Project memory');
     if(requestVirtual.some(c=>c.id==='terminal'))prepared.hasTerminal=true;
+    prepared.modelLabel=modelCatalog.labels[prepared.requestedModel];
     draft=prepared;
     notice='Review the exact prompt below. It has not been queued or sent.' +
       (cap < 10 ? ` ${10 - cap} pending item(s): Gemini may return up to ${cap} edits this turn.` : '');
@@ -668,7 +675,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
       return;
     }
     if(item.kind==='agent')item.autoAccept=autoAccept;
-    retryInputs.set(item.id,{customZip:virtualSelected.find(v=>v.scope && v.id==='project-zip'),folders:virtualSelected.filter(v=>v.folder),providers:virtualSelected.filter(v=>!v.folder).map(v=>v.id),kind:item.kind,instruction:item.instruction,requestedTool:item.requestedTool||'chat',requestedModel:item.requestedModel??null,items:(draftItems||selected).map(entry=>({uri:entry.uri,label:entry.label,...(entry.target?{target:entry.target}:{})}))});
+    retryInputs.set(item.id,{customZip:virtualSelected.find(v=>v.scope && v.id==='project-zip'),folders:virtualSelected.filter(v=>v.folder),providers:virtualSelected.filter(v=>!v.folder).map(v=>v.id),kind:item.kind,instruction:item.instruction,requestedTool:item.requestedTool||'chat',requestedModel:item.requestedModel??null,modelSpec:item.requestedModelSpec,items:(draftItems||selected).map(entry=>({uri:entry.uri,label:entry.label,...(entry.target?{target:entry.target}:{})}))});
     for(const stale of [...retryInputs.keys()].slice(0,-50))retryInputs.delete(stale);
     if (!item.sessionUrl && sessions.get().title !== 'New chat') item.sessionTitle = sessions.get().title;
     if(!item.sessionUrl)sessions.get(item.sessionId).tasks=!!item.preferTasks;
@@ -929,6 +936,11 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
           const instruction=job.kind==='agent'&&/JSON|schema|code block/i.test(job.error||'')&&!/valid fenced JSON/i.test(baseInstruction)
             ? baseInstruction+'\n\nReturn ONLY one complete, valid fenced JSON block using a ```text code fence (never ```json) matching the requested schema.'
             : baseInstruction;
+          const retryModel=saved?saved.requestedModel:(job.requestedModel??null);
+          const catalog=readModelCatalog(vscode.workspace);
+          const originalSpec=saved?.modelSpec??job.requestedModelSpec;
+          if(retryModel)checkRetryModel(retryModel,originalSpec,
+            catalog.validIds.has(retryModel)?retryModel:null,catalog.specFor(retryModel));
           const prevSelected=selected, prevVirtual=virtualSelected;
           if(saved?.providers?.length && virtualSelected.length)throw Error('Remove current attachments before retrying a request with saved context.');
           if(saved?.folders?.length && !virtualSelected.length)virtualSelected=saved.folders;
@@ -939,8 +951,7 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
               if(!item)throw Error('Reattach the original context before retrying.');
               virtualSelected=[...virtualSelected,item];
             }
-            const retryModel=saved?saved.requestedModel:(job.requestedModel??null);
-            await prepare({type:'prepare',kind:job.kind,instruction,requestedTool:saved?.requestedTool||job.requestedTool||'chat',requestedModel:retryModel&&modelCatalog.validIds.has(retryModel)?retryModel:null},owner);
+            await prepare({type:'prepare',kind:job.kind,instruction,requestedTool:saved?.requestedTool||job.requestedTool||'chat',requestedModel:retryModel},owner,retryModel?{originalSpec}:undefined);
             if(!saved?.providers?.length)await send(draft.id,owner,true);
           }catch(err){selected=prevSelected;virtualSelected=prevVirtual;throw err;}
           break;

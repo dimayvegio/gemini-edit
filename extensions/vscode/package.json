@@ -459,7 +459,7 @@
               "id": "helium",
               "label": "Helium",
               "aliases": ["Helium", "Heli"],
-              "descriptions": ["Trợ giúp hằng ngày", "Trợ giúp hàng ngày", "Everyday help", "Daily help"],
+              "descriptions": ["Trợ giúp hằng ngày", "Trợ giúp hàng ngày", "Everyday help", "Daily help", "Faster answers", "Faster", "Fast", "Nhanh hơn", "Nhanh"],
               "thinking": true,
               "tasks": true
             }

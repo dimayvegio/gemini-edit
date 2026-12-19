@@ -4,7 +4,7 @@ const THINKING_LEVELS = Object.freeze(['High', 'Medium', 'Low']);
 const RESERVED_IDS = new Set(['auto', 'current', '__proto__', 'constructor', 'prototype', 'tostring', 'valueof']);
 const MAX_MODELS = 12;
 const MAX_ALIASES = 8;
-const MAX_DESCRIPTIONS = 8;
+const MAX_DESCRIPTIONS = 9;
 const MAX_OTHER_ALIASES = 32;
 const CONTROL_CHARS = /[\u0000-\u001f\u007f]/;
 
@@ -21,7 +21,7 @@ const DEFAULT_MODELS = Object.freeze([
     id: 'helium',
     label: 'Helium',
     aliases: Object.freeze(['Helium', 'Heli']),
-    descriptions: Object.freeze(['Trợ giúp hằng ngày', 'Trợ giúp hàng ngày', 'Everyday help', 'Daily help']),
+    descriptions: Object.freeze(['Trợ giúp hằng ngày', 'Trợ giúp hàng ngày', 'Everyday help', 'Daily help', 'Faster answers', 'Faster', 'Fast', 'Nhanh hơn', 'Nhanh']),
     thinking: true,
     tasks: true
   })

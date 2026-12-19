@@ -20,7 +20,7 @@ test('DEFAULT_MODELS keeps Neon and Helium with current Chat and Tasks layout', 
   assert.deepEqual(catalog.specFor('helium-high'), {
     model: 'Helium',
     aliases: ['Helium', 'Heli'],
-    descriptions: ['Trợ giúp hằng ngày', 'Trợ giúp hàng ngày', 'Everyday help', 'Daily help'],
+    descriptions: ['Trợ giúp hằng ngày', 'Trợ giúp hàng ngày', 'Everyday help', 'Daily help', 'Faster answers', 'Faster', 'Fast', 'Nhanh hơn', 'Nhanh'],
     thinking: 'High',
     otherAliases: ['Neon']
   });
@@ -85,4 +85,9 @@ test('tasks fallback to all models when every configured model disables tasks', 
   const catalog = buildModelCatalog([{ id: 'solo', label: 'Solo', thinking: true, tasks: false }]);
   assert.deepEqual(catalog.taskOptions.map(o => o.value), ['solo']);
   assert.equal(catalog.defaultTaskModel, 'solo');
+});
+test('manifest and registry ship the same Helium descriptions',()=>{
+  const defaults=require('../extensions/vscode/package.json').contributes.configuration.properties['geminiEdit.models'].default;
+  assert.deepEqual(defaults,DEFAULT_MODELS);
+  assert.ok(buildModelCatalog(defaults).specFor('helium').descriptions.includes('Nhanh'));
 });

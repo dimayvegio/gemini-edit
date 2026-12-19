@@ -10,14 +10,12 @@ const inside=(root,file)=>{
   return !path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep);
 };
 
-function resolveGitBin(workspace){
+function gitCandidates(workspace){
   const raw=workspace?.getConfiguration?.('git')?.get?.('path');
-  if(typeof raw==='string'&&raw.trim())return raw.trim();
-  if(Array.isArray(raw)){
-    const found=raw.find(item=>typeof item==='string'&&item.trim());
-    if(found)return found.trim();
-  }
-  return 'git';
+  const paths=[raw].flat().filter(p=>typeof p==='string'&&p.trim()).map(p=>p.trim());
+  paths.push('git');
+  if(process.platform==='win32')paths.push('C:/Program Files/Git/cmd/git.exe');
+  return [...new Set(paths)];
 }
 // Each ref names a single authenticated, encrypted Git blob. No worktree,
 // index, remote, parent history, file filters or inherited Git environment.
@@ -39,7 +37,7 @@ async function openShadow(context,workspace){
   for(const k of Object.keys(env))if(/^GIT_/i.test(k))delete env[k];
   Object.assign(env,{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',
     GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',GIT_CEILING_DIRECTORIES:home});
-  let gitBin=resolveGitBin(workspace);
+  const candidates=gitCandidates(workspace);
   async function execGit(bin,args,input){
     return new Promise((resolve,reject)=>{
       const child=execFile(bin,['--no-replace-objects','--git-dir='+dir,'-c','core.hooksPath='+path.join(dir,'disabled-hooks'),
@@ -61,17 +59,12 @@ async function openShadow(context,workspace){
       const stat=await fs.lstat(path.join(dir,sub)).catch(e=>{if(e.code!=='ENOENT')throw e;});
       if(stat && (stat.isSymbolicLink()||sub.endsWith('alternates')))throw Error('Unsafe checkpoint storage.');
     }
-    try{
-      return await execGit(gitBin,args,input);
-    }catch(error){
-      if(error?.code==='ENOENT'&&gitBin==='git'&&process.platform==='win32'){
-        const fallback='C:\\Program Files\\Git\\cmd\\git.exe';
-        if(await fs.stat(fallback).catch(()=>null)){
-          gitBin=fallback;
-          return execGit(gitBin,args,input);
-        }
+    for(;;){
+      try{return await execGit(candidates[0],args,input);}
+      catch(error){
+        if(error.code!=='ENOENT'||candidates.length===1)throw error;
+        candidates.shift();
       }
-      throw error;
     }
   }
   let created=false;

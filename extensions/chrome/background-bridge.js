@@ -566,7 +566,7 @@
       if (!model || !aliases.length || thinking === undefined) return null;
       if (spec.descriptions !== undefined && !Array.isArray(spec.descriptions)) return null;
       if (spec.otherAliases !== undefined && !Array.isArray(spec.otherAliases)) return null;
-      return { model, aliases, descriptions: list(spec.descriptions, 8, 80), thinking, otherAliases: list(spec.otherAliases, 32, 40) };
+      return { model, aliases, descriptions: list(spec.descriptions, 9, 80), thinking, otherAliases: list(spec.otherAliases, 32, 40) };
     }
     async function ensure(c,tabId,job) {
       const preference=job?.requestedModel||c.model;

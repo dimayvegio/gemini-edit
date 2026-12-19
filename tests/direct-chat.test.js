@@ -364,3 +364,24 @@ test('custom geminiEdit.models setting works in Chat and Tasks and exposes reque
   assert.equal(taskJob.requestedModel,'argon');
   assert.equal(publicJob(taskJob).requestedModelSpec.thinking,null);
 });
+test('preview keeps its model label and failed retry cannot silently change models',async()=>{
+  for(const tasks of [false,true]){
+    const s=setup();
+    let models=[{id:'custom',label:'Argon',thinking:false}];
+    s.vscode.workspace={getConfiguration:()=>({get:(k,d)=>k==='models'?models:k==='preferTasks'?tasks:d})};
+    await s.call({type:'prepare',kind:'chat',instruction:'demo',requestedModel:'custom'});
+    models=[{id:'custom',label:'Krypton',thinking:false}];
+    s.chat.render();
+    assert.equal(s.state().draft.modelLabel,'Argon');
+    await s.call({type:'send',id:s.state().draft.id});
+    const job=[...s.bridge.jobs.values()][0];
+    assert.equal(job.requestedModelSpec.model,'Argon');
+    job.status='failed';
+    for(const config of [models,undefined]){
+      models=config;
+      await s.call({type:'retryFailed',id:job.id});
+      assert.match(s.errors.pop(),/original model/);
+      assert.equal(s.bridge.jobs.size,1);
+    }
+  }
+});

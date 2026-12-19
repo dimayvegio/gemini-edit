@@ -10,6 +10,7 @@ const {historyParents, historyEntries, removeHistory} = require('./history');
 const { randomBytes } = require('node:crypto');
 const { assertFresh } = require('./model');
 const { MAX_FILES, MAX_SELECTIONS, MAX_FILE, isConversation, makeConversation, prepareResult } = require('./conversation');
+const { readModelCatalog } = require('./model-registry');
 
 function createChatPanel({ workspaceState, vscode, security, requireBridge, captureTarget, documentSnapshot, preview, reviewInline, acceptProposal, acceptGroup, openMultiDiff, viewAppliedDiff, rejectProposal, report, storage }) {
   const sessions=createSessions(), chatContexts=new Map(), retryInputs=new Map();
@@ -36,7 +37,12 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
   function revokeAutoAccept(){
     for(const job of requireBridge().jobs.values())if(job.kind==='agent')job.autoAccept=false;
   }
+  let modelCatalog = readModelCatalog(vscode.workspace);
   const configTracker=vscode.workspace?.onDidChangeConfiguration?.(e=>{
+    if(e.affectsConfiguration('geminiEdit.models')){
+      modelCatalog=readModelCatalog(vscode.workspace);
+      render();
+    }
     if(!e.affectsConfiguration('geminiEdit.autoAccept'))return;
     autoAccept=Boolean(setting(vscode.workspace,'autoAccept',false));
     if(!autoAccept)revokeAutoAccept();
@@ -210,7 +216,15 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     const openFile = activeEditorFile();
     const activeDiagnosticsCount = openFile ? diagnosticsFor(openFile.uri).length : 0;
     const rulesInfo = loadAgentRules();
-    void panel.webview.postMessage({type:'state', preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, allChanges, workingSet, jobs});
+    modelCatalog = readModelCatalog(vscode.workspace);
+    const publicCatalog = {
+      chatOptions: modelCatalog.chatOptions,
+      taskOptions: modelCatalog.taskOptions,
+      labels: modelCatalog.labels,
+      defaultChatModel: modelCatalog.defaultChatModel,
+      defaultTaskModel: modelCatalog.defaultTaskModel
+    };
+    void panel.webview.postMessage({type:'state', modelCatalog: publicCatalog, preferTasks:draft?.preferTasks??tasksFor(sessions.get()), attachingMention, autoAccept, includeActiveFile, activeFile: previousSelection(bridge, openFile)?.label || openFile?.label || null, activeDiagnosticsCount, hasProjectRules: Boolean(rulesInfo.text), focusRequest:focusRequest?.chat===sessions.active?focusRequest.id:null, busy, notice:notice||queueNotice, lastQueuedId, sourceUrl:latestSource(bridge), activeChat:sessions.active, chats:sessions.list(bridge.jobs), chatTitle:sessions.get().title, hasContext:Boolean(sessions.get().url||sessions.get().uncertain), connected:Date.now()-bridge.lastSeen<8000, backgroundAge:bridge.lastBackgroundSeen?Math.max(0,Math.round((Date.now()-bridge.lastBackgroundSeen)/1000)):null, files:selected.map(item=>item.label), virtualFiles:virtualSelected.map(v=>({id:v.id,label:v.label})), historyCount:historyParents(new Map([...bridge.jobs].filter(([,job])=>job.sessionId===sessions.active))).length, draft:draft?{id:draft.id,contextReport:draft.contextReport,prompt:draft.prompt,kind:draft.kind,requestedTool:draft.requestedTool,requestedModel:draft.requestedModel}:null, allChanges, workingSet, jobs});
   }
   async function openTarget(target) {
     const uri = vscode.Uri.parse(target.uri);
@@ -583,11 +597,17 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
     if (message.kind === 'agent' && !project && cap < 1) {
       throw new Error('Too many pending edits. Accept or reject existing proposals before sending a new Agent request.');
     }
-    const prepared=makeConversation({project,kind:message.kind,createRoot,workspaceFiles,agentRules,virtualContext:requestVirtual.slice(0,2),instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null,maxEdits:cap});
+    modelCatalog = readModelCatalog(vscode.workspace);
+    const prepared=makeConversation({project,kind:message.kind,createRoot,workspaceFiles,agentRules,virtualContext:requestVirtual.slice(0,2),instruction:message.instruction,targets,sessionId:session.id,sessionUrl:session.url,requestedTool:message.requestedTool,requestedModel:message.requestedModel??null,modelCatalog,maxEdits:cap});
     if(session.url && session.tasks && message.requestedTool && message.requestedTool!=='chat')
       throw Error('Start a new chat to switch away from Gemini Tasks.');
     prepared.preferTasks=tasksFor(session)&&(!message.requestedTool||message.requestedTool==='chat');
-    if(prepared.preferTasks)prepared.requestedModel=message.requestedModel==='hydrogen'?'hydrogen':'neon';
+    if(prepared.preferTasks){
+      prepared.requestedModel=modelCatalog.taskModelFor(message.requestedModel);
+      const spec=modelCatalog.specFor(prepared.requestedModel);
+      if(spec)prepared.requestedModelSpec=spec;
+      else delete prepared.requestedModelSpec;
+    }
     configure(prepared,ws,requestVirtual,project,workspaceCatalog);
     if(zipData){
       // A request-specific name lets the browser recognize a re-rendered chip.
@@ -919,7 +939,8 @@ function createChatPanel({ workspaceState, vscode, security, requireBridge, capt
               if(!item)throw Error('Reattach the original context before retrying.');
               virtualSelected=[...virtualSelected,item];
             }
-            await prepare({type:'prepare',kind:job.kind,instruction,requestedTool:saved?.requestedTool||job.requestedTool||'chat',requestedModel:saved?saved.requestedModel:(job.requestedModel??null)},owner);
+            const retryModel=saved?saved.requestedModel:(job.requestedModel??null);
+            await prepare({type:'prepare',kind:job.kind,instruction,requestedTool:saved?.requestedTool||job.requestedTool||'chat',requestedModel:retryModel&&modelCatalog.validIds.has(retryModel)?retryModel:null},owner);
             if(!saved?.providers?.length)await send(draft.id,owner,true);
           }catch(err){selected=prevSelected;virtualSelected=prevVirtual;throw err;}
           break;

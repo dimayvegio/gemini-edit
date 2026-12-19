@@ -50,8 +50,8 @@ test('direct Send runs secret checks and optional preview never queues until exp
 });
 test('direct Send and optional Preview are both available, with Ctrl+Enter shortcut',()=>{const p=html('nonce');assert.match(p,/id="sendDirect">Send/);assert.match(p,/id="prepare" class="secondary">Preview prompt/);assert.match(p,/event\.key==='Enter'/);});
 
-test('model options captured on direct Send and preview, not a later arbitrary selection',async()=>{const s=setup();await s.call({type:'prepare',kind:'chat',instruction:'Explain FIFO',requestedModel:'neon-medium'});assert.equal(s.state().draft.requestedModel,'neon-medium');await s.call({type:'send',id:s.state().draft.id,requestedModel:'auto'});assert.equal([...s.bridge.jobs.values()][0].requestedModel,'neon-medium');const other=setup();await other.call({type:'sendDirect',kind:'chat',instruction:'Explain AXI',requestedModel:'hydrogen'});assert.equal([...other.bridge.jobs.values()][0].requestedModel,'hydrogen');});
-test('invalid model does not queue a prompt',async()=>{const s=setup();await s.call({type:'sendDirect',kind:'chat',instruction:'Hello',requestedModel:'unavailable'});assert.equal(s.bridge.jobs.size,0);assert.match(s.errors[0],/Invalid Gemini model/);});
+test('model options captured on direct Send and preview, not a later arbitrary selection',async()=>{const s=setup();await s.call({type:'prepare',kind:'chat',instruction:'Explain FIFO',requestedModel:'neon-medium'});assert.equal(s.state().draft.requestedModel,'neon-medium');await s.call({type:'send',id:s.state().draft.id,requestedModel:'auto'});assert.equal([...s.bridge.jobs.values()][0].requestedModel,'neon-medium');const other=setup();await other.call({type:'sendDirect',kind:'chat',instruction:'Explain AXI',requestedModel:'auto'});assert.equal([...other.bridge.jobs.values()][0].requestedModel,'auto');const helium=setup();await helium.call({type:'sendDirect',kind:'chat',instruction:'Explain APB',requestedModel:'helium-high'});assert.equal([...helium.bridge.jobs.values()][0].requestedModel,'helium-high');const heliumMed=setup();await heliumMed.call({type:'prepare',kind:'chat',instruction:'Explain AHB',requestedModel:'helium-medium'});assert.equal(heliumMed.state().draft.requestedModel,'helium-medium');});
+test('invalid model does not queue a prompt',async()=>{const s=setup();await s.call({type:'sendDirect',kind:'chat',instruction:'Hello',requestedModel:'unavailable'});assert.equal(s.bridge.jobs.size,0);assert.match(s.errors[0],/Invalid Gemini model/);const h=setup();await h.call({type:'sendDirect',kind:'chat',instruction:'Hello',requestedModel:'hydrogen'});assert.equal(h.bridge.jobs.size,0);assert.match(h.errors[0],/Invalid Gemini model/);});
 
 test('clipboard and explicit HTTP link actions work while chat is busy; other schemes are rejected',async()=>{
  const s=setup();s.receive({type:'sendDirect',kind:'chat',instruction:'Hello'});assert.equal(s.state().busy,true);s.receive({type:'copyText',text:'https://example.com/a'});await new Promise(r=>setImmediate(r));assert.deepEqual(s.copied,['https://example.com/a']);assert.equal(s.actions.at(-1).message,'Copied to clipboard');await s.call({type:'openLink',url:'https://example.com/a'});assert.deepEqual(s.opened,['https://example.com/a']);await s.call({type:'openLink',url:'command:evil'});assert.equal(s.opened.length,1);assert.match(s.actions.at(-1).message,/HTTP/);
@@ -334,4 +334,33 @@ test('new Tasks requests select the web tab and bypass Thinking',async()=>{
   const job=[...s.bridge.jobs.values()][0];
   assert.equal(job.preferTasks,true);
   assert.equal(job.requestedModel,'neon');
+  const h=setup();
+  h.vscode.workspace={getConfiguration:()=>({get:(key,fallback)=>key==='preferTasks'||fallback})};
+  await h.call({type:'sendDirect',kind:'chat',instruction:'Explain AXI',requestedModel:'helium'});
+  assert.equal([...h.bridge.jobs.values()][0].requestedModel,'helium');
+  const hh=setup();
+  hh.vscode.workspace={getConfiguration:()=>({get:(key,fallback)=>key==='preferTasks'||fallback})};
+  await hh.call({type:'sendDirect',kind:'chat',instruction:'Explain APB',requestedModel:'helium-high'});
+  assert.equal([...hh.bridge.jobs.values()][0].requestedModel,'helium');
+});
+
+test('custom geminiEdit.models setting works in Chat and Tasks and exposes requestedModelSpec',async()=>{
+  const { publicJob } = require('../extensions/vscode/src/model');
+  const customModels=[{id:'argon',label:'Argon',aliases:['Argon','Ar'],descriptions:['Fast reasoning'],thinking:true,tasks:true}];
+  const chatSetup=setup();
+  chatSetup.vscode.workspace={getConfiguration:()=>({get:(key,fallback)=>key==='models'?customModels:key==='preferTasks'?false:fallback})};
+  await chatSetup.call({type:'sendDirect',kind:'chat',instruction:'Explain APB',requestedModel:'argon-high'});
+  const chatJob=[...chatSetup.bridge.jobs.values()][0];
+  assert.equal(chatJob.requestedModel,'argon-high');
+  assert.deepEqual(publicJob(chatJob).requestedModelSpec,{
+    model:'Argon',aliases:['Argon','Ar'],descriptions:['Fast reasoning'],thinking:'High',otherAliases:[]
+  });
+  assert.deepEqual(chatSetup.state().modelCatalog.taskOptions,[{value:'argon',label:'Argon'}]);
+
+  const taskSetup=setup();
+  taskSetup.vscode.workspace={getConfiguration:()=>({get:(key,fallback)=>key==='models'?customModels:key==='preferTasks'?true:fallback})};
+  await taskSetup.call({type:'sendDirect',kind:'chat',instruction:'Explain AXI',requestedModel:'argon-medium'});
+  const taskJob=[...taskSetup.bridge.jobs.values()][0];
+  assert.equal(taskJob.requestedModel,'argon');
+  assert.equal(publicJob(taskJob).requestedModelSpec.thinking,null);
 });

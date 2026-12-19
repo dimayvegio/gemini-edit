@@ -14,7 +14,7 @@ async function setup(t){
  const calls=[],tabs=[{id:7,url:'https://gemini.google.com/app/test',status:'complete',active:true}];let clock=1000,nextTabId=8;const flags={modelReady:true,posted:false,uncertain:false,wrongMarker:false,blocks:[],busy:false};
  const browser={storage:{local:{get:async()=>({...stored}),set:async v=>Object.assign(stored,v)}},tabs:{query:async()=>tabs.slice(),create:async opt=>{calls.push(['create',opt]);const tab={id:nextTabId++,url:opt.url,status:'loading',active:opt.active};tabs.push(tab);return tab;},update:async(id,opt)=>{calls.push(['navigate',id,opt]);const tab=tabs.find(t=>t.id===id);Object.assign(tab,opt,opt.url?{status:'loading'}:{});return tab;},reload:async id=>{calls.push(['reload',id]);const tab=tabs.find(t=>t.id===id);tab.discarded=false;tab.status='loading';}}};
  const pages={getTab:async id=>{const tab=tabs.find(t=>t.id===id);if(!tab)throw Error('No tab');return tab;},invalidate:()=>{},request:async(id,type,data)=>{
-  calls.push([type,id,data]);if(type==='selectTasks')return {selected:true};if(type==='ping')return {url:tabs.find(t=>t.id===id).url,composerFound:true,accountEmail:flags.accountEmail,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:flags.hasConversation??/\/app\/\w/.test(tabs.find(t=>t.id===id).url),posted:!!flags.posted,draftMatches:!!flags.draftMatches};if(type==='ensureModel'){if(!flags.modelReady||(flags.requiresActive&&!tabs.find(t=>t.id===id).active))throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});const [model,thinking]=({neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],auto:['Auto',null],hydrogen:['Hydrogen',null]})[data?.preference||'neon-high'];return {verified:true,model,thinking:flags.wrongLevel?'High':thinking};}
+  calls.push([type,id,data]);if(type==='selectTasks')return {selected:true};if(type==='ping')return {url:tabs.find(t=>t.id===id).url,composerFound:true,accountEmail:flags.accountEmail,busy:flags.busy,hasDraft:!!flags.hasDraft,hasConversation:flags.hasConversation??/\/app\/\w/.test(tabs.find(t=>t.id===id).url),posted:!!flags.posted,draftMatches:!!flags.draftMatches};if(type==='ensureModel'){if(!flags.modelReady||(flags.requiresActive&&!tabs.find(t=>t.id===id).active))throw Object.assign(Error('High not available'),{code:'MODEL_NOT_READY'});const spec=data?.modelSpec;const [model,thinking]=spec?[spec.model,spec.thinking||null]:({neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],helium:['Helium',null],'helium-high':['Helium','High'],'helium-medium':['Helium','Medium'],'helium-low':['Helium','Low'],auto:['Auto',null]})[data?.preference||'neon-high'];return {verified:true,model,thinking:flags.wrongLevel?'High':thinking};}
   if(type==='ensureTool'){
     if(flags.switchDuringTool)flags.accountEmail='other@example.test';
     if(flags.toolRedirect)tabs.find(t=>t.id===id).url=flags.toolRedirect;
@@ -166,10 +166,39 @@ test('unavailable model remains blocked after one activation, never downgrades o
 
 test('per-request model preference overrides Chrome default and remains attached to the job',async t=>{
  const s=await setup(t);s.stored.modelPreference='current';const job=s.bridge.add(makeConversation({kind:'chat',instruction:'Explain APB',requestedModel:'neon-medium'}));await s.step();assert.equal(job.send.state,'sent');assert.equal(s.calls.find(c=>c[0]==='ensureModel')[2].preference,'neon-medium');
- await s.step();await s.step();const next=s.bridge.add(makeConversation({kind:'chat',instruction:'Explain AXI',requestedModel:'hydrogen'}));await s.step();assert.equal(next.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').at(-1)[2].preference,'hydrogen');
+ await s.step();await s.step();const next=s.bridge.add(makeConversation({kind:'chat',instruction:'Explain AXI',requestedModel:'auto'}));await s.step();assert.equal(next.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').at(-1)[2].preference,'auto');
+ await s.step();await s.step();const hChat=s.bridge.add(makeConversation({kind:'chat',instruction:'Explain AHB',requestedModel:'helium-high'}));await s.step();assert.equal(hChat.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').at(-1)[2].preference,'helium-high');
+ await s.step();await s.step();const hTask=s.bridge.add(makeConversation({kind:'chat',instruction:'Explain Wishbone',requestedModel:'helium'}));await s.step();assert.equal(hTask.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').at(-1)[2].preference,'helium');
 });
 test('per-request current mode does not touch model picker',async t=>{const s=await setup(t),job=s.bridge.add(makeConversation({kind:'chat',instruction:'Hello',requestedModel:'current'}));s.flags.modelReady=false;await s.step();assert.equal(job.send.state,'sent');assert.equal(s.calls.filter(c=>c[0]==='ensureModel').length,0);});
-test('wrong thinking level is blocked before delivery',async t=>{const s=await setup(t),job=s.bridge.add(makeConversation({kind:'chat',instruction:'Hello',requestedModel:'neon-low'}));s.flags.wrongLevel=true;await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');assert.equal(s.calls.filter(c=>c[0]==='submit').length,0);});
+test('wrong thinking level is blocked before delivery',async t=>{const s=await setup(t),job=s.bridge.add(makeConversation({kind:'chat',instruction:'Hello',requestedModel:'neon-low'}));s.flags.wrongLevel=true;await s.step();assert.equal(job.status,'pending');assert.equal(job.progress.phase,'blocked');assert.equal(s.calls.filter(c=>c[0]==='submit').length,0);const h=await setup(t),hJob=h.bridge.add(makeConversation({kind:'chat',instruction:'Hello',requestedModel:'helium-low'}));h.flags.wrongLevel=true;await h.step();assert.equal(hJob.status,'pending');assert.equal(hJob.progress.phase,'blocked');assert.equal(h.calls.filter(c=>c[0]==='submit').length,0);});
+test('dynamic requestedModelSpec forwards to ensureModel and blocks invalid specs or wrong level',async t=>{
+ const { buildModelCatalog } = require('../extensions/vscode/src/model-registry');
+ const catalog=buildModelCatalog([{id:'argon',label:'Argon',aliases:['Argon','Ar'],descriptions:['Fast reasoning'],thinking:true,tasks:true}]);
+ const s=await setup(t);
+ const job=s.bridge.add(makeConversation({kind:'chat',instruction:'Hello Argon',requestedModel:'argon-high',modelCatalog:catalog}));
+ await s.step();
+ assert.equal(job.send.state,'sent');
+ const ensureCall=s.calls.find(c=>c[0]==='ensureModel');
+ assert.equal(ensureCall[2].preference,'argon-high');
+ assert.deepEqual(ensureCall[2].modelSpec,{model:'Argon',aliases:['Argon','Ar'],descriptions:['Fast reasoning'],thinking:'High',otherAliases:[]});
+
+ const bad=await setup(t);
+ const badJob=bad.bridge.add(makeConversation({kind:'chat',instruction:'Bad Spec',requestedModel:'argon-high',modelCatalog:catalog}));
+ badJob.requestedModelSpec={model:'',aliases:[]};
+ await bad.step();
+ assert.equal(badJob.status,'pending');
+ assert.equal(badJob.progress.phase,'blocked');
+ assert.equal(bad.calls.filter(c=>c[0]==='submit').length,0);
+
+ const wrong=await setup(t);
+ wrong.flags.wrongLevel=true;
+ const wrongJob=wrong.bridge.add(makeConversation({kind:'chat',instruction:'Wrong Level',requestedModel:'argon-low',modelCatalog:catalog}));
+ await wrong.step();
+ assert.equal(wrongJob.status,'pending');
+ assert.equal(wrongJob.progress.phase,'blocked');
+ assert.equal(wrong.calls.filter(c=>c[0]==='submit').length,0);
+});
 
 const submits = s => s.calls.filter(([type])=>type==='submit');
 const creates = s => s.calls.filter(([type])=>type==='create');

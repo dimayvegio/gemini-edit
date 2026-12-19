@@ -3,11 +3,12 @@ const fs=require('node:fs');
 const {createHash}=require('node:crypto');
 const digest=text=>createHash('sha256').update(text).digest('hex');
 
-function createCheckpoints(vscode,assertFile,requireBridge){
+function createCheckpoints(vscode,assertFile,requireBridge,log=null){
   const history=[];
   let restoring=false,shadow,pending=Promise.resolve(),sequence=0,warned=false;
-  function unavailable(){
-    if(!warned)void vscode.window.showWarningMessage('Gemini Edit: Git checkpoint storage unavailable. New checkpoints may only last for this session. Check Git and workspace storage.');
+  function unavailable(error){
+    if(error&&log)try{log('Checkpoint storage: '+(error.message||String(error)));}catch{}
+    if(!warned)void vscode.window.showWarningMessage('Gemini Edit: Git checkpoint storage unavailable. New checkpoints may only last for this session. Check Git and workspace storage (see Output → Gemini Edit).');
     warned=true;
   }
   function persist(item){
@@ -46,7 +47,7 @@ function createCheckpoints(vscode,assertFile,requireBridge){
       }
       history.sort((a,b)=>b.entries.at(-1).order-a.entries.at(-1).order);
       trim();
-    }catch{unavailable();}
+    }catch(error){unavailable(error);}
   }
   const views=new WeakMap();
   function asFile(item,e){

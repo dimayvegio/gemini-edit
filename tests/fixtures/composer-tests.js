@@ -12,15 +12,37 @@
   try {
     check('webview handshake',last()?.type==='ready');
     state('a',{preferTasks:true});
-    check('Tasks defaults mode to Agent and offers Neon and Hydrogen only',$('mode').value==='agent'&&!$('modelPreference').disabled&&$('modelPreference').value==='neon'&&[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='neon,hydrogen');
-    choose('modelPreference','hydrogen');
+    check('Tasks defaults mode to Agent and offers Neon and Helium only',$('mode').value==='agent'&&!$('modelPreference').disabled&&$('modelPreference').value==='neon'&&[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='neon,helium');
+    choose('modelPreference','helium');
     state('a',{preferTasks:true});
-    check('task model survives refresh',$('modelPreference').value==='hydrogen');
+    check('Tasks Helium model survives refresh',$('modelPreference').value==='helium');
     check('Tasks selected below new chat composer',!$('startMode').hidden&&$('startTasks').getAttribute('aria-pressed')==='true');
     $('startChat').click();
     check('chat preference posted',last().type==='setStartMode'&&last().tasks===false);
     state('a',{preferTasks:false});
     check('conversation restores Ask and Thinking',$('mode').value==='chat'&&!$('modelPreference').disabled&&$('modelPreference').value==='neon-high');
+    check('Chat offers Helium High, Medium and Low',[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='neon-high,neon-medium,neon-low,helium-high,helium-medium,helium-low,auto,current');
+    choose('modelPreference','helium-medium');
+    state('a',{preferTasks:false});
+    check('Chat Helium Medium survives refresh',$('modelPreference').value==='helium-medium');
+    const customCatalog={
+      chatOptions:[{value:'argon-high',label:'Argon · High'},{value:'argon-medium',label:'Argon · Medium'},{value:'argon-low',label:'Argon · Low'},{value:'auto',label:'Auto'},{value:'current',label:'Current model'}],
+      taskOptions:[{value:'argon',label:'Argon'}],
+      labels:{argon:'Argon','argon-high':'Argon · High','argon-medium':'Argon · Medium','argon-low':'Argon · Low',auto:'Auto',current:'Current Gemini model'},
+      defaultChatModel:'argon-high',defaultTaskModel:'argon'
+    };
+    state('a',{preferTasks:false,modelCatalog:customCatalog});
+    check('custom modelCatalog rebuilds Chat options',[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='argon-high,argon-medium,argon-low,auto,current'&&$('modelPreference').value==='argon-high');
+    state('a',{preferTasks:true,modelCatalog:customCatalog});
+    check('custom modelCatalog rebuilds Tasks options',[...$('modelPreference').options].filter(o=>!o.hidden).map(o=>o.value).join()==='argon'&&$('modelPreference').value==='argon');
+    const defaultCatalog={
+      chatOptions:[{value:'neon-high',label:'Neon · High'},{value:'neon-medium',label:'Neon · Medium'},{value:'neon-low',label:'Neon · Low'},{value:'helium-high',label:'Helium · High'},{value:'helium-medium',label:'Helium · Medium'},{value:'helium-low',label:'Helium · Low'},{value:'auto',label:'Auto'},{value:'current',label:'Current model'}],
+      taskOptions:[{value:'neon',label:'Neon'},{value:'helium',label:'Helium'}],
+      labels:{neon:'Neon','neon-high':'Neon · High','neon-medium':'Neon · Medium','neon-low':'Neon · Low',helium:'Helium','helium-high':'Helium · High','helium-medium':'Helium · Medium','helium-low':'Helium · Low',auto:'Auto',current:'Current Gemini model'},
+      defaultChatModel:'neon-high',defaultTaskModel:'neon'
+    };
+    state('a',{preferTasks:false,modelCatalog:defaultCatalog});
+    choose('modelPreference','neon-high');
     check('conversation selected',$('startChat').getAttribute('aria-pressed')==='true');
     state('a',{hasContext:true});
     check('existing conversations keep mode',$('startMode').hidden);

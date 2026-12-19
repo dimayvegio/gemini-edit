@@ -555,15 +555,31 @@
       if(tab.discarded||tab.status==='loading'||!protocol.isGeminiUrl(tab.url))throw failure('Waiting for the Gemini tab to load. Sign in if necessary.','PAGE_LOADING');
       return tab;
     }
+    function validModelSpec(spec) {
+      if (!spec || typeof spec !== 'object' || Array.isArray(spec)) return null;
+      const ctrl = /[\u0000-\u001f\u007f]/;
+      const clean = (v, max) => typeof v === 'string' && v.trim() && v.trim().length <= max && !ctrl.test(v) ? v.trim() : '';
+      const list = (v, maxItems, maxLen) => Array.isArray(v) ? v.slice(0, maxItems).map(x => clean(x, maxLen)).filter(Boolean) : [];
+      const model = clean(spec.model, 40);
+      const aliases = list(spec.aliases, 8, 40);
+      const thinking = spec.thinking == null ? null : (['High','Medium','Low'].includes(spec.thinking) ? spec.thinking : undefined);
+      if (!model || !aliases.length || thinking === undefined) return null;
+      if (spec.descriptions !== undefined && !Array.isArray(spec.descriptions)) return null;
+      if (spec.otherAliases !== undefined && !Array.isArray(spec.otherAliases)) return null;
+      return { model, aliases, descriptions: list(spec.descriptions, 8, 80), thinking, otherAliases: list(spec.otherAliases, 32, 40) };
+    }
     async function ensure(c,tabId,job) {
       const preference=job?.requestedModel||c.model;
       if(preference==='current')return;
-      const expected={neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],hydrogen:['Hydrogen',null],auto:['Auto',null]}[preference];
+      const hasSpec=job?.requestedModelSpec!==undefined&&job?.requestedModelSpec!==null;
+      const modelSpec=hasSpec?validModelSpec(job.requestedModelSpec):null;
+      if(hasSpec&&!modelSpec)throw failure('Invalid model specification. Update both extensions.','MODEL_NOT_READY');
+      const expected=modelSpec?[modelSpec.model,modelSpec.thinking]:{neon:['Neon',null],'neon-high':['Neon','High'],'neon-medium':['Neon','Medium'],'neon-low':['Neon','Low'],helium:['Helium',null],'helium-high':['Helium','High'],'helium-medium':['Helium','Medium'],'helium-low':['Helium','Low'],auto:['Auto',null]}[preference];
       if(!Array.isArray(expected))throw failure('Unsupported model preference. Update both extensions.','MODEL_NOT_READY');
       await guard(c);
       const original=await pages.getTab(tabId);
       const verify=async()=>{
-        const r=await pages.request(tabId,'ensureModel',{preference});
+        const r=await pages.request(tabId,'ensureModel',{preference,...(modelSpec?{modelSpec}:{})});
         if(!r.verified||r.model!==expected[0]||(expected[1]&&r.thinking!==expected[1]))throw failure('Cannot verify '+expected.filter(Boolean).join(' ')+'. Select it manually or use current model.','MODEL_NOT_READY');
       };
       try{await verify();}

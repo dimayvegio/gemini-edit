@@ -302,13 +302,46 @@ function renderMarkdown(parent, source, copy, openLink, options={}) {
 }
 function client(renderMarkdown){
   const vscode=acquireVsCodeApi(),$=id=>document.getElementById(id);let state={},lastHistory='',lastChats='',rawReplies=new Map(),streamOpen=new Map(),actionTimer;const inputs=new Map();
-  const models={neon:'Neon','neon-high':'Neon · High','neon-medium':'Neon · Medium','neon-low':'Neon · Low',hydrogen:'Hydrogen',auto:'Auto',current:'Current Gemini model'};
+  let models={neon:'Neon','neon-high':'Neon · High','neon-medium':'Neon · Medium','neon-low':'Neon · Low',helium:'Helium','helium-high':'Helium · High','helium-medium':'Helium · Medium','helium-low':'Helium · Low',auto:'Auto',current:'Current Gemini model'};
+  let taskSet=new Set(['neon','helium']);
+  let chatSet=new Set(['neon-high','neon-medium','neon-low','helium-high','helium-medium','helium-low','auto','current']);
+  let taskLabels=['Neon','Helium'];
+  let defaultChatModel='neon-high',defaultTaskModel='neon',lastModelCatalog='';
   // Mode is a single choice: a native Gemini tool can never be combined with
   // the multi-file editor, which requires a strict JSON response.
   const modes=Object.fromEntries([...$('mode').options].map(o=>[o.value,o.text]));
   const modeFor=job=>job.kind==='agent'?'agent':job.requestedTool||'chat';
   const nativeMode=mode=>mode==='image'||mode==='deep-research';
-  let chatModel='neon-high',taskModel='neon',modeTouched=false;
+  let chatModel=defaultChatModel,taskModel=defaultTaskModel,modeTouched=false;
+  function syncModelCatalog(catalog){
+    if(!catalog||!Array.isArray(catalog.chatOptions)||!Array.isArray(catalog.taskOptions)||!catalog.chatOptions.length||!catalog.taskOptions.length)return;
+    const signature=JSON.stringify(catalog);
+    if(signature===lastModelCatalog)return;
+    lastModelCatalog=signature;
+    models=catalog.labels&&typeof catalog.labels==='object'?{...catalog.labels}:{};
+    chatSet=new Set(catalog.chatOptions.map(o=>o.value));
+    taskSet=new Set(catalog.taskOptions.map(o=>o.value));
+    taskLabels=catalog.taskOptions.map(o=>o.label);
+    defaultChatModel=chatSet.has(catalog.defaultChatModel)?catalog.defaultChatModel:catalog.chatOptions[0].value;
+    defaultTaskModel=taskSet.has(catalog.defaultTaskModel)?catalog.defaultTaskModel:catalog.taskOptions[0].value;
+    const select=$('modelPreference');
+    select.replaceChildren();
+    const added=new Set();
+    for(const opt of catalog.taskOptions){
+      if(chatSet.has(opt.value))continue;
+      const option=document.createElement('option');
+      option.value=opt.value;option.textContent=opt.label;option.hidden=true;
+      select.append(option);added.add(opt.value);
+    }
+    for(const opt of catalog.chatOptions){
+      if(added.has(opt.value))continue;
+      const option=document.createElement('option');
+      option.value=opt.value;option.textContent=opt.label;
+      select.append(option);added.add(opt.value);
+    }
+    if(!taskSet.has(taskModel))taskModel=defaultTaskModel;
+    if(!chatSet.has(chatModel))chatModel=defaultChatModel;
+  }
   $('modelPreference').addEventListener('change',()=>{const model=$('modelPreference');if(model.dataset.tasks==='true')taskModel=model.value;else if(!nativeMode($('mode').value))chatModel=model.value;});
   const modeHints={
     'deep-search':'Prompt only: asks Gemini to search and cite sources. Web access is not guaranteed.',
@@ -330,12 +363,12 @@ function client(renderMarkdown){
     const model=$('modelPreference');
     model.dataset.tasks=String(taskMode);
     for(const option of model.options){
-      option.hidden=taskMode?!['neon','hydrogen'].includes(option.value):option.value==='neon';
+      option.hidden=taskMode?!taskSet.has(option.value):!chatSet.has(option.value);
       option.disabled=option.hidden;
     }
     model.disabled=nativeMode(mode)||!!state.busy||!!state.draft;
     model.value=taskMode?taskModel:nativeMode(mode)?'current':chatModel;
-    model.title=taskMode?'Chọn Neon hoặc Hydrogen cho Nhiệm vụ':nativeMode(mode)?'Gemini selects the model for this tool':'Model for this request';
+    model.title=taskMode?'Chọn '+taskLabels.join(', ')+' cho Nhiệm vụ':nativeMode(mode)?'Gemini selects the model for this tool':'Model for this request';
     const hints=$('modeHint');
     const hint=modeHints[mode]||'';
     if(hints.textContent!==hint)hints.textContent=hint;
@@ -933,7 +966,8 @@ function client(renderMarkdown){
       renderMentionMenu();$('mentionMenu').hidden=false;return;
     }
     if(event.data?.type!=='state')return;const pos=position(),previous=state.draft,previousQueued=state.lastQueuedId,previousChat=state.activeChat,previousTasks=state.preferTasks;state=event.data;
-    const switching=previousChat!==state.activeChat;if(switching){if(previousChat)inputs.set(previousChat,{text:$('message').value,mode:$('mode').value,modeTouched,model:chatModel,taskModel,scroll:pos});const saved=inputs.get(state.activeChat);modeTouched=Boolean(saved?.modeTouched);$('message').value=saved?.text||'';$('mode').value=saved?.mode||(state.preferTasks===true?'agent':'chat');taskModel=saved?.taskModel||[...state.jobs].reverse().find(j=>['neon','hydrogen'].includes(j.requestedModel))?.requestedModel||'neon';chatModel=Object.hasOwn(models,saved?.model)?saved.model:'neon-high';$('message').style.height='auto';}else if(previousTasks!==state.preferTasks&&!modeTouched&&!state.draft&&['chat','agent'].includes($('mode').value)){$('mode').value=state.preferTasks===true?'agent':'chat';}for(const key of inputs.keys())if(!state.chats?.some(chat=>chat.id===key))inputs.delete(key);
+    syncModelCatalog(state.modelCatalog);
+    const switching=previousChat!==state.activeChat;if(switching){if(previousChat)inputs.set(previousChat,{text:$('message').value,mode:$('mode').value,modeTouched,model:chatModel,taskModel,scroll:pos});const saved=inputs.get(state.activeChat);modeTouched=Boolean(saved?.modeTouched);$('message').value=saved?.text||'';$('mode').value=saved?.mode||(state.preferTasks===true?'agent':'chat');taskModel=taskSet.has(saved?.taskModel)?saved.taskModel:[...state.jobs].reverse().find(j=>taskSet.has(j.requestedModel))?.requestedModel||defaultTaskModel;chatModel=chatSet.has(saved?.model)?saved.model:defaultChatModel;$('message').style.height='auto';}else if(previousTasks!==state.preferTasks&&!modeTouched&&!state.draft&&['chat','agent'].includes($('mode').value)){$('mode').value=state.preferTasks===true?'agent':'chat';}for(const key of inputs.keys())if(!state.chats?.some(chat=>chat.id===key))inputs.delete(key);
     if(switching){answers.clear();closeMention();resizeMessage();}
     $('chatTitle').title=$('chatTitle').textContent=state.chatTitle||'New chat';$('newChat').disabled=state.busy;
     const kindEl=$('chatKind'),activeTasks=state.preferTasks===true;
@@ -973,7 +1007,7 @@ function client(renderMarkdown){
     if(state.draft){
       const mode=modeFor(state.draft),model=state.draft.requestedModel;
       if(Object.hasOwn(modes,mode))$('mode').value=mode;
-      if(!state.preferTasks&&!nativeMode(mode)&&Object.hasOwn(models,model))chatModel=model;
+      if(state.preferTasks&&taskSet.has(model))taskModel=model;else if(!state.preferTasks&&!nativeMode(mode)&&chatSet.has(model))chatModel=model;
       $('previewModel').textContent=[modes[mode],models[model]].filter(Boolean).join(' · ');
     }
     updateMode();
@@ -1115,7 +1149,7 @@ ${require('node:fs').readFileSync(require('node:path').join(__dirname,'chat-layo
       <option value="agent">Agent</option>
     </select>
     <select id="modelPreference" aria-label="Gemini model and thinking level" title="Model for this request">
-      <option value="neon" hidden>Neon</option><option value="neon-high">Neon · High</option><option value="neon-medium">Neon · Medium</option><option value="neon-low">Neon · Low</option><option value="hydrogen">Hydrogen</option><option value="auto">Auto</option><option value="current">Current model</option>
+      <option value="neon" hidden>Neon</option><option value="neon-high">Neon · High</option><option value="neon-medium">Neon · Medium</option><option value="neon-low">Neon · Low</option><option value="helium" hidden>Helium</option><option value="helium-high">Helium · High</option><option value="helium-medium">Helium · Medium</option><option value="helium-low">Helium · Low</option><option value="auto">Auto</option><option value="current">Current model</option>
     </select>
     <button id="showChanges" title="Show changes" aria-label="Show changes" class="icon-button" hidden>Show changes</button>
     <button class="send" id="sendDirect">Send</button>

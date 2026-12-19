@@ -623,7 +623,7 @@
           void selectTasks(()=>assertSession(message)).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message}));
           return true;
         case 'ensureModel':
-          void GeminiEditModelPicker.ensure({composer,generating,preference:message.preference??'neon-high',deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
+          void GeminiEditModelPicker.ensure({composer,generating,preference:message.preference??'neon-high',modelSpec:message.modelSpec||null,deadline:Math.min(Date.now()+9000,Number.isFinite(message.deadline)?message.deadline:Infinity)}).then(value=>sendResponse({ok:true,...value}),error=>sendResponse({ok:false,error:error.message,code:error.code}));
           return true;
         case 'ensureTool':
           assertSession(message);

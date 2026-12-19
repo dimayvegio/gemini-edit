@@ -14,11 +14,24 @@
 </head>
 <body>
   <header>
-    <div class="brand"><img class="brand-mark" src="icons/logo-64.png" alt=""><div><h1>gemini edit<span class="version" id="panelVersion"> / 1.0.41</span></h1><p>Background bridge · pair once, then close this panel.</p></div></div>
-    <div class="connection-line"><span id="connectionDot" class="dot"></span><span id="connectionStatus" role="status">Not connected</span><button id="settingsButton" class="text-button" type="button" aria-expanded="true" aria-controls="pairing">Connection</button></div>
+    <div class="brand">
+      <img class="brand-mark" src="icons/logo-64.png" alt="">
+      <div>
+        <h1>gemini edit<span class="version" id="panelVersion"> / 1.0.45</span></h1>
+        <p>Background bridge · pair once, then close this panel.</p>
+      </div>
+    </div>
+    <div class="connection-line">
+      <span id="connectionDot" class="dot"></span>
+      <span id="connectionStatus" role="status">Not connected</span>
+      <button id="settingsButton" class="connection-pill" type="button" aria-expanded="true" aria-controls="pairing">Connection</button>
+    </div>
   </header>
 
   <main>
+    <div id="error" class="notice error" role="alert" hidden></div>
+    <div id="notice" class="notice" role="status" hidden></div>
+
     <section id="pairing" class="card">
       <div class="eyebrow">01 / CONNECT YOUR EDITOR</div>
       <h2>One small connection.</h2>
@@ -26,33 +39,55 @@
       <form id="pairForm">
         <label for="pairingCode">Pairing code</label>
         <input id="pairingCode" type="password" placeholder="gemini-edit:…" autocomplete="off" spellcheck="false" required>
-        <div class="button-row"><button class="primary" type="submit">Connect to VS Code <span aria-hidden="true">↗</span></button><button id="disconnectButton" type="button" class="secondary" hidden>Disconnect</button></div>
+        <div class="button-row">
+          <button class="primary" type="submit">Connect to VS Code <span aria-hidden="true">↗</span></button>
+          <button id="disconnectButton" type="button" class="secondary" hidden>Disconnect</button>
+        </div>
       </form>
       <p class="fine">Local connection only. Keep this code private.</p>
     </section>
 
-    <div id="error" class="notice error" role="alert" hidden></div>
-    <div id="notice" class="notice" role="status" hidden></div>
+    <section class="card settings-card" aria-label="Gemini settings">
+      <div class="workspace-bar">
+        <div>
+          <span class="eyebrow">GEMINI WORKSPACE</span>
+          <p id="tabStatus">VS Code chats use one managed Gemini tab.</p>
+        </div>
+        <button id="openGemini" class="secondary small" type="button">Open Gemini ↗</button>
+      </div>
 
-    <section class="workspace-bar" aria-label="Gemini chat">
-      <div><span class="eyebrow">GEMINI CHAT</span><p id="tabStatus">VS Code chats use one managed Gemini tab.</p></div>
-      <button id="openGemini" class="secondary small" type="button">Open Gemini ↗</button>
+      <div class="field">
+        <label class="select-label" for="geminiAccount">Google account for new chats</label>
+        <select id="geminiAccount"><option value="">Use current Gemini account</option></select>
+        <div class="button-row account-actions">
+          <button id="saveDefaultAccount" class="primary small" type="button" disabled>Save as default</button>
+          <button id="openAccountGemini" class="secondary small" type="button">Open account ↗</button>
+        </div>
+        <p id="accountStatus" class="fine" role="status">Switch accounts on Gemini’s website to add it here. Existing chats keep their saved account slot.</p>
+      </div>
+
+      <div class="field">
+        <label class="select-label" for="quietMode">Background behavior</label>
+        <select id="quietMode">
+          <option value="mini">Mini · minimized (taskbar)</option>
+          <option value="compact">Compact · smallest window</option>
+          <option value="tab">Quiet · background tab</option>
+          <option value="normal">Standard · separate window</option>
+        </select>
+        <p id="quietModeHint" class="fine" role="status">Stays minimized on the taskbar and restores suspended Gemini popups automatically when possible. Applies to new windows only.</p>
+      </div>
+
+      <div class="field">
+        <label class="select-label" for="modelPreference">Fallback model (legacy edits)</label>
+        <select id="modelPreference">
+          <option value="neon-high">Neon · High thinking (default)</option>
+          <option value="current">Use current Gemini model</option>
+        </select>
+        <p id="modelStatus" class="fine" role="status">Will verify Neon · High for legacy edits; VS Code Chat uses its own model selector.</p>
+      </div>
     </section>
-    <label class="select-label" for="geminiTab">Legacy edit tab (optional)</label>
-    <select id="geminiTab"><option value="">Choose a Gemini tab…</option></select>
-    <label class="select-label" for="geminiAccount">Google account for new chats</label>
-    <select id="geminiAccount"><option value="">Use current Gemini account</option></select>
-    <div class="button-row account-actions">
-      <button id="saveDefaultAccount" class="primary small" type="button" disabled>Save as default</button>
-      <button id="openAccountGemini" class="secondary small" type="button">Open account ↗</button>
-    </div>
-    <p id="accountStatus" class="fine" role="status">Switch accounts on Gemini’s website to add it here. Existing chats keep their saved account slot.</p>
-    <label class="select-label" for="modelPreference">Default model</label><select id="modelPreference"><option value="neon-high">Neon · High thinking (default)</option><option value="current">Use current Gemini model</option></select><p id="modelStatus" class="fine" role="status">Will verify Neon · High before sending</p>
-    <label class="select-label" for="quietMode">Background behavior</label>
-    <select id="quietMode"><option value="mini">Mini · minimized (taskbar)</option><option value="compact">Compact · smallest window</option><option value="tab">Quiet · background tab</option><option value="normal">Standard · separate window</option></select>
-    <p class="fine">Mini stays on the taskbar and automatically restores a suspended Gemini popup when possible. Compact requests the smallest possible popup window. Quiet uses an inactive tab. Standard opens a desktop window. Applies to new windows only.</p>
 
-    <section class="managed-chats" aria-label="Gemini-Edit chats">
+    <section class="card managed-chats" aria-label="Gemini-Edit chats">
       <div class="section-heading">
         <h2>Gemini-Edit chats</h2>
         <div class="compact-actions">
@@ -64,38 +99,65 @@
       <ul id="managedChatsList" class="managed-chats-list" hidden></ul>
     </section>
 
-    <section id="emptyState" class="empty-state">
-      <div class="selection-icon" aria-hidden="true">{ <span>↗</span> }</div>
-      <div class="eyebrow">YOUR EDITOR, YOUR CONTEXT</div>
-      <h2>Start with a selection.</h2>
-      <p>Highlight code in VS Code, press <kbd id="shortcut">⌘ K</kbd>, and describe your change.</p>
-      <div class="steps"><span>01 Select</span><span>02 Ask Gemini</span><span>03 Review diff</span></div>
-    </section>
+    <details id="legacyTools" class="card legacy-card">
+      <summary class="legacy-summary">
+        <span>Legacy single-edit &amp; manual import</span>
+        <span id="legacyBadge" class="pill">Optional</span>
+      </summary>
+      <div class="legacy-body">
+        <div class="field">
+          <label class="select-label" for="geminiTab">Legacy edit tab (optional)</label>
+          <select id="geminiTab"><option value="">Choose a Gemini tab…</option></select>
+        </div>
 
-    <section id="requestSection" hidden>
-      <div class="section-heading"><h2>Current edit</h2><span id="queueCount" class="pill"></span></div>
-      <label class="select-label" for="requestSelect">Request</label>
-      <select id="requestSelect"></select>
-      <article class="card request-card">
-        <div class="request-meta"><span id="operation" class="eyebrow"></span><span id="requestStatus" class="pill"></span></div>
-        <h3 id="filename"></h3>
-        <p id="instruction"></p>
-        <details><summary>Context sent to Gemini</summary><pre id="promptPreview" class="prompt-preview"></pre></details>
-        <div class="button-row"><button id="insertPrompt" class="primary" type="button">Insert prompt ↗</button><button id="sendPrompt" class="secondary" type="button">Send in Gemini</button></div>
-        <p class="fine">Inserting keeps your existing draft safe. Sending is your choice.</p>
-      </article>
+        <section id="emptyState" class="empty-state">
+          <div class="selection-icon" aria-hidden="true">{ <span>↗</span> }</div>
+          <div class="eyebrow">YOUR EDITOR, YOUR CONTEXT</div>
+          <h2>Start with a selection.</h2>
+          <p>Highlight code in VS Code, press <kbd id="shortcut">⌘ K</kbd>, and describe your change.</p>
+          <div class="steps"><span>01 Select</span><span>02 Ask Gemini</span><span>03 Review diff</span></div>
+        </section>
 
-    </section>
-      <section id="replySection" class="reply-section" aria-label="Gemini response">
-        <div class="section-heading"><h2>Replacement code</h2><button id="refreshReply" type="button" class="text-button">Refresh</button></div>
-        <p id="replyStatus" class="muted" role="status">Waiting for Gemini.</p>
-        <p id="editTarget" class="fine">Choose a target in VS Code when reviewing.</p>
-        <button id="changeTarget" type="button" class="text-button">Choose a different target in VS Code</button>
-        <div id="blockPicker" hidden><label for="codeBlock" class="select-label">Code block</label><select id="codeBlock"></select><pre id="codePreview" class="code-preview" tabindex="0"></pre></div>
-        <button id="useResponse" class="primary full" type="button" disabled>Review diff in VS Code <span aria-hidden="true">→</span></button>
-        <p class="fine">Changes are applied only after you accept them in VS Code.</p>
-      </section>
+        <section id="requestSection" hidden>
+          <div class="section-heading">
+            <h2>Current edit</h2>
+            <span id="queueCount" class="pill"></span>
+          </div>
+          <label class="select-label" for="requestSelect">Request</label>
+          <select id="requestSelect"></select>
+          <article class="card request-card">
+            <div class="request-meta"><span id="operation" class="eyebrow"></span><span id="requestStatus" class="pill"></span></div>
+            <h3 id="filename"></h3>
+            <p id="instruction"></p>
+            <details><summary>Context sent to Gemini</summary><pre id="promptPreview" class="prompt-preview"></pre></details>
+            <div class="button-row">
+              <button id="insertPrompt" class="primary" type="button">Insert prompt ↗</button>
+              <button id="sendPrompt" class="secondary" type="button">Send in Gemini</button>
+            </div>
+            <p class="fine">Inserting keeps your existing draft safe. Sending is your choice.</p>
+          </article>
+        </section>
+
+        <section id="replySection" class="reply-section" aria-label="Gemini response">
+          <div class="section-heading">
+            <h2>Replacement code</h2>
+            <button id="refreshReply" type="button" class="text-button">Refresh</button>
+          </div>
+          <p id="replyStatus" class="muted" role="status">Waiting for Gemini.</p>
+          <p id="editTarget" class="fine">Choose a target in VS Code when reviewing.</p>
+          <button id="changeTarget" type="button" class="text-button">Choose a different target in VS Code</button>
+          <div id="blockPicker" hidden>
+            <label for="codeBlock" class="select-label">Code block</label>
+            <select id="codeBlock"></select>
+            <pre id="codePreview" class="code-preview" tabindex="0"></pre>
+          </div>
+          <button id="useResponse" class="primary full" type="button" disabled>Review diff in VS Code <span aria-hidden="true">→</span></button>
+          <p class="fine">Changes are applied only after you accept them in VS Code.</p>
+        </section>
+      </div>
+    </details>
   </main>
+
   <footer><span class="footer-dot" aria-hidden="true"></span> Your Gemini session. Your editor. No API key.</footer>
 </body>
 </html>

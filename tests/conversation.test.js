@@ -99,8 +99,18 @@ test('ordinary Markdown is retained and incomplete or duplicate source markers f
 });
 
 test('model preference is validated and old workers cannot reserve or claim an explicit model request',async t=>{
- const {bridge,request}=await setup(t);assert.throws(()=>makeConversation({kind:'chat',instruction:'Hi',requestedModel:'__proto__'}),/Invalid Gemini model/);const job=bridge.add(makeConversation({kind:'chat',instruction:'Hi',requestedModel:'neon-low'}));const path=`/v1/jobs/${job.id}`;
+ const {bridge,request}=await setup(t);assert.throws(()=>makeConversation({kind:'chat',instruction:'Hi',requestedModel:'__proto__'}),/Invalid Gemini model/);assert.throws(()=>makeConversation({kind:'chat',instruction:'Hi',requestedModel:'hydrogen'}),/Invalid Gemini model/);const job=bridge.add(makeConversation({kind:'chat',instruction:'Hi',requestedModel:'neon-low'}));const path=`/v1/jobs/${job.id}`;
  const base={tabId:7,url:'https://gemini.google.com/app/chat'};assert.equal((await request(path+'/delivery',base)).status,409);assert.equal(job.status,'pending');const result=await request(path+'/delivery',{...base,requestedModel:'neon-low'});assert.equal(result.status,200);const claim={action:'claim',clickProtocol:1,tabId:7,deliveryId:result.data.delivery.id};assert.equal((await request(path+'/send',claim)).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-high'})).status,409);assert.equal((await request(path+'/send',{...claim,requestedModel:'neon-low'})).status,200);
+ for(const model of ['helium','helium-high','helium-medium','helium-low']){
+  const hJob=bridge.add(makeConversation({kind:'chat',instruction:'Hi '+model,requestedModel:model}));
+  const hPath=`/v1/jobs/${hJob.id}`;
+  assert.equal((await request(hPath+'/delivery',base)).status,409);
+  const hRes=await request(hPath+'/delivery',{...base,requestedModel:model});
+  assert.equal(hRes.status,200);
+  const hClaim={action:'claim',clickProtocol:1,tabId:7,deliveryId:hRes.data.delivery.id};
+  assert.equal((await request(hPath+'/send',{...hClaim,requestedModel:'neon-high'})).status,409);
+  assert.equal((await request(hPath+'/send',{...hClaim,requestedModel:model})).status,200);
+ }
 });
 
 test('raw Markdown retains tagged visible widget details and real trailing paragraphs exactly once',async()=>{

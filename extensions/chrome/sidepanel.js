@@ -8,6 +8,25 @@ const isConversation = job => job?.kind === 'chat' || job?.kind === 'agent';
 let conversationObservation = null;
 let conversationProgress = null;
 let modelPreference = 'neon-high';
+const quietModeHints = {
+  mini: 'Stays minimized on the taskbar and restores suspended Gemini popups automatically when possible. Applies to new windows only.',
+  compact: 'Requests the smallest possible popup window without stealing focus. Applies to new windows only.',
+  tab: 'Uses an inactive background tab in the current browser window. Applies to new windows only.',
+  normal: 'Opens a standard separate desktop window for Gemini. Applies to new windows only.'
+};
+function renderQuietModeHint() {
+  const hint = $('quietModeHint');
+  if (hint) hint.textContent = quietModeHints[$('quietMode').value] || quietModeHints.mini;
+}
+function renderLegacyBadge(hasActivity) {
+  const badge = $('legacyBadge');
+  if (badge) {
+    badge.textContent = hasActivity ? 'Active' : 'Optional';
+    badge.classList.toggle('active', Boolean(hasActivity));
+  }
+  const tools = $('legacyTools');
+  if (tools && hasActivity) tools.open = true;
+}
 let managedChats = [], managedChatsTabId = null, managedChatsAccount = null, confirmDeleteAll = false;
 let geminiAccountRoute = '', geminiAccountEmail = null;
 let pendingAccountRoute = '';
@@ -272,7 +291,7 @@ function renderState() {
   $('insertPrompt').textContent = reply?.canRestore ? 'Restore prompt ↗' : 'Insert prompt ↗';
   $('refreshReply').disabled = busy || (!activeJob() && selectedTabId === null);
   $('changeTarget').disabled = busy;
-  $('useResponse').disabled = !canUseResponse();
+  $('useResponse').disabled = !canUseResponse(); renderLegacyBadge(Boolean(jobs.length || reply?.blocks?.length));
   renderManagedChats();
 }
 async function findManagedChatTab() {
@@ -353,7 +372,7 @@ function renderReply() {
     replySignature = signature;
   }
   $('blockPicker').hidden = !blocks.length;
-  if (blocks.length) $('emptyState').hidden = true;
+  if (blocks.length) $('emptyState').hidden = true; renderLegacyBadge(Boolean((state?.jobs || []).length || blocks.length));
   $('codePreview').textContent = isDedicatedReply() ? '' : currentBlock()?.oversized ? 'This block exceeds the edit size limit. Ask Gemini for a smaller replacement.' : currentBlock()?.text || '';
   $('useResponse').disabled = !canUseResponse();
   const statuses = {
@@ -648,12 +667,12 @@ $('deleteAllManagedChats').addEventListener('click', () => {
   });
 });
 $('quietMode').addEventListener('change', () => void action(async () => {
-  await chrome.storage.local.set({quietMode: $('quietMode').value === 'normal' ? false : $('quietMode').value});
+  renderQuietModeHint(); await chrome.storage.local.set({quietMode: $('quietMode').value === 'normal' ? false : $('quietMode').value});
 }));
 $('modelPreference').addEventListener('change', () => void action(async () => {
   modelPreference = $('modelPreference').value === 'current' ? 'current' : 'neon-high';
   await chrome.storage.local.set({modelPreference});
-  $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model' : 'Will verify Neon · High before sending';
+  $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model (legacy edits).' : 'Will verify Neon · High for legacy edits; VS Code Chat uses its own model selector.';
   for (const job of state?.jobs || []) if (job.status === 'pending') autoAttempts.delete(job.id);
 }));
 $('geminiTab').addEventListener('change', () => void action(async () => {
@@ -724,10 +743,10 @@ async function initialize() {
     knownAccounts.set(geminiAccountRoute, geminiAccountEmail);
   }
   pendingAccountRoute = geminiAccountRoute;
-  $('quietMode').value = saved.quietMode === false ? 'normal' : saved.quietMode === 'tab' ? 'tab' : saved.quietMode === 'compact' ? 'compact' : 'mini';
+  $('quietMode').value = saved.quietMode === false ? 'normal' : saved.quietMode === 'tab' ? 'tab' : saved.quietMode === 'compact' ? 'compact' : 'mini'; renderQuietModeHint();
   modelPreference = saved.modelPreference === 'current' ? 'current' : 'neon-high';
   $('modelPreference').value = modelPreference;
-  $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model' : 'Will verify Neon · High before sending';
+  $('modelStatus').textContent = modelPreference === 'current' ? 'Using current Gemini model (legacy edits).' : 'Will verify Neon · High for legacy edits; VS Code Chat uses its own model selector.';
   credentials = saved.connection?.protocol === 2 ? saved.connection : null;
   if (saved.connection && !credentials) await chrome.storage.local.remove('connection');
   selectedTabId = Number.isInteger(saved.geminiTabId) ? saved.geminiTabId : null;

@@ -10,6 +10,15 @@ const inside=(root,file)=>{
   return !path.isAbsolute(rel)&&rel!=='..'&&!rel.startsWith('..'+path.sep);
 };
 
+function resolveGitBin(workspace){
+  const raw=workspace?.getConfiguration?.('git')?.get?.('path');
+  if(typeof raw==='string'&&raw.trim())return raw.trim();
+  if(Array.isArray(raw)){
+    const found=raw.find(item=>typeof item==='string'&&item.trim());
+    if(found)return found.trim();
+  }
+  return 'git';
+}
 // Each ref names a single authenticated, encrypted Git blob. No worktree,
 // index, remote, parent history, file filters or inherited Git environment.
 async function openShadow(context,workspace){
@@ -30,28 +39,52 @@ async function openShadow(context,workspace){
   for(const k of Object.keys(env))if(/^GIT_/i.test(k))delete env[k];
   Object.assign(env,{GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',
     GIT_TERMINAL_PROMPT:'0',GIT_NO_REPLACE_OBJECTS:'1',GIT_CEILING_DIRECTORIES:home});
+  let gitBin=resolveGitBin(workspace);
+  async function execGit(bin,args,input){
+    return new Promise((resolve,reject)=>{
+      const child=execFile(bin,['--no-replace-objects','--git-dir='+dir,'-c','core.hooksPath='+path.join(dir,'disabled-hooks'),
+        '-c','core.logAllRefUpdates=false','-c','gc.auto=0',...args],
+        {cwd:dir,env,encoding:'buffer',windowsHide:true,timeout:20000,maxBuffer:LIMIT},
+        (err,out,stderr)=>{
+          if(!err)return resolve(out);
+          const msg=Buffer.isBuffer(stderr)?stderr.toString('utf8'):String(stderr||'');
+          const detail=(msg.split(/\r?\n/).find(l=>l.trim())||err.code||err.message||'').replace(/[\x00-\x1f\x7f]/g,' ').trim().slice(0,160);
+          reject(Object.assign(Error('Git checkpoint operation failed'+(detail?': '+detail:'.')),{code:err.code}));
+        });
+      child.stdin.on('error',()=>{});
+      child.stdin.end(input);
+    });
+  }
   async function git(args,input=''){
     if((await fs.realpath(dir))!==dir)throw Error('Unsafe checkpoint path.');
     for(const sub of ['objects','refs','config','HEAD','refs/checkpoints','objects/info/alternates']){
       const stat=await fs.lstat(path.join(dir,sub)).catch(e=>{if(e.code!=='ENOENT')throw e;});
       if(stat && (stat.isSymbolicLink()||sub.endsWith('alternates')))throw Error('Unsafe checkpoint storage.');
     }
-    return new Promise((resolve,reject)=>{
-      const child=execFile('git',['--no-replace-objects','--git-dir='+dir,'-c','core.hooksPath='+path.join(dir,'disabled-hooks'),
-        '-c','core.logAllRefUpdates=false','-c','gc.auto=0',...args],
-        {cwd:dir,env,encoding:'buffer',windowsHide:true,timeout:20000,maxBuffer:LIMIT},
-        (err,out)=>err?reject(Error('Git checkpoint operation failed.')):resolve(out));
-      child.stdin.on('error',()=>{});
-      child.stdin.end(input);
-    });
+    try{
+      return await execGit(gitBin,args,input);
+    }catch(error){
+      if(error?.code==='ENOENT'&&gitBin==='git'&&process.platform==='win32'){
+        const fallback='C:\\Program Files\\Git\\cmd\\git.exe';
+        if(await fs.stat(fallback).catch(()=>null)){
+          gitBin=fallback;
+          return execGit(gitBin,args,input);
+        }
+      }
+      throw error;
+    }
   }
   let created=false;
   try{await fs.mkdir(dir,{mode:0o700});created=true;}catch(e){if(e.code!=='EEXIST')throw e;}
   const marker=path.join(dir,'gemini-edit-owner');
+  if(!created){
+    const hasMarker=await fs.lstat(marker).catch(()=>null);
+    if(!hasMarker && (await fs.readdir(dir)).length===0)created=true;
+  }
   if(created)await fs.writeFile(marker,scope,{flag:'wx'});
   if(await fs.readFile(marker,'utf8')!==scope)throw Error('Unrecognized checkpoint repository.');
   if(!await fs.stat(path.join(dir,'HEAD')).catch(()=>null))
-    await git(['init','--bare','--template=','--object-format=sha1',dir]);
+    await git(['init','--bare','--template=',dir]);
   if((await git(['rev-parse','--is-bare-repository'])).toString().trim()!=='true')throw Error('Expected a bare repository.');
   const refs=new Map();
   const ref=id=>'refs/checkpoints/'+id;

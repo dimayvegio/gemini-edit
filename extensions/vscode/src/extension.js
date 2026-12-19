@@ -69,7 +69,7 @@ async function activate(context) {
     chat.render();
   }
   let inline = null;
-  const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview });
+  const security = createEditorSecurity({ vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, log: msg => output.appendLine(msg), documentSnapshot, preview });
   const chat = createChatPanel({ storage, workspaceState:context.workspaceState, vscode, security, requireBridge, captureTarget, documentSnapshot, preview,
     reviewInline:job=>inline.start(job),acceptProposal:job=>inline.apply(job),acceptGroup:(parent,children)=>acceptGroup(parent,children),openMultiDiff:children=>openMultiDiff(children),viewAppliedDiff:job=>viewAppliedDiff(job),rejectProposal:reject, report });
   context.subscriptions.push({dispose:chat.dispose});

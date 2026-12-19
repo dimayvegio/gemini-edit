@@ -4,8 +4,8 @@ const path = require('node:path');
 const { MAX_CONTEXT, MAX_TEXT, boundedText, assertFresh, replacementDocument } = require('./model');
 const { assertWorkspacePath, assertSafeText, assertDistinctJobs } = require('./security');
 
-function createEditorSecurity({vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, documentSnapshot, preview}) {
-  const checkpoints=require('./checkpoints').createCheckpoints(vscode,assertFile,requireBridge);
+function createEditorSecurity({vscode, attachments, promptViews, snapshots, changes, requireBridge, updateStatus, report, log, documentSnapshot, preview}) {
+  const checkpoints=require('./checkpoints').createCheckpoints(vscode,assertFile,requireBridge,log);
   let draft = null;
   let batch = null;
   let reviewSequence = 0;

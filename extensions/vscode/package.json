@@ -2,7 +2,7 @@
   "name": "gemini-edit",
   "displayName": "Gemini Edit",
   "description": "Send selected code ranges or multi-file workspace context to the Gemini website and review edits in VS Code. No API key.",
-  "version": "1.9.20",
+  "version": "1.9.23",
   "icon": "logo.png",
   "publisher": "gemini-edit-local",
   "license": "MIT",
@@ -441,6 +441,64 @@
           "type": "boolean",
           "default": true,
           "description": "Select Tasks on Gemini Web for new standard chats. Stop before sending if unavailable. Turn off to use Gemini's default."
+        },
+        "geminiEdit.models": {
+          "type": "array",
+          "scope": "application",
+          "description": "Configurable Gemini models shown in the chat picker. Update labels or aliases here when Gemini renames models without rebuilding the extension.",
+          "default": [
+            {
+              "id": "neon",
+              "label": "Neon",
+              "aliases": ["Neon"],
+              "descriptions": ["Phân tích sâu hơn", "Deep analysis", "Deeper analysis", "Deep thinking", "Deeper thinking"],
+              "thinking": true,
+              "tasks": true
+            },
+            {
+              "id": "helium",
+              "label": "Helium",
+              "aliases": ["Helium", "Heli"],
+              "descriptions": ["Trợ giúp hằng ngày", "Trợ giúp hàng ngày", "Everyday help", "Daily help"],
+              "thinking": true,
+              "tasks": true
+            }
+          ],
+          "items": {
+            "type": "object",
+            "required": ["id", "label"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+                "description": "Unique lowercase identifier (must not be auto, current, or end with -high/-medium/-low)."
+              },
+              "label": {
+                "type": "string",
+                "description": "Display name shown in VS Code."
+              },
+              "aliases": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Localized names shown in Gemini Web (for example Helium and Heli)."
+              },
+              "descriptions": {
+                "type": "array",
+                "items": { "type": "string" },
+                "description": "Optional subtitles shown above the model name in Gemini Web's menu."
+              },
+              "thinking": {
+                "type": "boolean",
+                "default": true,
+                "description": "Show High / Medium / Low thinking options in Chat/Agent mode."
+              },
+              "tasks": {
+                "type": "boolean",
+                "default": true,
+                "description": "Show this model in Tasks mode."
+              }
+            }
+          }
         },
         "geminiEdit.autoProjectContext": {
           "type": "boolean",
